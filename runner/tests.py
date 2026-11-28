@@ -1360,13 +1360,13 @@ class BuildArgsCompareAnalysisTests(TestCase):
         self.assertIn("baseline", args)
 
     def test_seo_flag(self):
-        args = _build_args("compare_analysis", FakePost({"seo": "1"}))
-        self.assertIn("--seo", args)
+        self.assertIn("--seo", _build_args("compare_analysis", FakePost({"seo": "1"})))
+        self.assertIn("--no-seo", _build_args("compare_analysis", FakePost({"seo": "0"})))
 
-    def test_empty_project_dir_not_added(self):
-        # `seo` is bool_explicit so an empty post emits --no-seo. Project dir stays out.
-        args = _build_args("compare_analysis", FakePost({"project_dir": ""}))
-        self.assertEqual(args, ["--no-seo"])
+    def test_empty_post_passes_nothing(self):
+        # No project dir, and no --seo / --no-seo: the command keeps the target export's own choice.
+        args = _build_args("compare_analysis", FakePost({"project_dir": "", "seo": ""}))
+        self.assertEqual(args, [])
 
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@ import EdgeCurveProgram, { EdgeCurvedArrowProgram } from '@sigma/edge-curve';
 import { NodeBorderProgram } from '@sigma/node-border';
 import { drawDiscNodeLabel, EdgeArrowProgram, EdgeRectangleProgram } from 'sigma/rendering';
 import { measure_label, strategy_label, layout_label, layout_long_label, LABELS_MODE_LABELS, THEME_LABELS } from './labels.js';
-import { ENV_DEPTH_KEY, envDepthLabel, groupLabelOf, initialMapTheme, mergeColorings, periodDataDir, readTimeline, rememberMapTheme } from './utils.js';
+import { ENV_DEPTH_KEY, envDepthLabel, groupLabelOf, initialMapTheme, isCompareDataDir, mergeColorings, periodDataDir, readTimeline, rememberMapTheme } from './utils.js';
 import { escHtml, fetchJson, fetchJsonOrNull, buildCommunityColorMaps, avgColor, makeEdgeWidthScale, arrMin, arrMax } from './utils.js';
 
 // =============================================================================
@@ -1331,7 +1331,8 @@ document.addEventListener('DOMContentLoaded', function() {
     // the page's data directory: alternate-layer pages (window.DATA_DIR, e.g.
     // the coordination map's data_coordination/) carry no timeline.json, so
     // their year switcher stays hidden instead of driving the main graph's years.
-    var years_promise = fetchJsonOrNull(current_data_dir + 'timeline.json')
+    // A compared analysis' map (data_2/) shows its whole period only: its period folders are not copied.
+    var years_promise = (isCompareDataDir(current_data_dir) ? Promise.resolve(null) : fetchJsonOrNull(current_data_dir + 'timeline.json'))
         .then(function(timeline) {
             if (!timeline) return;
             init_year_switcher(timeline);

@@ -39,10 +39,18 @@ DATA_PAGE = data_dictionary.DATA_PAGE
 DATA_AND_METHODS = "Data and methods"
 # Where compare_analysis copies the compared analysis' data/ folder and its summary.json.
 COMPARED_DATA_DIR = "data_2"
+# The compared analysis' methods record (compare_analysis copies its PARAMETERS.md in as PARAMETERS_2.md).
+COMPARED_PARAMETERS = pages.compared_name(PARAMETERS_FILENAME)
+COMPARED_METHODS_PAGE = pages.compared_name(METHODS_PAGE)
 # Pages outside the catalogue (they have no card): their titles and the records they render.
-RECORD_PAGES: dict[str, str] = {METHODS_PAGE: "Methods record", DATA_PAGE: "Data dictionary"}
+RECORD_PAGES: dict[str, str] = {
+    METHODS_PAGE: "Methods record",
+    COMPARED_METHODS_PAGE: "Methods record (compared analysis)",
+    DATA_PAGE: "Data dictionary",
+}
 RECORD_DOWNLOADS: dict[str, tuple[tuple[str, str], ...]] = {
     METHODS_PAGE: ((PARAMETERS_FILENAME, "Methods record"), ("summary.json", "Run options")),
+    COMPARED_METHODS_PAGE: ((COMPARED_PARAMETERS, "Methods record"),),
     DATA_PAGE: ((data_dictionary.DATA_MD, "Data dictionary"),),
 }
 
@@ -403,6 +411,20 @@ def study_facts(inv: Inventory) -> list[tuple[str, str]]:
     return facts
 
 
+# Facts of the landing page's study header the comparison page leaves out: it compares the two whole periods.
+_NOT_COMPARED_FACTS = ("Timeline",)
+
+
+def compared_facts(inv: Inventory) -> list[tuple[str, str, str]]:
+    """The comparison page's header: ``(label, this analysis, compared analysis)`` rows, the export names first,
+    then the study header of each (:func:`study_facts`), a fact only one of them has left blank on the other."""
+    this, other = dict(study_facts(inv)), dict(study_facts(compared_inventory(inv)))
+    labels = list(dict.fromkeys([*this, *other]))
+    rows = [("Export", str(inv.summary.get("name") or ""), str(compared_inventory(inv).summary.get("name") or ""))]
+    rows += [(label, this.get(label, ""), other.get(label, "")) for label in labels if label not in _NOT_COMPARED_FACTS]
+    return rows
+
+
 SOFTWARE_TITLE = "Pulpit"
 
 
@@ -496,6 +518,8 @@ def _compared_card(inv: Inventory) -> dict[str, Any] | None:
         for page in card.pages
         if inv.has(pages.compared_name(page.file))
     ]
+    if inv.has(COMPARED_METHODS_PAGE):
+        entries.append({"href": COMPARED_METHODS_PAGE, "label": RECORD_PAGES[METHODS_PAGE]})
     downloads = [
         (pages.compared_name(d.pattern), f"{d.label} (compared analysis)")
         for card in pages.CARDS
@@ -717,9 +741,55 @@ def markdown_to_html(text: str) -> str:
 
 def write_methods_page(inv: Inventory, *, project_title: str, seo: bool) -> bool:
     """Write ``methods.html`` from ``PARAMETERS.md``; ``False`` when the export has no parameters record."""
+    return _write_record_page(
+        inv,
+        METHODS_PAGE,
+        PARAMETERS_FILENAME,
+        inv,
+        project_title=project_title,
+        seo=seo,
+        description="Every parameter behind the numbers of this analysis: the run options, the fixed parameters "
+        "and the software versions.",
+        question="Which options, fixed parameters and software produced these numbers?",
+    )
+
+
+def write_compared_methods_page(inv: Inventory, *, project_title: str, seo: bool) -> bool:
+    """Write ``methods_2.html`` from the compared analysis' ``PARAMETERS_2.md``, dated and versioned as that
+    analysis; without the record, remove a page an earlier comparison left. ``False`` when there is none."""
+    if not _write_record_page(
+        inv,
+        COMPARED_METHODS_PAGE,
+        COMPARED_PARAMETERS,
+        compared_inventory(inv),
+        project_title=project_title,
+        seo=seo,
+        description="Every parameter behind the numbers of the compared analysis: the run options, the fixed "
+        "parameters and the software versions.",
+        question="Which options, fixed parameters and software produced the compared analysis' numbers?",
+    ):
+        if inv.has(COMPARED_METHODS_PAGE):
+            os.remove(os.path.join(inv.root, COMPARED_METHODS_PAGE))
+        return False
+    return True
+
+
+def _write_record_page(
+    inv: Inventory,
+    page: str,
+    source: str,
+    scope: Inventory,
+    *,
+    project_title: str,
+    seo: bool,
+    description: str,
+    question: str,
+) -> bool:
+    """Write the record page *page* from the Markdown file *source*, with the date and version of the analysis
+    *scope* describes; ``False`` when *source* is missing."""
     from network import tables
 
-    path = os.path.join(inv.root, PARAMETERS_FILENAME)
+    path = os.path.join(inv.root, source)
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
@@ -727,20 +797,19 @@ def write_methods_page(inv: Inventory, *, project_title: str, seo: bool) -> bool
         return False
     context = {
         **tables.page_context(
-            METHODS_PAGE,
+            page,
             project_title,
-            title=RECORD_PAGES[METHODS_PAGE],
-            description="Every parameter behind the numbers of this analysis: the run options, the fixed parameters "
-            "and the software versions.",
-            generated=inv.created,
-            app_version=inv.version,
+            title=RECORD_PAGES[page],
+            description=description,
+            generated=scope.created,
+            app_version=scope.version,
         ),
         "robots_meta": publication.robots_content(seo),
         "body": markdown_to_html(text),
-        "source": PARAMETERS_FILENAME,
+        "source": source,
     }
-    context["page"]["question"] = "Which options, fixed parameters and software produced these numbers?"
-    with open(os.path.join(inv.root, METHODS_PAGE), "w", encoding="utf-8") as f:
+    context["page"]["question"] = question
+    with open(os.path.join(inv.root, page), "w", encoding="utf-8") as f:
         f.write(render_to_string("network/methods.html", context))
     return True
 
@@ -790,6 +859,7 @@ def finalise(root: str, *, project_title: str = "", seo: bool = False, public_ur
     if not os.path.isdir(root):
         return []
     write_methods_page(inventory(root), project_title=project_title, seo=seo)
+    write_compared_methods_page(inventory(root), project_title=project_title, seo=seo)
     finish_workbooks(inventory(root), project_title)
     data_dictionary.write(root, project_title=project_title, seo=seo)
     write_index(inventory(root), project_title=project_title, seo=seo, public_url=public_url)

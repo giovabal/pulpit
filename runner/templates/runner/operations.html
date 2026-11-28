@@ -1229,7 +1229,7 @@
               <div class="ops-param" style="width:100%">
                 <label for="compare_target">Export to write into
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                     title="Name of the export that will receive the comparison files (exports/&lt;name&gt;/). Leave blank to write into the default graph/ directory."></i>
+                     title="Name of the existing export that will receive the comparison files (exports/&lt;name&gt;/): it becomes &quot;this analysis&quot; of the comparison. Required."></i>
                 </label>
                 <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
                   <input type="text" name="compare_target" id="compare_target" placeholder="export name (e.g. baseline)" data-width="lg" style="flex:1;min-width:14rem;">
@@ -1263,11 +1263,18 @@
           </fieldset>
           <fieldset class="ops-fieldset">
             <legend>Presentation</legend>
-            <div class="ops-flags">
-              <label class="ops-flag"><input type="checkbox" name="seo">SEO-optimised
-                <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                   title="On: the target export, compared pages included, is made to be found by search engines once published. Off: it keeps search engines and AI crawlers out. Canonical links and the sitemap reuse the public URL the target export was made with."></i>
-              </label>
+            <div class="ops-params">
+              <div class="ops-param">
+                <label for="compare_seo">Search engines
+                  <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                     title="How the target export, compared pages included, behaves once published. Findable: made to be found by search engines. Kept out: search engines and AI crawlers are refused. By default it keeps the choice the target export was made with. Canonical links and the sitemap reuse the public URL the target export was made with."></i>
+                </label>
+                <select name="seo" id="compare_seo">
+                  <option value="" selected>As the target export was made</option>
+                  <option value="1">Findable (SEO-optimised)</option>
+                  <option value="0">Kept out</option>
+                </select>
+              </div>
             </div>
           </fieldset>
 

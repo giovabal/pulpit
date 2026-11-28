@@ -11,10 +11,12 @@
   <p>This page sets two analyses side by side: the one this export belongs to (<em>This analysis</em>) and a second
   one chosen for comparison (<em>Compared analysis</em>), for instance another period or another selection of
   channels.</p>
-  <p>The first table gives each whole-network statistic for both. A dash means the statistic was not computed in
-  that analysis. A difference means something only where the two analyses were built the same way: the same
-  weighting of ties, the same kinds of channels, the same community methods. The methods record of each analysis
-  lists its settings.</p>
+  <p>The first table says what each analysis is; the next gives each whole-network statistic for both. A dash means
+  the statistic was not computed in that analysis. A difference means something only where the two analyses were
+  built the same way: the same weighting of ties, the same kinds of channels, the same community methods. The methods
+  record of each analysis lists its settings.</p>
+  <p>Each analysis is compared over its whole period. The compared analysis' own pages, copied into this export, show
+  that whole period too: they have no period selector.</p>
   <p>Several statistics depend on size alone: density falls and path lengths grow as a network gains channels.
   Compare networks of similar size, or read those rows with that in mind.</p>
   <p>The histogram and the scatter plot overlay the two sets of channels. The scatter's axes are logarithmic, so a
@@ -22,6 +24,28 @@
   compares shapes rather than sizes. The dashed lines are each analysis' power-law trend.</p>
 </details>
 <nav id="export-toc" class="export-toc" aria-label="On this page"></nav>
+<section id="compared-analyses" class="mb-4" aria-labelledby="compared-analyses-title">
+  <h2 id="compared-analyses-title">The two analyses</h2>
+  <div class="table-responsive">
+    <table class="table table-sm table-fit">
+      <thead>
+        <tr><th scope="col"><span class="visually-hidden">Fact</span></th><th scope="col">This analysis</th><th scope="col">Compared analysis</th></tr>
+      </thead>
+      <tbody>
+        {% for label, this, other in analyses %}
+        <tr><th scope="row">{{ label }}</th><td>{{ this|default:"—" }}</td><td>{{ other|default:"—" }}</td></tr>
+        {% endfor %}
+        {% if methods_pages.0 or methods_pages.1 %}
+        <tr>
+          <th scope="row">Methods record</th>
+          <td>{% if methods_pages.0 %}<a href="{{ methods_pages.0 }}">Every option and parameter of this analysis</a>{% else %}—{% endif %}</td>
+          <td>{% if methods_pages.1 %}<a href="{{ methods_pages.1 }}">Every option and parameter of the compared analysis</a>{% else %}—{% endif %}</td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
 <div id="compare-tables-section" class="mb-4"></div>
 <section id="degree-distribution" class="d-none" aria-labelledby="degree-dist-title">
   <h2 id="degree-dist-title">Degree distribution</h2>

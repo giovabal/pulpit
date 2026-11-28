@@ -258,7 +258,7 @@ Every period runs the whole analysis, so the run time grows with the number of p
 
 ### Compare two networks
 
-Run a second export — perhaps with a later date range or a different set of channels. Then go to the **Compare Analysis** card (Step 4) in the Operations panel, set the target export, and click Run. Pulpit generates a side-by-side comparison showing which channels gained or lost influence between the two snapshots.
+Run a second export — perhaps with a later date range or a different set of channels. Then go to the **Compare Analysis** card (Step 4) in the Operations panel, pick the export to write the comparison into (*this analysis*) and the export to compare it with, and click Run. Pulpit adds to the first export a comparison page — the whole-network statistics and the modularity of the two side by side, their degree distributions and measures overlaid — and copies in the other analysis' own pages, workbooks and methods record. The comparison stays until the next structural analysis of that export; see [Export formats § network comparison](export-formats.md#network_compare_tablehtml--network-comparison).
 
 ### Mark events on charts — and test them
 

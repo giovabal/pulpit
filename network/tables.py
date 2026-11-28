@@ -12,6 +12,7 @@ from network import label_mixing, mrqap, pages
 from network.community import labelgroup_display_labels, strategy_display_label
 from network.community_stats import PARTITION_COMPARISON_METRICS, SIGNIFICANCE_COLUMNS, network_summary_rows
 from network.exporter import channel_table, community_value
+from network.parameters import PARAMETERS_FILENAME
 from network.publication import robots_content
 from network.utils import CommunityTableData, GraphData, int_id
 
@@ -431,6 +432,9 @@ _COMPARED_FILES: tuple[str, ...] = (
     "community_table.xlsx",
 )
 _COMPARE_RENAMES: dict[str, str] = {name: pages.compared_name(name) for name in _COMPARED_FILES}
+# The compared analysis' methods record travels as ``PARAMETERS_2.md``: the site pass renders it as its own
+# methods page (``network.site``), so the comparison says how each of the two analyses was made.
+_COMPARED_RECORDS: dict[str, str] = {PARAMETERS_FILENAME: pages.compared_name(PARAMETERS_FILENAME)}
 
 # Every page link a copied page may hold, longest first so that graph3d.html is replaced before graph.html.
 _HTML_LINK_RENAMES: list[tuple[str, str]] = sorted(
@@ -474,7 +478,7 @@ def copy_compare_project(compare_dir: str, graph_dir: str) -> set[str]:
     site pass reads it for what a compared workbook's About sheet states. Returns the names written.
     """
     copied: set[str] = set()
-    for dst_name in _COMPARE_RENAMES.values():
+    for dst_name in (*_COMPARE_RENAMES.values(), *_COMPARED_RECORDS.values()):
         stale = os.path.join(graph_dir, dst_name)
         if os.path.isfile(stale):
             os.remove(stale)
@@ -504,6 +508,12 @@ def copy_compare_project(compare_dir: str, graph_dir: str) -> set[str]:
         else:
             shutil.copy2(src, dst)
         copied.add(dst_name)
+
+    for src_name, dst_name in _COMPARED_RECORDS.items():
+        src = os.path.join(compare_dir, src_name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(graph_dir, dst_name))
+            copied.add(dst_name)
 
     return copied
 
@@ -544,11 +554,23 @@ def write_network_compare_table_html(
     seo: bool = False,
     project_title: str = "",
 ) -> None:
+    """The comparison page, headed by what each of the two analyses is (run after ``copy_compare_project``, which
+    puts the compared analysis' records in ``data_2/``)."""
+    from network import site
+
+    inv = site.inventory(os.path.dirname(os.path.abspath(output_filename)))
     _write_page(
         "network/network_compare_table.html",
         output_filename,
         seo=seo,
         project_title=project_title,
+        extra={
+            "analyses": site.compared_facts(inv),
+            "methods_pages": (
+                site.METHODS_PAGE if inv.has(PARAMETERS_FILENAME) else "",
+                site.COMPARED_METHODS_PAGE if inv.has(site.COMPARED_PARAMETERS) else "",
+            ),
+        },
     )
 
 

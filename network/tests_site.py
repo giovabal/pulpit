@@ -203,11 +203,15 @@ class FullExportTests(TestCase):
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir)
         old_export = os.path.join(tmpdir, "exports", "old")
-        os.makedirs(old_export)
-        with open(os.path.join(old_export, "index.html"), "w", encoding="utf-8") as f:
-            f.write("<html><body>an earlier landing page</body></html>")
+        compared = os.path.join(tmpdir, "compared")
+        for folder in (old_export, compared):
+            os.makedirs(folder)
+            with open(os.path.join(folder, "index.html"), "w", encoding="utf-8") as f:
+                f.write("<html><body>an earlier landing page</body></html>")
+            with open(os.path.join(folder, "summary.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
         with override_settings(BASE_DIR=Path(tmpdir)), self.assertRaisesMessage(CommandError, "earlier version"):
-            call_command("compare_analysis", old_export, target="old", stdout=io.StringIO())
+            call_command("compare_analysis", compared, target="old", stdout=io.StringIO())
 
 
 class StudyPeriodTests(SimpleTestCase):
@@ -398,6 +402,90 @@ class CompareCopyTests(SimpleTestCase):
         with open(os.path.join(self.target, "index.html"), "w", encoding="utf-8") as f:
             f.write(self.PAGE)
         self.assertTrue(site.is_site(self.target))
+
+
+class CompareCommandTests(TestCase):
+    """compare_analysis between two real exports: which targets it accepts, and what it leaves in the target."""
+
+    def setUp(self) -> None:
+        label = make_label("Org", color="#FF0000")
+        channels = [make_channel(telegram_id=i, label=label, title=f"C{i}") for i in range(1, 5)]
+        day = datetime.datetime(2024, 3, 1, tzinfo=datetime.UTC)
+        n = 1
+        for i, a in enumerate(channels):
+            for b in channels[i + 1 :]:
+                Message.objects.create(
+                    telegram_id=n, channel=a, date=day + datetime.timedelta(days=n), forwarded_from=b
+                )
+                n += 1
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+        os.symlink(Path(__file__).resolve().parent.parent / "webapp_engine", Path(self.tmpdir) / "webapp_engine")
+        self.settings_override = override_settings(BASE_DIR=Path(self.tmpdir))
+        self.settings_override.enable()
+        self.addCleanup(self.settings_override.disable)
+        common = ["--html", "--community-strategies", "LEIDEN", "--measures", "PAGERANK"]
+        call_command("structural_analysis", *common, "--seo", name="a", stdout=io.StringIO(), stderr=io.StringIO())
+        call_command(
+            "structural_analysis",
+            *common,
+            "--startdate",
+            "2024-03-03",
+            name="b",
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        self.exports = os.path.join(self.tmpdir, "exports")
+
+    def _compare(self, target: str, compared: str, *args: str) -> None:
+        call_command(
+            "compare_analysis", os.path.join(self.exports, compared), *args, target=target, stdout=io.StringIO()
+        )
+
+    def _read(self, name: str) -> str:
+        with open(os.path.join(self.exports, "a", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_target_that_is_not_an_export_is_refused(self) -> None:
+        with self.assertRaisesMessage(CommandError, "There is no export named 'missing'"):
+            self._compare("missing", "b")
+        self.assertFalse(os.path.exists(os.path.join(self.exports, "missing")))
+
+    def test_an_export_is_not_compared_with_itself(self) -> None:
+        with self.assertRaisesMessage(CommandError, "cannot be compared with itself"):
+            self._compare("a", "a")
+
+    def test_a_target_being_written_is_refused(self) -> None:
+        from runner.tmp_dir import held_lock
+
+        with (
+            mock.patch("runner.tmp_dir.LOCK_WAIT_SECONDS", 0),
+            held_lock(Path(self.exports) / "a.lock"),
+            self.assertRaisesMessage(CommandError, "An analysis is writing exports/a/"),
+        ):
+            self._compare("a", "b")
+
+    def test_the_comparison_names_both_analyses_and_keeps_the_target_policy(self) -> None:
+        self._compare("a", "b")
+        page = self._read("network_compare_table.html")
+        self.assertIn('<th scope="row">Export</th><td>a</td><td>b</td>', page)
+        self.assertIn("2024-03-03", page)  # the compared analysis' own period
+        self.assertIn('href="methods_2.html"', page)
+        # The compared analysis' methods record is a page of its own, linked from the landing page.
+        self.assertIn("2024-03-03", self._read("methods_2.html"))
+        self.assertIn('href="methods_2.html"', self._read("index.html"))
+        # The target was made with --seo: comparing without saying otherwise keeps it findable.
+        self.assertIn(publication.INDEX_ROBOTS, self._read("channel_table_2.html"))
+        self._compare("a", "b", "--no-seo")
+        self.assertIn(publication.PRIVATE_ROBOTS, self._read("channel_table_2.html"))
+
+    def test_a_compared_record_does_not_outlive_its_comparison(self) -> None:
+        self._compare("a", "b")
+        os.remove(os.path.join(self.exports, "b", "PARAMETERS.md"))
+        self._compare("a", "b")
+        names = os.listdir(os.path.join(self.exports, "a"))
+        self.assertNotIn("PARAMETERS_2.md", names)
+        self.assertNotIn("methods_2.html", names)
 
 
 class CsvCellTests(SimpleTestCase):

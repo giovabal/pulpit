@@ -1,13 +1,13 @@
 import { measure_label, strategy_label } from './labels.js';
 import { histogram, power_law_fit } from './charts.js';
-import { fetchJson, arrMin, arrMax, loadFailed } from './utils.js';
+import { fetchJson, fetchJsonOrNull, arrMin, arrMax, loadFailed } from './utils.js';
 
-// Statistics renamed after an analysis may have been exported: an older export's row, read under its new
-// name, still lines up with the same statistic of a newer one.
 // How the two analyses are named in every table, legend and tooltip of the page.
 var THIS_ANALYSIS = "This analysis";
 var COMPARED_ANALYSIS = "Compared analysis";
 
+// Statistics renamed after an analysis may have been exported: an older export's row, read under its new
+// name, still lines up with the same statistic of a newer one.
 var LEGACY_LABELS = {
     "Nodes": "Channels",
     "Edges": "Ties",
@@ -52,16 +52,29 @@ function _measureLabels(measures) {
     return measures.map(function(m) { return [m[0], measure_label(m[0], m[1])]; });
 }
 
+// Why an analysis brings no whole-network statistic: no network_metrics.json (an analysis made without HTML or
+// Excel output writes none), or one without rows (no statistic group was selected for its run).
+function _noStatisticsNote(name, data) {
+    if (!data) return name + " has no whole-network statistics: it was made without HTML or Excel output.";
+    if (!(data.summary_rows || []).length) return name + " computed no whole-network statistics: none was selected for its run.";
+    return "";
+}
+
 Promise.all([
-    fetchJson("data/network_metrics.json"),
-    fetchJson("data_2/network_metrics.json"),
+    fetchJsonOrNull("data/network_metrics.json"),
+    fetchJsonOrNull("data_2/network_metrics.json"),
     fetchJson("data/channels.json"),
     fetchJson("data_2/channels.json"),
 ]).then(function(results) {
-    var dataA = results[0],
-        dataB = results[1],
+    var notes = [_noStatisticsNote(THIS_ANALYSIS, results[0]), _noStatisticsNote(COMPARED_ANALYSIS, results[1])];
+    var dataA = results[0] || {},
+        dataB = results[1] || {},
         channelsA = results[2],
         channelsB = results[3];
+    [dataA, dataB].forEach(function(d) {
+        d.summary_rows = d.summary_rows || [];
+        d.modularity_rows = d.modularity_rows || [];
+    });
     var nodesA = channelsA.nodes;
     var nodesB = channelsB.nodes;
     var measuresA = _measureLabels(channelsA.measures || []);
@@ -92,6 +105,12 @@ Promise.all([
     var h2 = document.createElement("h2");
     h2.textContent = "Whole-network statistics";
     tablesSection.appendChild(h2);
+    notes.filter(Boolean).forEach(function(text) {
+        var p = document.createElement("p");
+        p.className = "text-muted small";
+        p.textContent = text;
+        tablesSection.appendChild(p);
+    });
     var table = document.createElement("table");
     table.className = "table table-sm table-hover table-fit";
     var thead = document.createElement("thead");
@@ -126,7 +145,7 @@ Promise.all([
     var tableWrap = document.createElement("div");
     tableWrap.className = "table-responsive";
     tableWrap.appendChild(table);
-    tablesSection.appendChild(tableWrap);
+    if (allLabels.length) tablesSection.appendChild(tableWrap);
 
     if (dataA.wcc_note_visible || dataB.wcc_note_visible) {
         var note = document.createElement("p");

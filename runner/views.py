@@ -18,6 +18,7 @@ from network import (
     measures as net_measures,
     publication as net_publication,
     robustness as net_robustness,
+    site as net_site,
     vacancy_analysis,
 )
 from network.tokens import split_tokens
@@ -370,6 +371,8 @@ class GraphDirsView(View):
                 return  # cannot compare a network with itself
             if not (path / "index.html").exists():
                 return
+            if not net_site.is_site(str(path)):
+                return  # an export of an earlier layout: compare_analysis refuses it
             entry: dict = {
                 "path": str(path),
                 "title": None,
@@ -502,6 +505,7 @@ class ExportDetailView(View):
 #   ("csv_unique",    post_key, cli_flag)              "csv with order-preserving dedupe"
 #   ("const",         post_key, cli_flag, const_value) "fixed second arg when post[key] is truthy"
 #   ("bool_explicit", post_key, on_flag, off_flag)     "always emit on/off form (tri-state CLI)"
+#   ("tristate",      post_key, on_flag, off_flag)     "'1' → on_flag, '0' → off_flag, anything else → nothing"
 #   ("channel_types", cli_flag)                        "CHANNEL/GROUP/USER triplet → csv"
 #   ("extra_terms",   post_key)                        "one --extra-term per non-blank line"
 #   ("lines",         post_key, cli_flag)              "one '<cli_flag> <line>' per non-blank line"
@@ -568,6 +572,11 @@ def _apply_spec(spec: tuple, post: Any, args: list[str]) -> None:
     elif kind == "bool_explicit":
         _, key, on_flag, off_flag = spec
         args.append(on_flag if post.get(key) else off_flag)
+    elif kind == "tristate":
+        _, key, on_flag, off_flag = spec
+        val = (post.get(key) or "").strip()
+        if val in ("1", "0"):
+            args.append(on_flag if val == "1" else off_flag)
     elif kind == "channel_types":
         _, flag = spec
         types = [ct for ct in _CHANNEL_TYPE_KEYS if post.get(f"channel_type_{ct.lower()}")]
@@ -797,7 +806,8 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
     "compare_analysis": [
         ("positional", "project_dir"),
         ("value", "compare_target", "--target"),
-        ("bool_explicit", "seo", "--seo", "--no-seo"),
+        # Unset keeps the target export's own choice (compare_analysis reads it from its summary.json).
+        ("tristate", "seo", "--seo", "--no-seo"),
     ],
 }
 
