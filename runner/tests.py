@@ -925,10 +925,10 @@ class ExportsListViewTests(TestCase):
         self.assertEqual(exports[0]["nodes"], 42)
 
     def test_scope_review_count_passes_through(self):
-        # The Analysis page notes an export made with in-scope channels still to review; an older export has none.
+        # The Analysis page notes an export made with in-target channels still to review; an older export has none.
         with tempfile.TemporaryDirectory() as td:
             for name, summary in [
-                ("flagged", {"created_at": "2026-02-01T00:00:00", "scope_review": {"in_scope": 3, "in_graph": 2}}),
+                ("flagged", {"created_at": "2026-02-01T00:00:00", "scope_review": {"in_target": 3, "in_graph": 2}}),
                 ("older", {"created_at": "2026-01-01T00:00:00"}),
             ]:
                 p = Path(td) / "exports" / name
@@ -936,7 +936,7 @@ class ExportsListViewTests(TestCase):
                 (p / "summary.json").write_text(json.dumps(summary))
             with override_settings(BASE_DIR=Path(td)):
                 exports = {e["name"]: e for e in self.client.get(reverse("operations-exports")).json()["exports"]}
-        self.assertEqual(exports["flagged"]["scope_review"], {"in_scope": 3, "in_graph": 2})
+        self.assertEqual(exports["flagged"]["scope_review"], {"in_target": 3, "in_graph": 2})
         self.assertIsNone(exports["older"]["scope_review"])
 
     def test_export_without_summary_json_skipped(self):

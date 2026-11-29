@@ -103,14 +103,14 @@
           link.rel = 'noopener';
           link.textContent = exp.name;
           tdName.appendChild(link);
-          // In-scope channels flagged "Needs review" when the analysis ran (recorded in its summary.json).
+          // In-target channels flagged "Needs review" when the analysis ran (recorded in its summary.json).
           var review = exp.scope_review;
-          if (review && review.in_scope > 0) {
+          if (review && review.in_target > 0) {
             var note = document.createElement('div');
             note.className = 'analysis-review-note small text-danger';
             note.innerHTML = '<i class="bi bi-flag-fill" aria-hidden="true"></i> ';
             note.appendChild(document.createTextNode(
-              review.in_scope + (review.in_scope === 1 ? ' in-scope channel' : ' in-scope channels') + ' to review'));
+              review.in_target + (review.in_target === 1 ? ' in-target channel' : ' in-target channels') + ' to review'));
             note.title = review.in_graph + ' of them in the graph. Flagged "Needs review" when the analysis ran; ' +
               'scope.csv in the export lists them.';
             tdName.appendChild(note);

@@ -100,7 +100,7 @@ FILES: tuple[tuple[str, str, str], ...] = (
     (
         "scope.csv",
         CSV_GROUP,
-        "The project's scope decisions: every channel with a scope note or a needs-review flag, in scope or not, "
+        "The project's scope decisions: every channel with a scope note or a needs-review flag, in target or not, "
         "as they stood when the analysis ran.",
     ),
     ("edges.csv", CSV_GROUP, "One row per tie: citing channel, cited channel, weight and its components."),
@@ -537,9 +537,9 @@ _RECEIVER = "Pulpit's id of the cited channel."
 TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "scope": (
         (
-            r"in_scope",
-            "1 when the channel holds an in-target label period, so its messages enter the analysis within it; "
-            "0 for a channel the analyst left out.",
+            r"in_target",
+            "1 when the channel is in target: it holds an in-target label period, so it belongs to the population "
+            "the project studies and its messages enter the analysis within that period; 0 when it is out of target.",
         ),
         (
             r"in_target_periods",
@@ -558,8 +558,8 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ),
         (
             r"scope_note",
-            "The analyst's scope decision: why the channel is in scope, out of scope, no longer in scope or in scope "
-            "for a period only, with the criterion and the evidence.",
+            "The analyst's scope decision: why the channel is in target, out of target, no longer in target or in "
+            "target for a period only, with the criterion and the evidence.",
         ),
     ),
     "channels": (
@@ -1349,8 +1349,8 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
 SHEETS: dict[tuple[str, str], str] = {
     ("channel_table.xlsx", "Channels"): "One row per channel: activity, ties, measures and communities.",
     ("channel_table.xlsx", "Scope decisions"): (
-        "Every channel with a scope note or a needs-review flag, in scope or not: why it is in scope, out of scope "
-        "or in scope for a period only, as the analyst recorded it."
+        "Every channel with a scope note or a needs-review flag, in target or not: why it is in target, out of "
+        "target or in target for a period only, as the analyst recorded it."
     ),
     ("network_table.xlsx", "Statistics"): "The whole-network statistics, with their tests against each baseline.",
     ("network_table.xlsx", "Modularity"): "Modularity of each grouping method's partition, against random graphs.",

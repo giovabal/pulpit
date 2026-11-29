@@ -929,7 +929,7 @@
   white-space: nowrap;
 }
 
-/* Under an export's name: in-scope channels it was made with that still needed review. */
+/* Under an export's name: in-target channels it was made with that still needed review. */
 .analysis-review-note {
   margin-top: .1rem;
   font-size: .75rem;

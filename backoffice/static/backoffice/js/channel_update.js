@@ -284,8 +284,8 @@
         scopeHelp.className = "bo-field-help text-muted small mb-2";
         scopeHelp.id = "ch-scope-note-help";
         scopeHelp.appendChild(document.createTextNode(
-            "Why this channel is in scope, out of scope, no longer in scope, or in scope only for a period, " +
-            "judged against the project's "));
+            "Why this channel is in target (part of the population the project studies), out of target, no longer " +
+            "in target, or in target only for a period, judged against the project's "));
         var criteriaLink = document.createElement("a");
         criteriaLink.href = "/manage/project/";
         criteriaLink.textContent = "criteria";

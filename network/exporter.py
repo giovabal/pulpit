@@ -579,7 +579,7 @@ SCOPE_CSV = "scope.csv"
 # The sheet of channel_table.xlsx holding the same table.
 SCOPE_SHEET = "Scope decisions"
 # The scope table's fixed columns; one "Label: <group>" column per label group sits between the two.
-SCOPE_COLUMNS_BEFORE = ("Channel ID", "Channel", "URL", "In scope", "In-target periods")
+SCOPE_COLUMNS_BEFORE = ("Channel ID", "Channel", "URL", "In target", "In-target periods")
 SCOPE_COLUMNS_AFTER = ("In graph", "Needs review", "Scope note")
 
 
@@ -591,10 +591,10 @@ def _period_text(start: "datetime.date | None", end: "datetime.date | None") -> 
 
 def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any]]]:
     """The project's scope decisions as ``(headers, rows)``: every channel with a scope note or a needs-review
-    flag (the channel editor's), in scope or not, in scope first, then by name.
+    flag (the channel editor's), in target or not, in target first, then by name.
 
-    Read from the database when the export is written, so a later edit never changes an export. *In scope* =
-    the channel holds an in-target label period; *In-target periods* lists them (``always`` for an undated
+    Read from the database when the export is written, so a later edit never changes an export. *In target* =
+    the channel holds an in-target label period (it belongs to the population the project studies); *In-target periods* lists them (``always`` for an undated
     one); each ``Label: <group>`` column holds the channel's label in that group as it stands today
     (``Channel.representative_label``); *In graph* = the channel is a node of this export's graph
     (*graph_node_ids*, the nodes' Telegram ids).
@@ -635,10 +635,10 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
 
 
 def scope_review(headers: list[str], rows: list[list[Any]]) -> dict[str, int]:
-    """How many in-scope channels of a :func:`scope_table` need review, and how many of them are graph nodes."""
+    """How many in-target channels of a :func:`scope_table` need review, and how many of them are graph nodes."""
     at = {name: i for i, name in enumerate(headers)}
-    flagged = [row for row in rows if row[at["In scope"]] and row[at["Needs review"]]]
-    return {"in_scope": len(flagged), "in_graph": sum(1 for row in flagged if row[at["In graph"]])}
+    flagged = [row for row in rows if row[at["In target"]] and row[at["Needs review"]]]
+    return {"in_target": len(flagged), "in_graph": sum(1 for row in flagged if row[at["In graph"]])}
 
 
 def write_scope_csv(output_dir: str, headers: list[str], rows: list[list[Any]]) -> str:
@@ -978,8 +978,8 @@ def write_summary_json(
 ) -> None:
     """Write summary.json at the export root with name, timestamp, result counts, and all CLI options.
 
-    ``scope_review`` — the in-scope channels flagged *needs review* when the analysis ran (:func:`scope_review`):
-    ``{"in_scope": n, "in_graph": k}``, k of them nodes of the graph; the Analysis page notes an export with any.
+    ``scope_review`` — the in-target channels flagged *needs review* when the analysis ran (:func:`scope_review`):
+    ``{"in_target": n, "in_graph": k}``, k of them nodes of the graph; the Analysis page notes an export with any.
     ``selection_criteria`` — the project dossier's criteria (Manage → Project) as they stood when the
     analysis ran: which channels the corpus admits. ``null`` when the dossier states none. The landing
     page shows them (``network.site``), read from here so a later edit of the dossier never rewrites an
@@ -1092,7 +1092,7 @@ def write_summary_json(
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "pulpit_version": getattr(settings, "APP_VERSION", ""),
         "selection_criteria": selection_criteria.strip() or None,
-        "scope_review": scope_review or {"in_scope": 0, "in_graph": 0},
+        "scope_review": scope_review or {"in_target": 0, "in_graph": 0},
         "nodes": nodes,
         "edges": edges,
         "first_message": message_span[0] if message_span else None,

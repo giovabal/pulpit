@@ -75,10 +75,10 @@ pip install oracledb           # Oracle
 The **project title** — the name used in the `<title>` tag of the HTML files and as
 the title of the spreadsheets produced by `structural_analysis` — lives in the
 database alongside a free-text **description**, **criteria**, and **notes**, all
-editable in the web UI at **Manage › Project**. The **criteria**, which say which channels the corpus admits,
+editable in the web UI at **Manage › Project**. The **criteria**, which say which channels are *in target* (part of the population the project studies),
 travel with every `structural_analysis` export: they are recorded in its `summary.json` and its methods record
 and shown on its landing page, as they stood when the analysis ran. Bullet lines (`- `) become a list, and
-web addresses become links. Each channel's own decision against them, in scope or not and since when, is its **scope note**,
+web addresses become links. Each channel's own decision against them, in target or not and since when, is its **scope note**,
 written in its editor (**Manage › Channels**, then the channel).
 
 | Option | Description | Default |

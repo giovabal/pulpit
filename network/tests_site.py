@@ -123,29 +123,29 @@ class ScopeTableTests(TestCase):
         self.assertEqual(by_id[12]["In-target periods"], "… – 2025-04-09")
         self.assertFalse(by_id[12]["In graph"])
         self.assertTrue(by_id[12]["Needs review"])
-        self.assertFalse(by_id[13]["In scope"])
+        self.assertFalse(by_id[13]["In target"])
         self.assertIsNone(by_id[13]["In-target periods"])
         self.assertIsNone(by_id[13]["Scope note"])
         self.assertEqual(by_id[13]["Label: Organization"], "Parody")
 
-    def test_review_count_takes_in_scope_channels_only(self) -> None:
+    def test_review_count_takes_in_target_channels_only(self) -> None:
         headers = list(exporter.SCOPE_COLUMNS_BEFORE + exporter.SCOPE_COLUMNS_AFTER)
         at = {name: i for i, name in enumerate(headers)}
 
-        def row(in_scope: bool, in_graph: bool, review: bool) -> list:
+        def row(in_target: bool, in_graph: bool, review: bool) -> list:
             values = [None] * len(headers)
-            values[at["In scope"]], values[at["In graph"]], values[at["Needs review"]] = in_scope, in_graph, review
+            values[at["In target"]], values[at["In graph"]], values[at["Needs review"]] = in_target, in_graph, review
             return values
 
         rows = [row(True, True, True), row(True, False, True), row(False, False, True), row(True, True, False)]
-        self.assertEqual(exporter.scope_review(headers, rows), {"in_scope": 2, "in_graph": 1})
+        self.assertEqual(exporter.scope_review(headers, rows), {"in_target": 2, "in_graph": 1})
 
     def test_the_file_is_written_with_its_header_even_when_empty(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             path = exporter.write_scope_csv(root, *exporter.scope_table([]))
             with open(path, encoding="utf-8") as f:
                 header = f.readline().strip().split(",")
-            self.assertEqual(header[:5], ["channel_id", "channel", "url", "in_scope", "in_target_periods"])
+            self.assertEqual(header[:5], ["channel_id", "channel", "url", "in_target", "in_target_periods"])
             self.assertEqual(header[-3:], ["in_graph", "needs_review", "scope_note"])
 
 
@@ -165,6 +165,7 @@ class SelectionCriteriaTests(TestCase):
             {"selection_criteria": "Channels named <b>Club</b>.\n\nAlso:\n- media channels", "options": {}}
         )
         self.assertIn('<details class="export-criteria">', landing)
+        self.assertIn("<em>in target</em>: part of the population this analysis studies", landing)
         self.assertIn("<p>Channels named &lt;b&gt;Club&lt;/b&gt;.</p>", landing)
         self.assertIn("<li>media channels</li>", landing)
 
@@ -314,11 +315,11 @@ class FullExportTests(TestCase):
         with open(os.path.join(root, "scope.csv"), encoding="utf-8", newline="") as f:
             scope = list(csv.DictReader(f))
         self.assertEqual(
-            [(r["channel"], r["in_scope"], r["in_graph"], r["needs_review"]) for r in scope], [("C1", "1", "1", "1")]
+            [(r["channel"], r["in_target"], r["in_graph"], r["needs_review"]) for r in scope], [("C1", "1", "1", "1")]
         )
         self.assertEqual(scope[0]["scope_note"], "Its title names the club.")
         self.assertIn(exporter.SCOPE_SHEET, wb.sheetnames)
-        self.assertEqual(summary["scope_review"], {"in_scope": 1, "in_graph": 1})
+        self.assertEqual(summary["scope_review"], {"in_target": 1, "in_graph": 1})
         # The map's summary links only to tables that exist; every local link of every page resolves.
         for name in sorted(n for n in names if n.endswith(".html")):
             with open(os.path.join(root, name), encoding="utf-8") as f:

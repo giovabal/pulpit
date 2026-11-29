@@ -1386,7 +1386,8 @@ _HOW_TO_READ = (
 )
 
 _SELECTION_INTRO = (
-    "The criteria a channel had to meet to enter the corpus, as the project dossier stated them when this analysis ran:"
+    "The criteria a channel had to meet to be in target, that is part of the population the project studies, "
+    "as the project dossier stated them when this analysis ran:"
 )
 
 

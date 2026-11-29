@@ -67,7 +67,7 @@ class Channel(TelegramBaseModel):
     is_private = models.BooleanField(default=False)
     to_inspect = models.BooleanField(default=False)
     # The analyst's scope decision for this channel, judged against the project's criteria
-    # (Project.criteria): why it is in scope, out of scope, no longer in scope, or in scope only for
+    # (Project.criteria): why it is in target, out of target, no longer in target, or in target only for
     # some period. Free text, edited in the channel editor; never written by the crawler.
     scope_note = models.TextField("scope note", blank=True, default="")
     # The analyst's flag for a channel to look at again before the project is finalised (an open scope

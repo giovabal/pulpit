@@ -500,6 +500,12 @@
   cursor: pointer;
 }
 
+.export-criteria-lede {
+  margin: .5rem 0 0;
+  font-size: .85rem;
+  color: var(--muted, #6b6560);
+}
+
 .export-criteria-body {
   margin-top: .5rem;
   font-size: .9rem;
