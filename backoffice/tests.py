@@ -565,6 +565,27 @@ class ChannelViewSetTests(_ApiTestCase):
         self.ch.refresh_from_db()
         self.assertFalse(self.ch.needs_review)
 
+    def test_a_scope_note_changed_meanwhile_is_never_overwritten(self):
+        url = _api(f"channels/{self.ch.pk}/replace-labels/")
+        self.ch.scope_note = "Theirs."
+        self.ch.save()
+        periods = [{"label_id": self.label.pk, "start": None, "end": None}]
+        # Both changed it: refused, nothing saved.
+        resp = self.jpost(url, {"scope_note": "Mine.", "scope_note_was": "", "needs_review": True, "periods": periods})
+        self.assertEqual(resp.status_code, 409)
+        self.ch.refresh_from_db()
+        self.assertEqual((self.ch.scope_note, self.ch.needs_review), ("Theirs.", False))
+        # This editor left it as loaded: their note stays, the rest is saved, and the stored note comes back.
+        resp = self.jpost(url, {"scope_note": "", "scope_note_was": "", "needs_review": True, "periods": periods})
+        self.assertEqual((resp.status_code, resp.json()["scope_note"]), (200, "Theirs."))
+        self.ch.refresh_from_db()
+        self.assertEqual((self.ch.scope_note, self.ch.needs_review), ("Theirs.", True))
+        # Nobody else changed it: saved.
+        resp = self.jpost(url, {"scope_note": "Mine.", "scope_note_was": "Theirs.", "periods": periods})
+        self.assertEqual(resp.status_code, 200)
+        self.ch.refresh_from_db()
+        self.assertEqual(self.ch.scope_note, "Mine.")
+
     def test_patch_scope_note(self):
         resp = self.jpatch(_api(f"channels/{self.ch.pk}/"), {"scope_note": "Out of scope since its rename."})
         self.assertEqual(resp.status_code, 200)

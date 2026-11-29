@@ -121,6 +121,21 @@ class LabelParentViewSet(viewsets.ModelViewSet):
         return qs
 
 
+def _scope_note_conflict(stored: str, loaded: str, field_data: dict) -> str:
+    """Settle a save against a scope note someone changed since the editor loaded it: when the editor left the
+    note as it found it, the other person's version stays (``scope_note`` is dropped from *field_data*); when
+    both changed it, the save is refused (the message returned). ``""`` when nobody else changed it."""
+    if stored.strip() == loaded.strip():
+        return ""
+    if str(field_data["scope_note"]).strip() == loaded.strip():
+        del field_data["scope_note"]
+        return ""
+    return (
+        "Someone else changed this channel's scope note since you opened the page. Nothing was saved: copy your "
+        "text, reload the page to see theirs, then make your change again."
+    )
+
+
 class ChannelViewSet(
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
@@ -293,8 +308,16 @@ class ChannelViewSet(
         # Editable channel fields the editor sends alongside the periods; absent keys are left alone.
         editable = ("is_lost", "is_private", "to_inspect", "needs_review", "scope_note")
         field_data = {k: request.data[k] for k in editable if k in request.data}
+        # ``scope_note_was`` is the note as the editor loaded it. A long note is the one field two people may
+        # both be writing, so it is never overwritten blind (``_scope_note_conflict``).
+        note_was = request.data.get("scope_note_was")
 
         with transaction.atomic():
+            if "scope_note" in field_data and isinstance(note_was, str):
+                channel = Channel.objects.select_for_update().get(pk=channel.pk)
+                conflict = _scope_note_conflict(channel.scope_note, note_was, field_data)
+                if conflict:
+                    return Response({"error": conflict}, status=status.HTTP_409_CONFLICT)
             if field_data:
                 # Reuse ChannelSerializer for validation (field types); raise_exception rolls back
                 # the whole save.
@@ -316,7 +339,9 @@ class ChannelViewSet(
                 serializer.is_valid(raise_exception=True)
                 created.append(serializer.save())
 
-        return Response({"labels": ChannelLabelSerializer(created, many=True).data})
+        channel.refresh_from_db(fields=["scope_note"])
+        # The note as stored (trimmed, or someone else's kept): the editor's baseline for its next save.
+        return Response({"labels": ChannelLabelSerializer(created, many=True).data, "scope_note": channel.scope_note})
 
 
 class ChannelLabelViewSet(viewsets.ModelViewSet):

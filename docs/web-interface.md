@@ -160,7 +160,6 @@ For each task:
 - **Request pause** — Crawl Channels and Search Channels only: pause the run and release the database (see [Pausing a run](#pausing-a-run))
 - **Options** — expand to set task-specific parameters (see [Workflow](workflow.md) for a full reference)
 - **Status indicator** — idle / running / paused / done / failed
-- **Import from export** — pre-fill the Structural Analysis options from a previous export's `summary.json` to reproduce or extend it
 - **Retry lost messages** — a Crawl Channels option that bulk-refetches every message currently marked as lost; rows Telegram returns are unmarked and their stats refreshed
 - **Export name overwrite confirmation** — when the typed export name collides with an export already on disk, clicking *Run* on Structural Analysis opens a confirmation modal before launching the task; cancelling leaves the form untouched
 
@@ -207,7 +206,7 @@ Staff-only management interface for corpus administration. Accessible only to us
 Bulk management of the channel database:
 
 - **Assign label** — select multiple channels and replace their periods *within one label's group* with a single period under one label in one action
-- **Edit individual** — click through to edit a channel's details, its **label periods** (label + optional start/end, non-overlapping within a partition group), **scope note** (free text: why the channel is in target (part of the population the project studies), out of target, no longer in target or in target only for a period, judged against the project's criteria in [Manage › Project](configuration.md#project-and-access-control), with the evidence), **needs review** (a flag for the channels to look at again before the project is finalised), `to_inspect` flag, and vacancy record
+- **Edit individual** — click through to edit a channel's details, its **label periods** (label + optional start/end, non-overlapping within a partition group), **scope note** (free text: why the channel is in target (part of the population the project studies), out of target, no longer in target or in target only for a period, judged against the project's criteria in [Manage › Project](configuration.md#project-and-access-control), with the evidence; if someone else changed the note since you opened the page, the save is refused rather than overwriting it), **needs review** (a flag for the channels to look at again before the project is finalised), `to_inspect` flag, and vacancy record
 - **Filter** — by label, group, in-target status, entity type, and the *Needs review* checkbox, which combines with the others (flagged channels are also tagged *review* after their name); *User accounts* and *Bots* split the Telegram users that citations point to (a bot shows as type `bot`)
 
 ### Labels — `/manage/labels/`

@@ -550,7 +550,8 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             r"label_.+",
             "The channel's label in the label group the column is named after, on the day the analysis ran: the one "
             "active that day, else its most recent, else its earliest; for a group allowing several labels at once, "
-            "every label active that day, joined by “; ”.",
+            "every label active that day, joined by “; ”; for a container group, the parent of the label it holds "
+            "in the group below.",
         ),
         (r"in_graph", "1 when the channel is a node of this export's graph, 0 otherwise."),
         (
@@ -1019,7 +1020,7 @@ _LABEL_GROUP_COLUMN = (
 _SCOPE_LABEL_COLUMN = (
     "The channel's label in the label group “{name}” on the day the analysis ran: the one active that day, else "
     "its most recent, else its earliest; for a group allowing several labels at once, every label active that "
-    "day, joined by “; ”."
+    "day, joined by “; ”; for a container group, the parent of the label it holds in the group below."
 )
 _COMMUNITY_COLUMN = (
     "The number of the channel's community under the grouping method “{name}” (the community table lists the "

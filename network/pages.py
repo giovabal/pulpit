@@ -376,6 +376,11 @@ def compared_name(name: str) -> str:
     return f"{stem}{COMPARED_SUFFIX}.{ext}" if dot else name + COMPARED_SUFFIX
 
 
+# The project's scope decisions (exporter.scope_table): a record of the project, offered with the methods record
+# and from the selection criteria, never as a channel table nor as one of the dataset's downloads.
+SCOPE_FILE = "scope.csv"
+
+
 def original_name(name: str) -> str | None:
     """The file a compared copy stands for (``a_2.html`` → ``a.html``), ``None`` for any other file."""
     stem, dot, ext = name.rpartition(".")

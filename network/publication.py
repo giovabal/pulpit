@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from network.pages import LANDING_PAGE, original_name, page_description
+from network.pages import LANDING_PAGE, SCOPE_FILE, original_name, page_description
 
 ROBOTS_TXT = "robots.txt"
 SITEMAP_XML = "sitemap.xml"
@@ -239,10 +239,13 @@ def _linked_pages(root: str) -> set[str] | None:
 
 
 def _downloads(root: str) -> list[str]:
+    """The export's data files, as its Dataset's distributions: the project's scope decisions (the analyst's
+    notes, a record of the project) are left out, so search engines are not pointed at them."""
     return sorted(
         name
         for name in os.listdir(root)
         if not name.startswith(".")
+        and name != SCOPE_FILE
         and os.path.splitext(name)[1].lower() in DOWNLOAD_TYPES
         and os.path.isfile(os.path.join(root, name))
     )

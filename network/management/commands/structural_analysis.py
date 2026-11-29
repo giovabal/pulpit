@@ -47,7 +47,7 @@ from network.tokens import split_tokens
 from network.utils import MESSAGE_SPAN_KEY, GraphData
 from runner.tmp_dir import LockHeldError, export_in_progress
 from webapp import scoring
-from webapp.models import Channel, Label, Message, Project
+from webapp.models import Channel, ChannelLabel, Label, Message, Project
 from webapp.utils.channel_types import VALID_CHANNEL_TYPES
 from webapp.utils.colors import is_known_palette
 from webapp_engine.command_logging import styled_warning_logs
@@ -3872,7 +3872,18 @@ class Command(BaseCommand):
             homophily=(community_table_data or {}).get("network_summary", {}).get("homophily"),
             message_span=graph.graph.get(MESSAGE_SPAN_KEY),
             selection_criteria=project.criteria,
-            scope_review=exporter.scope_review(*scope_table),
+            # Under --filter-labels the run covers only the channels holding a label under the selection, so
+            # the Analysis page's count of channels to review takes those only (graph_builder's own condition).
+            scope_review=exporter.scope_review(
+                *scope_table,
+                selection=set(
+                    ChannelLabel.objects.filter(label__parent_links__parent_id__in=opts.filter_labels).values_list(
+                        "channel_id", flat=True
+                    )
+                )
+                if opts.filter_labels
+                else None,
+            ),
             project_author=project.author,
             project_description=project.description,
         )

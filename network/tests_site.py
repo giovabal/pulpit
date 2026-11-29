@@ -109,6 +109,36 @@ class MarkdownSubsetTests(SimpleTestCase):
         self.assertEqual(m("- A\n  continued\n- B"), "<ul><li>A continued</li><li>B</li></ul>")
         self.assertNotIn("<h1", m("# Record title\n\n## Section"))  # a record still gives its title to the page
 
+    def test_lists_keep_their_numbers_and_their_nesting(self) -> None:
+        m = site.markdown_to_html
+        self.assertEqual(m("1. First\n\n2. Second\n\n3. Third"), "<ol><li>First</li><li>Second</li><li>Third</li></ol>")
+        self.assertEqual(m("3. C\n4. D"), '<ol start="3"><li>C</li><li>D</li></ol>')
+        self.assertEqual(
+            m("1. First\n   - sub a\n   - sub b\n2. Next"),
+            "<ol><li>First<ul><li>sub a</li><li>sub b</li></ul></li><li>Next</li></ol>",
+        )
+        self.assertEqual(
+            m("- item one\ncontinued lazily\n- item two"),
+            "<ul><li>item one continued lazily</li><li>item two</li></ul>",
+        )
+        # Only "1." may interrupt a paragraph, as in CommonMark.
+        self.assertEqual(
+            m("The threshold is\n100. channels are kept."), "<p>The threshold is 100. channels are kept.</p>"
+        )
+        self.assertEqual(m("Intro:\n- a\n\nAfter."), "<p>Intro:</p>\n<ul><li>a</li></ul>\n<p>After.</p>")
+
+    def test_inline_details_of_the_projects_texts(self) -> None:
+        m = site.markdown_to_html
+        self.assertEqual(
+            m("[the `--seo` flag](https://example.org/docs)"),
+            '<p><a href="https://example.org/docs">the <code>--seo</code> flag</a></p>',
+        )
+        quoted = m("“https://a.org/x” and «https://b.org» and https://c.org。")
+        for href in ("https://a.org/x", "https://b.org", "https://c.org"):
+            self.assertIn(f'href="{href}"', quoted)
+        self.assertEqual(m("2 * 3 = 6 and 4 * 5"), "<p>2 * 3 = 6 and 4 * 5</p>")  # arithmetic, not italics
+        self.assertEqual(m("*a* and **b**"), "<p><em>a</em> and <strong>b</strong></p>")
+
     def test_bare_addresses_become_links_once(self) -> None:
         html = site.markdown_to_html(
             "Renamed: https://news.example/a-b/?x=1&y=2. See [docs](https://docs.example/p), "
@@ -146,6 +176,12 @@ class ScopeTableTests(TestCase):
         left_out = make_channel(label=out_label, telegram_id=9013, title="Charlie", needs_review=True)
         make_channel(label=org, telegram_id=9014, title="No decision recorded")
 
+        from webapp.models import LabelParent
+
+        continents = label_group("Continent", is_primary=False)
+        continents.is_container = True
+        continents.save()
+        LabelParent.objects.create(label=org, parent=make_label("Europe", group=continents))
         topics = label_group("Topics", is_partition=False, is_primary=False)
         attribute(kept, make_label("Beta", group=topics))
         attribute(kept, make_label("Alpha", group=topics))
@@ -155,6 +191,7 @@ class ScopeTableTests(TestCase):
             [
                 *exporter.SCOPE_COLUMNS_BEFORE,
                 "Label: Organization",
+                "Label: Continent",
                 "Label: Kind",
                 "Label: Topics",
                 *exporter.SCOPE_COLUMNS_AFTER,
@@ -162,6 +199,7 @@ class ScopeTableTests(TestCase):
         )
         by_id = {row[0]: dict(zip(headers, row, strict=True)) for row in rows}
         self.assertEqual(by_id[kept.pk]["Label: Topics"], "Alpha; Beta")
+        self.assertEqual(by_id[kept.pk]["Label: Continent"], "Europe")  # resolved through the label below it
         self.assertEqual([row[0] for row in rows], [dated.pk, kept.pk, left_out.pk])  # in target first, then by name
         self.assertEqual(by_id[kept.pk]["In-target periods"], "always")
         self.assertEqual(by_id[kept.pk]["Label: Kind"], "Kind A")
@@ -186,6 +224,22 @@ class ScopeTableTests(TestCase):
 
         rows = [row(True, True, True), row(True, False, True), row(False, False, True), row(True, True, False)]
         self.assertEqual(exporter.scope_review(headers, rows), {"in_target": 2, "in_graph": 1})
+
+    def test_review_count_takes_the_runs_selection_only(self) -> None:
+        headers = list(exporter.SCOPE_COLUMNS_BEFORE + exporter.SCOPE_COLUMNS_AFTER)
+        at = {name: i for i, name in enumerate(headers)}
+        rows = []
+        for channel_id in (1, 2, 3):
+            row = [None] * len(headers)
+            row[at["Channel ID"]], row[at["In target"]], row[at["Needs review"]], row[at["In graph"]] = (
+                channel_id,
+                True,
+                True,
+                False,
+            )
+            rows.append(row)
+        self.assertEqual(exporter.scope_review(headers, rows, selection={1, 3})["in_target"], 2)
+        self.assertEqual(exporter.scope_review(headers, rows)["in_target"], 3)
 
     def test_the_file_is_written_with_its_header_even_when_empty(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -224,8 +278,17 @@ class ProjectAuthorTests(TestCase):
 
     def test_a_heading_of_the_projects_texts_never_reuses_a_page_id(self) -> None:
         landing = self._landing({**self.SUMMARY, "project_description": "## Channels\n\nText."})
-        self.assertIn('<h4 id="about-channels">Channels</h4>', landing)
+        self.assertIn('<h4 id="project-channels">Channels</h4>', landing)
         self.assertNotIn('<h4 id="channels">', landing)
+        # Nor one of the page frame's own: "about-" belongs to its About box.
+        landing = self._landing({**self.SUMMARY, "project_description": "# Modal"})
+        self.assertEqual(landing.count('id="about-modal"'), 1)
+
+    def test_search_engines_and_spreadsheets_get_plain_text(self) -> None:
+        text = "# Aims\n\nA study of **club** channels; see [the report](https://example.org/r)."
+        self.assertEqual(site.markdown_to_text(text), "Aims A study of club channels; see the report.")
+        landing = self._landing({**self.SUMMARY, "project_description": text})
+        self.assertIn('<meta name="description" content="Aims A study of club channels; see the report.">', landing)
 
     def test_without_them_the_page_is_as_before(self) -> None:
         landing = self._landing({"created_at": "2026-11-29T10:00:00", "options": {}})
@@ -258,6 +321,13 @@ class ProjectAuthorTests(TestCase):
             cells = [sheet["A1"], sheet["A2"]]
         self.assertEqual([c.value for c in cells], ["=Demo", text])
         self.assertEqual({c.data_type for c in cells}, {"s"})
+
+    def test_the_scope_decisions_are_never_a_dataset_download(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("nodes.csv", "scope.csv"):
+                with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                    f.write("channel_id\n")
+            self.assertEqual(publication._downloads(root), ["nodes.csv"])
 
     def test_compared_pages_name_their_own_author(self) -> None:
         with tempfile.TemporaryDirectory() as root:

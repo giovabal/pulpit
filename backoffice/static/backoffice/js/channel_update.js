@@ -434,6 +434,8 @@
                     is_private: form.querySelector("input[name=is_private]").checked,
                     to_inspect: form.querySelector("input[name=to_inspect]").checked,
                     scope_note: form.querySelector("textarea[name=scope_note]").value,
+                    // The note as loaded: the server refuses to overwrite one someone else changed meanwhile.
+                    scope_note_was: ch.scope_note || "",
                     needs_review: form.querySelector("input[name=needs_review]").checked,
                     periods: rows.map(function(r) {
                         return { label_id: r.label_id, start: r.start, end: r.end };
@@ -442,6 +444,7 @@
             })
             .then(function(data) {
                 ch.labels = data.labels || [];
+                ch.scope_note = (data.scope_note !== undefined) ? data.scope_note : ch.scope_note;
                 showToast("Saved.");
             })
             .catch(function(e) { showToast("Error: " + e.message, "error"); });

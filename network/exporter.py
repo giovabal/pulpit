@@ -25,7 +25,7 @@ from network.community import (
 )
 from network.data_dictionary import column_key
 from network.measures._registry import role_companions
-from network.pages import page_description, page_title
+from network.pages import SCOPE_FILE, page_description, page_title
 from network.publication import set_robots_meta
 from network.utils import GraphData, csv_writer
 from webapp.models import Channel
@@ -576,7 +576,7 @@ def write_csv(
             )
 
 
-SCOPE_CSV = "scope.csv"
+SCOPE_CSV = SCOPE_FILE
 # The sheet of channel_table.xlsx holding the same table.
 SCOPE_SHEET = "Scope decisions"
 # The scope table's fixed columns; one "Label: <group>" column per label group sits between the two.
@@ -590,19 +590,59 @@ def _period_text(start: "datetime.date | None", end: "datetime.date | None") -> 
     return f"{start.isoformat() if start else '…'} – {end.isoformat() if end else '…'}"
 
 
+def _active_on(cl: Any, day: datetime.date) -> bool:
+    return (cl.start is None or cl.start <= day) and (cl.end is None or cl.end >= day)
+
+
+def _scope_label(channel: Any, group: Any, own_groups: list[Any], parents: dict[int, dict[int, str]]) -> str | None:
+    """The channel's label in *group* today, for :func:`scope_table`.
+
+    A partition group: its representative label (the one active today, else the most recent, else the earliest).
+    A group allowing several labels: every label active today, joined by "; ". A container group, whose labels
+    are never a channel's own: the parents of the labels the channel holds in the groups below it (today's,
+    else their representative ones), as nodes.csv resolves it.
+    """
+    today = timezone.localdate()
+    held = list(channel.channel_labels.all())
+    if group.is_container:
+        names = {
+            parents[cl.label_id][group.pk]
+            for cl in held
+            if _active_on(cl, today) and group.pk in parents.get(cl.label_id, {})
+        }
+        if not names:
+            for own in own_groups:
+                label = channel.representative_label(own)
+                if label is not None and group.pk in parents.get(label.pk, {}):
+                    names.add(parents[label.pk][group.pk])
+        return "; ".join(sorted(names)) or None
+    if not group.is_partition:
+        active = sorted({cl.label.name for cl in held if cl.label.group_id == group.pk and _active_on(cl, today)})
+        if active:
+            return "; ".join(active)
+    label = channel.representative_label(group)
+    return label.name if label else None
+
+
 def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any]]]:
     """The project's scope decisions as ``(headers, rows)``: every channel with a scope note or a needs-review
     flag (the channel editor's), in target or not, in target first, then by name.
 
-    Read from the database when the export is written, so a later edit never changes an export. *In target* =
-    the channel holds an in-target label period (it belongs to the population the project studies); *In-target periods* lists them (``always`` for an undated
-    one); each ``Label: <group>`` column holds the channel's label in that group as it stands today
-    (``Channel.representative_label``; for a non-partition group every label active today, joined by "; "); *In graph* = the channel is a node of this export's graph
-    (*graph_node_ids*, the graph's node ids: Pulpit's channel ids, as ``channel_id`` in nodes.csv).
-    """
-    from webapp.models import LabelGroup
+    Read from the database when the export is written, so a later edit never changes an export.
 
-    groups = list(LabelGroup.objects.filter(is_container=False).order_by("-is_primary", "name"))
+    - *In target*: the channel holds an in-target label period (it belongs to the population the project studies).
+    - *In-target periods*: those periods, ``always`` for an undated one.
+    - ``Label: <group>``: one column per label group, container groups included (:func:`_scope_label`).
+    - *In graph*: the channel is a node of this export's graph (*graph_node_ids*, the graph's node ids: Pulpit's
+      channel ids, as ``channel_id`` in nodes.csv).
+    """
+    from webapp.models import LabelGroup, LabelParent
+
+    groups = list(LabelGroup.objects.order_by("-is_primary", "name"))
+    own_groups = [group for group in groups if not group.is_container]
+    parents: dict[int, dict[int, str]] = {}  # child label → {container group: parent label's name}
+    for link in LabelParent.objects.select_related("parent"):
+        parents.setdefault(link.label_id, {})[link.parent_group_id] = link.parent.name
     headers = [*SCOPE_COLUMNS_BEFORE, *(f"Label: {group.name}" for group in groups), *SCOPE_COLUMNS_AFTER]
     in_graph = {str(node_id) for node_id in graph_node_ids}
     channels = Channel.objects.filter(Q(needs_review=True) | ~Q(scope_note="")).prefetch_related(
@@ -614,25 +654,6 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
             {(cl.start, cl.end) for cl in channel.channel_labels.all() if cl.label.is_in_target},
             key=lambda p: (p[0] or datetime.date.min, p[1] or datetime.date.max),
         )
-        labels = []
-        for group in groups:
-            if not group.is_partition:
-                # A group allowing several labels at once: every label active today, not one picked among them.
-                today = timezone.localdate()
-                active = sorted(
-                    {
-                        cl.label.name
-                        for cl in channel.channel_labels.all()
-                        if cl.label.group_id == group.pk
-                        and (cl.start is None or cl.start <= today)
-                        and (cl.end is None or cl.end >= today)
-                    }
-                )
-                if active:
-                    labels.append("; ".join(active))
-                    continue
-            label = channel.representative_label(group)
-            labels.append(label.name if label else None)
         rows.append(
             [
                 channel.pk,
@@ -640,7 +661,7 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
                 channel.telegram_url,
                 bool(periods),
                 "; ".join(_period_text(start, end) for start, end in periods) or None,
-                *labels,
+                *(_scope_label(channel, group, own_groups, parents) for group in groups),
                 str(channel.pk) in in_graph,
                 channel.needs_review,
                 channel.scope_note or None,
@@ -650,10 +671,19 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
     return headers, rows
 
 
-def scope_review(headers: list[str], rows: list[list[Any]]) -> dict[str, int]:
-    """How many in-target channels of a :func:`scope_table` need review, and how many of them are graph nodes."""
+def scope_review(headers: list[str], rows: list[list[Any]], selection: "set[int] | None" = None) -> dict[str, int]:
+    """How many in-target channels of a :func:`scope_table` need review, and how many of them are graph nodes.
+
+    *selection* (the channel ids a ``--filter-labels`` run covers) limits the count to the run's channels.
+    """
     at = {name: i for i, name in enumerate(headers)}
-    flagged = [row for row in rows if row[at["In target"]] and row[at["Needs review"]]]
+    flagged = [
+        row
+        for row in rows
+        if row[at["In target"]]
+        and row[at["Needs review"]]
+        and (selection is None or row[at["Channel ID"]] in selection)
+    ]
     return {"in_target": len(flagged), "in_graph": sum(1 for row in flagged if row[at["In graph"]])}
 
 
