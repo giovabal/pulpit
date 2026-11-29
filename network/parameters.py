@@ -1385,6 +1385,10 @@ _HOW_TO_READ = (
     "machine-readable form."
 )
 
+_SELECTION_INTRO = (
+    "The criteria a channel had to meet to enter the corpus, as the project dossier stated them when this analysis ran:"
+)
+
 
 def render_parameters_markdown(
     opts: Any,
@@ -1394,12 +1398,15 @@ def render_parameters_markdown(
     generated_at: datetime.datetime | None = None,
     fixed: Mapping[str, list[FixedParameter]] | None = None,
     versions: list[tuple[str, str, str]] | None = None,
+    selection_criteria: str = "",
 ) -> str:
     """Render ``PARAMETERS.md`` for a run with the resolved options ``opts`` (``ResolvedOptions``).
 
     ``facts`` carries the values resolved while running (see :class:`RunFacts`). ``fixed`` defaults
     to the declared fixed parameters of the run's :func:`active_scopes`, ``versions`` to
-    :func:`library_versions`; both are injectable for tests.
+    :func:`library_versions`; both are injectable for tests. ``selection_criteria`` (the project
+    dossier's criteria, free text written as Markdown) becomes a *Channel selection* section; none is
+    written when it is blank.
     """
     facts = facts or RunFacts()
     name = export_name if export_name is not None else getattr(opts, "export_name", "")
@@ -1416,7 +1423,10 @@ def render_parameters_markdown(
     lines.append(f"Generated {generated_at.strftime('%Y-%m-%d %H:%M:%S %Z').strip()} by Pulpit {app_version}.")
     if facts.nodes is not None and facts.edges is not None:
         lines.extend(["", f"Full-range graph: {facts.nodes} channels, {facts.edges} citation edges."])
-    lines.extend(["", "## How to read this", "", _HOW_TO_READ, "", "## Run options"])
+    lines.extend(["", "## How to read this", "", _HOW_TO_READ])
+    if selection_criteria.strip():
+        lines.extend(["", "## Channel selection", "", _SELECTION_INTRO, "", selection_criteria.strip()])
+    lines.extend(["", "## Run options"])
 
     topics, off = _run_option_topics(opts, facts, scopes)
     for topic, rows in topics:

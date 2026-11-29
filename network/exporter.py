@@ -895,8 +895,14 @@ def write_summary_json(
     homophily: list[dict[str, Any]] | None = None,
     image_copies: int | None = None,
     message_span: tuple[str, str] | None = None,
+    selection_criteria: str = "",
 ) -> None:
     """Write summary.json at the export root with name, timestamp, result counts, and all CLI options.
+
+    ``selection_criteria`` — the project dossier's criteria (Manage → Project) as they stood when the
+    analysis ran: which channels the corpus admits. ``null`` when the dossier states none. The landing
+    page shows them (``network.site``), read from here so a later edit of the dossier never rewrites an
+    export's own record.
 
     ``message_span`` — the first and last local day of the analysed messages (``build_graph``'s
     ``graph.graph["message_span"]``), written as ``first_message`` / ``last_message``: the period an export
@@ -1004,6 +1010,7 @@ def write_summary_json(
         "name": name,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "pulpit_version": getattr(settings, "APP_VERSION", ""),
+        "selection_criteria": selection_criteria.strip() or None,
         "nodes": nodes,
         "edges": edges,
         "first_message": message_span[0] if message_span else None,

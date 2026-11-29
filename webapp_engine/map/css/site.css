@@ -488,6 +488,28 @@
   max-width: 760px;
 }
 
+/* The study header's channel selection criteria: folded, so the cards stay near the top. */
+.export-criteria {
+  max-width: 85ch;
+  margin: 0 0 1.1rem;
+}
+
+.export-criteria>summary {
+  font-size: .9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.export-criteria-body {
+  margin-top: .5rem;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+.export-criteria-body> :last-child {
+  margin-bottom: 0;
+}
+
 .export-periods>summary {
   margin-bottom: .5rem;
   font-size: .9rem;
@@ -536,6 +558,8 @@ html {
 
 .export-record>p {
   max-width: 85ch;
+  /* A bare address in the channel selection criteria must not widen the page on a phone. */
+  overflow-wrap: anywhere;
 }
 
 .export-record-table td:first-child {

@@ -3176,7 +3176,8 @@ class Command(BaseCommand):
             os.rename(_old_target, _final_target)
         shutil.rmtree(root_target, ignore_errors=True)  # clean up any interrupted previous run
         shutil.rmtree(_old_target, ignore_errors=True)  # clean up any orphaned backup
-        project_title: str = Project.load().title
+        project = Project.load()
+        project_title: str = project.title
         self.stdout.write("Build communities data … ", ending="")
         self.stdout.flush()
         communities_data = community.build_communities_payload(opts.communities_strategy, strategy_results)
@@ -3843,7 +3844,10 @@ class Command(BaseCommand):
         }
         self.stdout.write(f"- {parameters.PARAMETERS_FILENAME}")
         try:
-            parameters.write_parameters_md(root_target, parameters.render_parameters_markdown(opts, run_facts))
+            parameters.write_parameters_md(
+                root_target,
+                parameters.render_parameters_markdown(opts, run_facts, selection_criteria=project.criteria),
+            )
         except Exception as exc:  # the record must never cost a finished analysis its whole export
             self.stdout.write(self.style.WARNING(f"  {parameters.PARAMETERS_FILENAME} could not be written: {exc!r}"))
         exporter.write_summary_json(
@@ -3858,6 +3862,7 @@ class Command(BaseCommand):
             community_fits=community_fits,
             homophily=(community_table_data or {}).get("network_summary", {}).get("homophily"),
             message_span=graph.graph.get(MESSAGE_SPAN_KEY),
+            selection_criteria=project.criteria,
         )
         # Last, once every page and summary.json exist: the landing page, the navigation and the data dictionary
         # are built from the files on disk, then one search-engine / crawler policy covers the whole folder.

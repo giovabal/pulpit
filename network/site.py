@@ -605,6 +605,15 @@ def _file_rows(inv: Inventory) -> list[dict[str, Any]]:
     return rows
 
 
+def selection_criteria_html(inv: Inventory) -> str:
+    """The channel selection criteria the export recorded (``summary.json``), as HTML; ``""`` without any.
+
+    They are read from the export, never from the project dossier, which may have changed since the run.
+    """
+    text = inv.summary.get("selection_criteria")
+    return markdown_to_html(text) if isinstance(text, str) and text.strip() else ""
+
+
 def write_index(inv: Inventory, *, project_title: str, seo: bool, public_url: str) -> None:
     from network import tables  # imported here: tables imports pages, and site is imported by the commands only
 
@@ -624,6 +633,7 @@ def write_index(inv: Inventory, *, project_title: str, seo: bool, public_url: st
         "groups": groups,
         "timeline": _periods(inv),
         "facts": study_facts(inv),
+        "criteria": selection_criteria_html(inv),
         "files": _file_rows(inv),
         "has_methods": inv.has(METHODS_PAGE),
         "has_data_page": inv.has(DATA_PAGE),
@@ -654,7 +664,18 @@ def _inline(text: str) -> str:
     text = _BOLD.sub(r"<strong>\1</strong>", text)
     text = _EM.sub(r"<em>\1</em>", text)
     text = _LINK.sub(_link, text)
+    text = _BARE_URL.sub(_bare_link, text)
     return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], text)
+
+
+# A bare web address (the channel selection criteria cite their sources so), outside a link already made: not
+# right after a quote or a tag's ">" (an href, a link's label). Trailing punctuation stays out of the address.
+_BARE_URL = re.compile(r"(?<![\"'>=\w])https?://[^\s<>\"']*[^\s<>\"'.,;:!?)\]]")
+
+
+def _bare_link(match: re.Match) -> str:
+    url = match.group(0)  # already escaped
+    return f'<a href="{html.escape(html.unescape(url), quote=True)}">{url}</a>'
 
 
 _SAFE_HREF = re.compile(r"^(https?://|mailto:|#|[\w./-]+$)", re.I)
@@ -728,7 +749,8 @@ def markdown_to_html(text: str) -> str:
             flush()
             items = []
             while i < len(lines) and re.match(r"^[-*]\s+", lines[i].strip()):
-                items.append(f"<li>{_inline(re.sub(r'^[-*]\\s+', '', lines[i].strip()))}</li>")
+                item = re.sub(r"^[-*]\s+", "", lines[i].strip())
+                items.append(f"<li>{_inline(item)}</li>")
                 i += 1
             out.append(f"<ul>{''.join(items)}</ul>")
             continue

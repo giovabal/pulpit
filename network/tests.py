@@ -4000,6 +4000,19 @@ class ParametersDocumentTests(TestCase):
         self.assertIn("_No fixed parameters are declared for the parts of the analysis that ran._", text)
         self._assert_tables_well_formed(self, text)
 
+    def test_render_selection_criteria(self) -> None:
+        """The project's criteria get their own section before the run options; blank ones get none."""
+        from network.parameters import render_parameters_markdown
+
+        opts = self._resolve("--measures", "PAGERANK")
+        text = render_parameters_markdown(
+            opts, fixed={}, versions=[], selection_criteria="  Channels named after the club.\n"
+        )
+        self.assertIn("## Channel selection", text)
+        self.assertLess(text.index("Channels named after the club."), text.index("## Run options"))
+        blank = render_parameters_markdown(opts, fixed={}, versions=[], selection_criteria=" \n")
+        self.assertNotIn("## Channel selection", blank)
+
     # ── export ──────────────────────────────────────────────────────────────
 
     def test_export_publishes_parameters_md(self) -> None:

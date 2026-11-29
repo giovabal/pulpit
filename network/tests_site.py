@@ -14,7 +14,7 @@ from django.template.loader import get_template
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from network import data_dictionary, pages, publication, site, tables, workbooks
-from webapp.models import Message
+from webapp.models import Message, Project
 from webapp.test_helpers import make_channel, make_label
 
 import openpyxl
@@ -67,6 +67,48 @@ class MarkdownSubsetTests(SimpleTestCase):
         self.assertIn("<code>--seo</code>", html)
         self.assertIn("<td><code>a|b</code></td>", html)
         self.assertIn("<td>&lt;b&gt;</td>", html)
+
+    def test_list_items_lose_their_marker(self) -> None:
+        html = site.markdown_to_html("Also in scope:\n- Youth channels\n* Media channels\n")
+        self.assertIn("<p>Also in scope:</p>", html)
+        self.assertIn("<ul><li>Youth channels</li><li>Media channels</li></ul>", html)
+
+    def test_bare_addresses_become_links_once(self) -> None:
+        html = site.markdown_to_html(
+            "Renamed: https://news.example/a-b/?x=1&y=2. See [docs](https://docs.example/p), "
+            "`https://code.example` and (https://paren.example/q)."
+        )
+        self.assertIn(
+            '<a href="https://news.example/a-b/?x=1&amp;y=2">https://news.example/a-b/?x=1&amp;y=2</a>.', html
+        )
+        self.assertIn('<a href="https://docs.example/p">docs</a>', html)  # a Markdown link is not linked again
+        self.assertIn("<code>https://code.example</code>", html)  # nor an address in code
+        self.assertIn('(<a href="https://paren.example/q">https://paren.example/q</a>)', html)
+        self.assertNotIn("<a", site.markdown_to_html("javascript:alert(1) ftp://files.example"))
+
+
+class SelectionCriteriaTests(TestCase):
+    """The landing page shows the channel selection criteria the export recorded, folded under the header."""
+
+    def _landing(self, summary: dict) -> str:
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump(summary, f)
+            site.write_index(site.inventory(root), project_title="Demo", seo=False, public_url="")
+            with open(os.path.join(root, "index.html"), encoding="utf-8") as f:
+                return f.read()
+
+    def test_recorded_criteria_are_shown_escaped(self) -> None:
+        landing = self._landing(
+            {"selection_criteria": "Channels named <b>Club</b>.\n\nAlso:\n- media channels", "options": {}}
+        )
+        self.assertIn('<details class="export-criteria">', landing)
+        self.assertIn("<p>Channels named &lt;b&gt;Club&lt;/b&gt;.</p>", landing)
+        self.assertIn("<li>media channels</li>", landing)
+
+    def test_no_criteria_no_block(self) -> None:
+        for summary in ({"options": {}}, {"selection_criteria": None}, {"selection_criteria": "  "}):
+            self.assertNotIn("export-criteria", self._landing(summary))
 
 
 class NavigationTests(SimpleTestCase):
@@ -137,6 +179,9 @@ class FullExportTests(TestCase):
                     telegram_id=n, channel=a, date=day + datetime.timedelta(days=n), forwarded_from=b
                 )
                 n += 1
+        project = Project.load()
+        project.criteria = "Channels whose title names the club.\n\nAlso in scope:\n- its media channels"
+        project.save()
 
     def test_export_is_one_site_with_every_column_described(self) -> None:
         tmpdir = tempfile.mkdtemp()
@@ -193,6 +238,13 @@ class FullExportTests(TestCase):
             landing = f.read()
         self.assertIn("2024-03-02 – 2024-03-07", landing)
         self.assertIn('id="periods"', landing)
+        # The project's selection criteria travel with the export: recorded, shown, and in the methods record.
+        self.assertEqual(summary["selection_criteria"], Project.load().criteria)
+        self.assertIn("<li>its media channels</li>", landing)
+        with open(os.path.join(root, "PARAMETERS.md"), encoding="utf-8") as f:
+            self.assertIn("## Channel selection", f.read())
+        with open(os.path.join(root, "methods.html"), encoding="utf-8") as f:
+            self.assertIn("<li>its media channels</li>", f.read())
         # The map's summary links only to tables that exist; every local link of every page resolves.
         for name in sorted(n for n in names if n.endswith(".html")):
             with open(os.path.join(root, name), encoding="utf-8") as f:

@@ -10,6 +10,12 @@
     {% endfor %}
   </dl>
   {% endif %}
+  {% if criteria %}
+  <details class="export-criteria">
+    <summary>Channel selection criteria</summary>
+    <div class="export-criteria-body">{{ criteria|safe }}</div>
+  </details>
+  {% endif %}
   <p class="export-study-links">
     {% if has_methods %}<a href="methods.html"><i class="bi bi-journal-text" aria-hidden="true"></i> Methods record</a>{% endif %}
     {% if has_data_page %}<a href="data.html"><i class="bi bi-list-columns-reverse" aria-hidden="true"></i> Data dictionary</a>{% endif %}
