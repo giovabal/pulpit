@@ -88,7 +88,7 @@ class MarkdownSubsetTests(SimpleTestCase):
 
 
 class ScopeTableTests(TestCase):
-    """scope.csv: every channel with a scope note or a review flag, in scope or not, read at export time."""
+    """scope.csv: every channel with a scope note or a review flag, in target or not, read at export time."""
 
     def test_rows_columns_and_order(self) -> None:
         from webapp.test_helpers import attribute, label_group
@@ -96,37 +96,38 @@ class ScopeTableTests(TestCase):
         org = make_label("Org")
         kind = make_label("Kind A", group=label_group("Kind", is_primary=False))
         out_label = make_label("Parody", is_in_target=False)
-        kept = make_channel(label=org, telegram_id=11, title="Bravo", username="bravo", scope_note="Named a club.")
+        # Telegram ids far from the primary keys: rows are keyed by Pulpit's channel id, as the graph's nodes are.
+        kept = make_channel(label=org, telegram_id=9011, title="Bravo", username="bravo", scope_note="Named a club.")
         attribute(kept, kind)
-        make_channel(
+        dated = make_channel(
             label=org,
             attribution_end=datetime.date(2025, 4, 9),
-            telegram_id=12,
+            telegram_id=9012,
             title="Alpha",
             scope_note="Renamed later.",
             needs_review=True,
         )
-        make_channel(label=out_label, telegram_id=13, title="Charlie", needs_review=True)
-        make_channel(label=org, telegram_id=14, title="No decision recorded")
+        left_out = make_channel(label=out_label, telegram_id=9013, title="Charlie", needs_review=True)
+        make_channel(label=org, telegram_id=9014, title="No decision recorded")
 
-        headers, rows = exporter.scope_table([11])
+        headers, rows = exporter.scope_table([str(kept.pk)])
         self.assertEqual(
             headers,
             [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Organization", "Label: Kind", *exporter.SCOPE_COLUMNS_AFTER],
         )
         by_id = {row[0]: dict(zip(headers, row, strict=True)) for row in rows}
-        self.assertEqual([row[0] for row in rows], [12, 11, 13])  # in scope first, then by name
-        self.assertEqual(by_id[11]["In-target periods"], "always")
-        self.assertEqual(by_id[11]["Label: Kind"], "Kind A")
-        self.assertEqual(by_id[11]["URL"], "https://t.me/bravo")
-        self.assertTrue(by_id[11]["In graph"])
-        self.assertEqual(by_id[12]["In-target periods"], "… – 2025-04-09")
-        self.assertFalse(by_id[12]["In graph"])
-        self.assertTrue(by_id[12]["Needs review"])
-        self.assertFalse(by_id[13]["In target"])
-        self.assertIsNone(by_id[13]["In-target periods"])
-        self.assertIsNone(by_id[13]["Scope note"])
-        self.assertEqual(by_id[13]["Label: Organization"], "Parody")
+        self.assertEqual([row[0] for row in rows], [dated.pk, kept.pk, left_out.pk])  # in target first, then by name
+        self.assertEqual(by_id[kept.pk]["In-target periods"], "always")
+        self.assertEqual(by_id[kept.pk]["Label: Kind"], "Kind A")
+        self.assertEqual(by_id[kept.pk]["URL"], "https://t.me/bravo")
+        self.assertTrue(by_id[kept.pk]["In graph"])
+        self.assertEqual(by_id[dated.pk]["In-target periods"], "… – 2025-04-09")
+        self.assertFalse(by_id[dated.pk]["In graph"])
+        self.assertTrue(by_id[dated.pk]["Needs review"])
+        self.assertFalse(by_id[left_out.pk]["In target"])
+        self.assertIsNone(by_id[left_out.pk]["In-target periods"])
+        self.assertIsNone(by_id[left_out.pk]["Scope note"])
+        self.assertEqual(by_id[left_out.pk]["Label: Organization"], "Parody")
 
     def test_review_count_takes_in_target_channels_only(self) -> None:
         headers = list(exporter.SCOPE_COLUMNS_BEFORE + exporter.SCOPE_COLUMNS_AFTER)
@@ -233,7 +234,8 @@ class FullExportTests(TestCase):
 
     def setUp(self) -> None:
         label = make_label("Org", color="#FF0000")
-        channels = [make_channel(telegram_id=i, label=label, title=f"C{i}") for i in range(1, 5)]
+        # Telegram ids unlike the primary keys, so no file can mix the two ids up unnoticed.
+        channels = [make_channel(telegram_id=1000 + i, label=label, title=f"C{i}") for i in range(1, 5)]
         day = datetime.datetime(2024, 3, 1, tzinfo=datetime.UTC)
         n = 1
         for i, a in enumerate(channels):
@@ -318,6 +320,9 @@ class FullExportTests(TestCase):
             [(r["channel"], r["in_target"], r["in_graph"], r["needs_review"]) for r in scope], [("C1", "1", "1", "1")]
         )
         self.assertEqual(scope[0]["scope_note"], "Its title names the club.")
+        with open(os.path.join(root, "nodes.csv"), encoding="utf-8", newline="") as f:
+            node_ids = {row["channel"]: row["channel_id"] for row in csv.DictReader(f)}
+        self.assertEqual(scope[0]["channel_id"], node_ids["C1"])  # the same id as in nodes.csv
         self.assertIn(exporter.SCOPE_SHEET, wb.sheetnames)
         self.assertEqual(summary["scope_review"], {"in_target": 1, "in_graph": 1})
         # The map's summary links only to tables that exist; every local link of every page resolves.

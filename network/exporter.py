@@ -597,7 +597,7 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
     the channel holds an in-target label period (it belongs to the population the project studies); *In-target periods* lists them (``always`` for an undated
     one); each ``Label: <group>`` column holds the channel's label in that group as it stands today
     (``Channel.representative_label``); *In graph* = the channel is a node of this export's graph
-    (*graph_node_ids*, the nodes' Telegram ids).
+    (*graph_node_ids*, the graph's node ids: Pulpit's channel ids, as ``channel_id`` in nodes.csv).
     """
     from webapp.models import LabelGroup
 
@@ -619,13 +619,13 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
             labels.append(label.name if label else None)
         rows.append(
             [
-                channel.telegram_id,
+                channel.pk,
                 channel.title or None,
                 channel.telegram_url,
                 bool(periods),
                 "; ".join(_period_text(start, end) for start, end in periods) or None,
                 *labels,
-                str(channel.telegram_id) in in_graph,
+                str(channel.pk) in in_graph,
                 channel.needs_review,
                 channel.scope_note or None,
             ]
