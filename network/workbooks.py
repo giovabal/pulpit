@@ -20,6 +20,7 @@ from typing import Any
 from network.data_dictionary import ABOUT_SHEET, column_key, describe_column, describe_sheet
 
 import openpyxl
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -133,6 +134,13 @@ def format_table_sheet(ws: Any) -> None:
         ws.column_dimensions[get_column_letter(index)].width = max(MIN_WIDTH, min(MAX_WIDTH, width))
 
 
+def _append(ws: Any, values: list[Any]) -> None:
+    """Append a row of the About sheet, a control character in any text becoming a space: a cell cannot hold one
+    (the project's description, a label group's name or a column header may carry one), and writing it would fail
+    the whole workbook."""
+    ws.append([ILLEGAL_CHARACTERS_RE.sub(" ", value) if isinstance(value, str) else value for value in values])
+
+
 def _about_sheet(wb: Any, name: str, about: dict[str, Any]) -> None:
     if ABOUT_SHEET in wb.sheetnames:
         del wb[ABOUT_SHEET]
@@ -140,42 +148,43 @@ def _about_sheet(wb: Any, name: str, about: dict[str, Any]) -> None:
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 34
     ws.column_dimensions["C"].width = 90
-    ws.append([about.get("title") or name])
+    _append(ws, [about.get("title") or name])
     ws["A1"].font = TITLE_FONT
     if about.get("author"):
-        ws.append([f"By {about['author']}"])
+        _append(ws, [f"By {about['author']}"])
     if about.get("project_description"):
-        ws.append([" ".join(about["project_description"].split())])
+        _append(ws, [" ".join(about["project_description"].split())])
     if about.get("description"):
-        ws.append([about["description"]])
-    ws.append([])
+        _append(ws, [about["description"]])
+    _append(ws, [])
     for label, value in about.get("facts", []):
-        ws.append([label, value])
+        _append(ws, [label, value])
         ws.cell(row=ws.max_row, column=1).font = HEADER_FONT
     for label, url in (("Method", about.get("method_url")), ("Data dictionary", about.get("dictionary_url"))):
         if url:
-            ws.append([label, url])
+            _append(ws, [label, url])
             ws.cell(row=ws.max_row, column=1).font = HEADER_FONT
             link = ws.cell(row=ws.max_row, column=2)
             link.hyperlink = url
             link.font = LINK_FONT
-    ws.append([])
-    ws.append(["Reading the tables"])
+    _append(ws, [])
+    _append(ws, ["Reading the tables"])
     ws.cell(row=ws.max_row, column=1).font = SECTION_FONT
-    ws.append(
+    _append(
+        ws,
         [
             "Each sheet holds one table, with filters on its header row. A table given for every period of the "
             "timeline opens with a Period column, “All periods” being the whole range; a table without that column "
             "covers the whole range only. Columns named as shares are shown as percentages of the 0–1 fractions "
             "the cells hold, p- and q-values with three decimals; every cell keeps its exact value. An empty cell "
             "is a value that does not exist for that row, not a zero."
-        ]
+        ],
     )
     ws.cell(row=ws.max_row, column=1).alignment = Alignment(wrap_text=True, vertical="top")
     ws.merge_cells(start_row=ws.max_row, start_column=1, end_row=ws.max_row, end_column=3)
     ws.row_dimensions[ws.max_row].height = 45
-    ws.append([])
-    ws.append(["Sheet", "Column", "Meaning"])
+    _append(ws, [])
+    _append(ws, ["Sheet", "Column", "Meaning"])
     for cell in ws[ws.max_row]:
         cell.font = HEADER_FONT
         cell.fill = HEADER_FILL
@@ -183,14 +192,14 @@ def _about_sheet(wb: Any, name: str, about: dict[str, Any]) -> None:
     for sheet in wb.worksheets:
         if sheet.title == ABOUT_SHEET:
             continue
-        ws.append([sheet.title, "", describe_sheet(name, sheet.title)])
+        _append(ws, [sheet.title, "", describe_sheet(name, sheet.title)])
         ws.cell(row=ws.max_row, column=1).font = HEADER_FONT
         ws.cell(row=ws.max_row, column=3).alignment = Alignment(wrap_text=True, vertical="top")
         headers = [c.value for c in sheet[1] if c.value is not None]
         for position, header in enumerate(headers):
             # The position lets a matrix sheet be read by layout (label, categories, total), whatever its title.
             meaning = describe_column(str(header), name, sheet.title, position=position, count=len(headers))
-            ws.append(["", str(header), meaning])
+            _append(ws, ["", str(header), meaning])
             ws.cell(row=ws.max_row, column=3).alignment = Alignment(wrap_text=True, vertical="top")
     _as_text(ws)
 

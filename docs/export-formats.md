@@ -360,8 +360,9 @@ every active label, joined by `; `, for a group allowing several; the parent of 
 group); `in_graph` (1 when the channel is a node of this export's graph: an in-target
 channel with ties in the analysed period, or an out-of-target one entering as a dead leaf or an environment channel);
 `needs_review`; and `scope_note`. The landing page offers it from the selection criteria, and the methods page
-among its downloads. It is never listed among the dataset's downloads for search engines (`--seo`). With
-`--xlsx` the same table is the *Scope decisions* sheet of `channel_table.xlsx`.
+among its downloads. With `--seo` every page may be indexed but this file: it is never listed among the dataset's downloads,
+`robots.txt` disallows it, and `.htaccess` / `_headers` serve it with `X-Robots-Tag: noindex` (written only where the
+site has no such file of its own).
 
 ## nodes.csv / edges.csv — CSV node and edge lists
 

@@ -48,7 +48,7 @@ from .utils import UnaccentLower, normalize_for_search
 
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
@@ -121,13 +121,24 @@ class LabelParentViewSet(viewsets.ModelViewSet):
         return qs
 
 
+class _ScopeNoteConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "scope_note_conflict"
+
+
+def _note_text(text: str) -> str:
+    """A note as compared: trimmed, with one kind of line break (the admin keeps "\r\n", a browser sends "\n")."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
 def _scope_note_conflict(stored: str, loaded: str, field_data: dict) -> str:
     """Settle a save against a scope note someone changed since the editor loaded it: when the editor left the
     note as it found it, the other person's version stays (``scope_note`` is dropped from *field_data*); when
     both changed it, the save is refused (the message returned). ``""`` when nobody else changed it."""
-    if stored.strip() == loaded.strip():
+    stored, loaded = _note_text(stored), _note_text(loaded)
+    if stored == loaded:
         return ""
-    if str(field_data["scope_note"]).strip() == loaded.strip():
+    if _note_text(str(field_data["scope_note"])) == loaded:
         del field_data["scope_note"]
         return ""
     return (
@@ -147,6 +158,25 @@ class ChannelViewSet(
     filter_backends = [OrderingFilter]
     ordering_fields = ["id", "title", "participants_count", "in_degree", "_created"]
     ordering = ["-id"]
+
+    def perform_update(self, serializer):
+        """PATCH: a client sending ``scope_note_was`` (the note as it loaded it) gets the editor's guarantee — a
+        note someone else changed meanwhile is never overwritten (``_scope_note_conflict``)."""
+        note_was = self.request.data.get("scope_note_was")
+        if "scope_note" not in serializer.validated_data or not isinstance(note_was, str):
+            serializer.save()
+            return
+        with transaction.atomic():
+            stored = (
+                Channel.objects.select_for_update().values_list("scope_note", flat=True).get(pk=serializer.instance.pk)
+            )
+            sent = {"scope_note": serializer.validated_data["scope_note"]}
+            conflict = _scope_note_conflict(stored, note_was, sent)
+            if conflict:
+                raise _ScopeNoteConflict(conflict)
+            if "scope_note" not in sent:
+                serializer.validated_data.pop("scope_note")
+            serializer.save()
 
     def get_queryset(self):
         qs = Channel.objects.prefetch_related(

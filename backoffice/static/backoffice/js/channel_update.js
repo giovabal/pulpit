@@ -444,8 +444,16 @@
             })
             .then(function(data) {
                 ch.labels = data.labels || [];
-                ch.scope_note = (data.scope_note !== undefined) ? data.scope_note : ch.scope_note;
-                showToast("Saved.");
+                var box = form.querySelector("textarea[name=scope_note]");
+                var kept = false;
+                if (data.scope_note !== undefined) {
+                    // The note as stored becomes the page's: when someone else's version was kept, the box shows it,
+                    // so a later save from this page can never put the old text back.
+                    kept = data.scope_note !== box.value.trim();
+                    box.value = data.scope_note;
+                    ch.scope_note = data.scope_note;
+                }
+                showToast(kept ? "Saved. Someone else had changed the scope note meanwhile; their version was kept and is shown now." : "Saved.");
             })
             .catch(function(e) { showToast("Error: " + e.message, "error"); });
     }

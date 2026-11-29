@@ -162,7 +162,12 @@ class PublishTests(TestCase):
     def test_search_optimised_export(self) -> None:
         self._build(seo=True)
         written = publication.publish(self.root, seo=True, public_url=URL, site_name="Demo")
-        self.assertEqual(written, ["robots.txt", "sitemap.xml"])
+        self.assertEqual(written, ["robots.txt", ".htaccess", "_headers", "sitemap.xml"])
+        # Every page may be indexed but the scope decisions, the analyst's notes.
+        self.assertIn("Disallow: /scope.csv", _read(self.root, "robots.txt"))
+        self.assertIn('<Files "scope.csv">', _read(self.root, ".htaccess"))
+        self.assertNotIn(publication.PRIVATE_ROBOTS, _read(self.root, ".htaccess"))
+        self.assertIn("/scope.csv\n  X-Robots-Tag: noindex", _read(self.root, "_headers"))
         index = _head(self.root, "index.html")
         self.assertIn(f'<link rel="canonical" href="{URL}">', index)
         ld = json.loads(index.split('<script type="application/ld+json">')[1].split("</script>")[0])
@@ -190,8 +195,9 @@ class PublishTests(TestCase):
         self._build(seo=False)
         publication.publish(self.root, seo=False, public_url=URL)
         publication.publish(self.root, seo=True, public_url=URL)
-        self.assertFalse(os.path.exists(os.path.join(self.root, ".htaccess")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "_headers")))
+        # The private refusal is gone: what is left only keeps the scope decisions out of the index.
+        self.assertNotIn(publication.PRIVATE_ROBOTS, _read(self.root, ".htaccess"))
+        self.assertNotIn(publication.PRIVATE_ROBOTS, _read(self.root, "_headers"))
         publication.publish(self.root, seo=False)
         self.assertFalse(os.path.exists(os.path.join(self.root, "sitemap.xml")))
 
@@ -204,7 +210,7 @@ class PublishTests(TestCase):
 
     def test_no_sitemap_without_public_url(self) -> None:
         self._build(seo=True)
-        self.assertEqual(publication.publish(self.root, seo=True), ["robots.txt"])
+        self.assertEqual(publication.publish(self.root, seo=True), ["robots.txt", ".htaccess", "_headers"])
         self.assertNotIn("Sitemap:", _read(self.root, "robots.txt"))
 
     def test_missing_folder_is_a_no_op(self) -> None:
@@ -244,7 +250,7 @@ class ExportPublicationTests(TestCase):
     def test_seo_with_public_url(self) -> None:
         export = self._run("--html", "--csv", "--seo", "--public-url", "https://example.org/report")
         self.assertTrue((export / "sitemap.xml").exists())
-        self.assertFalse((export / ".htaccess").exists())
+        self.assertNotIn(publication.PRIVATE_ROBOTS, (export / ".htaccess").read_text())
         index = (export / "index.html").read_text()
         self.assertIn(f'<link rel="canonical" href="{URL}">', index)
         self.assertIn('"@type": "Dataset"', index)

@@ -11,12 +11,13 @@ from django.template.loader import render_to_string
 from network import label_mixing, mrqap, pages
 from network.community import labelgroup_display_labels, strategy_display_label
 from network.community_stats import PARTITION_COMPARISON_METRICS, SIGNIFICANCE_COLUMNS, network_summary_rows
-from network.exporter import SCOPE_SHEET, channel_table, community_value
+from network.exporter import channel_table, community_value
 from network.parameters import PARAMETERS_FILENAME
 from network.publication import robots_content
 from network.utils import CommunityTableData, GraphData, int_id
 
 import openpyxl
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import PatternFill
 
 if TYPE_CHECKING:
@@ -193,6 +194,9 @@ def _append_row(ws: Any, values: list[Any]) -> None:
         if isinstance(value, bool):
             value = int(value)
         elif isinstance(value, str):
+            # A control character (a vertical tab pasted from a word processor, say) cannot be stored in a cell at
+            # all: writing it would fail the whole workbook, so it becomes a space.
+            value = ILLEGAL_CHARACTERS_RE.sub(" ", value)
             if len(value) > EXCEL_MAX_CELL_CHARS:
                 value = value[: EXCEL_MAX_CELL_CHARS - len(_TRUNCATED)] + _TRUNCATED
             if value.startswith("="):
@@ -215,10 +219,8 @@ def write_table_xlsx(
     output_filename: str,
     project_title: str = "",
     year_data: "list[tuple[int, GraphData]] | None" = None,
-    scope: "tuple[list[str], list[list[Any]]] | None" = None,
 ) -> None:
-    """channel_table.xlsx: the channel table (``exporter.channel_table``), every period in one sheet, then the
-    scope decisions (``exporter.scope_table``, *scope*) on their own sheet."""
+    """channel_table.xlsx: the channel table (``exporter.channel_table``), every period in one sheet."""
     headers, _rows = channel_table(graph_data, measures_labels, strategies)
     headers = list(headers)
     tables_by_period = [
@@ -236,9 +238,6 @@ def write_table_xlsx(
         )
     wb = _new_workbook(project_title)
     _table_sheet(wb, "Channels", headers, scopes)
-    if scope is not None:
-        scope_headers, scope_rows = scope
-        _table_sheet(wb, SCOPE_SHEET, scope_headers, [(pages.ALL_PERIODS, scope_rows)])
     wb.save(output_filename)
 
 

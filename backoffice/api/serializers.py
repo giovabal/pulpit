@@ -293,6 +293,14 @@ class ChannelSerializer(serializers.ModelSerializer):
     def get_detail_url(self, obj):
         return obj.get_absolute_url()
 
+    def update(self, instance, validated_data):
+        """Save only the fields sent: a list page's toggle (``to_inspect``) never writes back the rest of the row it
+        read a moment earlier, such as a scope note an editor saved in between."""
+        for name, value in validated_data.items():
+            setattr(instance, name, value)
+        instance.save(update_fields=[*validated_data, "_updated"])
+        return instance
+
     def get_current_labels(self, obj):
         # The channel's representative label in every group it participates in (active now),
         # for the multi-label "Labels" column. Primary group first (see Channel.current_labels).

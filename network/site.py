@@ -782,8 +782,10 @@ def _split_row(line: str) -> list[str]:
     return [cell.strip().replace("\\|", "|") for cell in cells]
 
 
-# A list item: its indentation, its marker (a bullet, or a number with "." or ")"), its text.
-_LIST_ITEM = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>[-*]|\d{1,9}[.)])[ \t]+(?P<text>\S.*)$")
+# A list item: its indentation, its marker (a bullet "-", "*" or "+", or a number with "." or ")"), its text.
+_LIST_ITEM = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>[-*+]|\d{1,9}[.)])[ \t]+(?P<text>\S.*)$")
+# A horizontal rule: three or more "-", "*" or "_", spaces allowed between them ("---", "* * *").
+_RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 # Lines that end a list even without a blank line before them: a heading, a table row.
 _BLOCK_START = re.compile(r"^(#{1,6}\s|\|)")
 
@@ -797,12 +799,15 @@ def _ordered(item: re.Match) -> bool:
     return item.group("marker")[0].isdigit()
 
 
-def _list(lines: list[str], i: int) -> tuple[str, int]:
+def _list(lines: list[str], i: int, floor: int = -1) -> tuple[str, int]:
     """The list starting at ``lines[i]`` as HTML, and the index of the line after it.
 
-    A numbered list keeps its first number; blank lines between items keep one list; a more indented marker
-    opens a list inside the item above; an indented line, or an unindented one that is no marker (a wrapped
-    line), continues the item; a heading or a table row ends the list.
+    A numbered list keeps its first number, and blank lines between items keep one list. Each item is a sequence
+    of blocks in the order written: its text, the lists inside it (a more indented marker), a further paragraph
+    after a blank line. An indented line, or an unindented one that is no marker (a wrapped line), continues the
+    item's current paragraph. A heading, a table row or a horizontal rule ends the list. *floor* is the enclosing
+    list's indentation: an item indented more than it but no more than this list's first item is one of this list's
+    (siblings need not line up), one indented no more than it belongs to the enclosing list.
     """
     first = _LIST_ITEM.match(lines[i])
     if first is None:  # only ever called on an item's line
@@ -810,18 +815,24 @@ def _list(lines: list[str], i: int) -> tuple[str, int]:
     base = _indent(lines[i])
     ordered = _ordered(first)
     start = int(first.group("marker")[:-1]) if ordered else 1
-    items: list[tuple[list[str], list[str]]] = []  # (the item's text lines, the lists inside it)
+    # Each item: its blocks, ("text", [lines]) or ("list", html), in the order written.
+    items: list[list[tuple[str, Any]]] = []
+    new_paragraph = False  # a blank line came: the next text opens a new paragraph of the item
     while i < len(lines):
         line = lines[i]
         item = _LIST_ITEM.match(line)
         width = _indent(line)
-        if item and width == base and _ordered(item) == ordered:
-            items.append(([item.group("text").strip()], []))
+        if _RULE.match(line):
+            break
+        if item and floor < width <= base and _ordered(item) == ordered:
+            items.append([("text", [item.group("text").strip()])])
+            new_paragraph = False
             i += 1
             continue
         if item and width > base and items:
-            nested, i = _list(lines, i)
-            items[-1][1].append(nested)
+            nested, i = _list(lines, i, floor=base)
+            items[-1].append(("list", nested))
+            new_paragraph = True  # text after a nested list is a paragraph of its own, after it
             continue
         if item:  # an item of an enclosing list, or a list of the other kind
             break
@@ -834,21 +845,40 @@ def _list(lines: list[str], i: int) -> tuple[str, int]:
                 j < len(lines)
                 and items
                 and (
-                    (following and _indent(lines[j]) == base and _ordered(following) == ordered)
+                    (following and floor < _indent(lines[j]) <= base and _ordered(following) == ordered)
                     or _indent(lines[j]) > base
                 )
             ):
                 i = j  # a blank line inside the list: between two items, or before a part of the last one
+                new_paragraph = True
                 continue
             break
         if width <= base and _BLOCK_START.match(line.strip()):
             break
-        items[-1][0].append(line.strip())
+        blocks = items[-1]
+        if blocks[-1][0] == "text" and not new_paragraph:
+            blocks[-1][1].append(line.strip())
+        else:
+            blocks.append(("text", [line.strip()]))
+        new_paragraph = False
         i += 1
     tag = "ol" if ordered else "ul"
     attributes = f' start="{start}"' if ordered and start != 1 else ""
-    body = "".join(f"<li>{_inline(' '.join(text))}{''.join(nested)}</li>" for text, nested in items)
-    return f"<{tag}{attributes}>{body}</{tag}>", i
+    return f"<{tag}{attributes}>{''.join(_list_item(blocks) for blocks in items)}</{tag}>", i
+
+
+def _list_item(blocks: list[tuple[str, Any]]) -> str:
+    """One ``<li>``: a lone paragraph as bare text (a tight item), several as paragraphs, lists where written."""
+    paragraphs = sum(1 for kind, _ in blocks if kind == "text")
+    parts = []
+    for kind, value in blocks:
+        if kind == "list":
+            parts.append(value)
+        elif paragraphs > 1:
+            parts.append(f"<p>{_inline(' '.join(value))}</p>")
+        else:
+            parts.append(_inline(" ".join(value)))
+    return f"<li>{''.join(parts)}</li>"
 
 
 def markdown_to_html(text: str, *, heading_shift: int = 0, id_prefix: str = "") -> str:
@@ -911,6 +941,9 @@ def markdown_to_html(text: str, *, heading_shift: int = 0, id_prefix: str = "") 
                 f"<thead><tr>{head_html}</tr></thead><tbody>{rows_html}</tbody></table></div>"
             )
             continue
+        elif _RULE.match(line):
+            flush()
+            out.append("<hr>")
         elif (
             (item := _LIST_ITEM.match(line))
             and _indent(line) <= 3

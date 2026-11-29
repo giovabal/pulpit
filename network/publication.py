@@ -410,7 +410,8 @@ def _robots_txt(seo: bool, sitemap_url: str) -> str:
     )
     if seo:
         lines = [f"# {SITE_FILE_MARK} (export with --seo): every crawler is welcome.", subfolder]
-        lines += ["User-agent: *", "Allow: /"]
+        # The project's scope decisions are the analyst's notes, never a page to index.
+        lines += ["User-agent: *", f"Disallow: /{SCOPE_FILE}", "Allow: /"]
         if sitemap_url:
             lines += ["", f"Sitemap: {sitemap_url}"]
     else:
@@ -444,6 +445,42 @@ def _htaccess() -> str:
                 f"  RewriteCond %{{HTTP_USER_AGENT}} ({agents}) [NC]",
                 "  RewriteRule ^ - [F]",
                 "</IfModule>",
+            )
+        )
+        + "\n"
+    )
+
+
+# A published (--seo) export asks only one thing of the server: keep the scope decisions out of the index.
+_SCOPE_NOINDEX = "noindex, nofollow, noarchive"
+
+
+def _htaccess_seo() -> str:
+    return (
+        "\n".join(
+            (
+                f"# {SITE_FILE_MARK} (export with --seo): every page may be indexed but the project's scope decisions.",
+                "# Apache reads it where AllowOverride allows FileInfo. If the server answers 500 Internal Server",
+                "# Error once the folder is uploaded, the host does not allow these settings: delete this file.",
+                f'<Files "{SCOPE_FILE}">',
+                "  <IfModule mod_headers.c>",
+                f'    Header always set X-Robots-Tag "{_SCOPE_NOINDEX}"',
+                "  </IfModule>",
+                "</Files>",
+            )
+        )
+        + "\n"
+    )
+
+
+def _headers_seo() -> str:
+    return (
+        "\n".join(
+            (
+                f"# {SITE_FILE_MARK} (export with --seo): response headers for Netlify and Cloudflare Pages: every page",
+                "# may be indexed but the project's scope decisions.",
+                f"/{SCOPE_FILE}",
+                f"  X-Robots-Tag: {_SCOPE_NOINDEX}",
             )
         )
         + "\n"
@@ -542,7 +579,13 @@ def publish(root: str, *, seo: bool, public_url: str = "", site_name: str = "") 
     written = [ROBOTS_TXT]
     _write(root, ROBOTS_TXT, _robots_txt(seo, sitemap_url))
     if seo:
-        stale = (HTACCESS, HEADERS_FILE)
+        stale: tuple[str, ...] = ()
+        # Never over a server file of the site's own: only one Pulpit wrote, or none.
+        for name, content in ((HTACCESS, _htaccess_seo()), (HEADERS_FILE, _headers_seo())):
+            path = os.path.join(root, name)
+            if not os.path.exists(path) or _is_ours(path):
+                _write(root, name, content)
+                written.append(name)
         if sitemap_url:
             _write(root, SITEMAP_XML, _sitemap_xml(public_url, listed_pages, lastmod))
             written.append(SITEMAP_XML)

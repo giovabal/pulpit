@@ -139,6 +139,23 @@ class MarkdownSubsetTests(SimpleTestCase):
         self.assertEqual(m("2 * 3 = 6 and 4 * 5"), "<p>2 * 3 = 6 and 4 * 5</p>")  # arithmetic, not italics
         self.assertEqual(m("*a* and **b**"), "<p><em>a</em> and <strong>b</strong></p>")
 
+    def test_list_items_keep_their_blocks_in_order(self) -> None:
+        m = site.markdown_to_html
+        self.assertEqual(
+            m("1. First\n   - sub a\n   - sub b\n\n   Continued about first\n2. Second"),
+            "<ol><li><p>First</p><ul><li>sub a</li><li>sub b</li></ul><p>Continued about first</p></li><li>Second</li></ol>",
+        )
+        self.assertEqual(
+            m("- one\n\n  second paragraph of one\n- two"),
+            "<ul><li><p>one</p><p>second paragraph of one</p></li><li>two</li></ul>",
+        )
+        self.assertEqual(
+            m("- a\n    - deep\n  - mid\n- b"), "<ul><li>a<ul><li>deep</li><li>mid</li></ul></li><li>b</li></ul>"
+        )
+        self.assertEqual(m("+ plus\n+ bullets"), "<ul><li>plus</li><li>bullets</li></ul>")
+        self.assertEqual(m("* * *"), "<hr>")
+        self.assertEqual(m("- a\n\n---\n\nafter"), "<ul><li>a</li></ul>\n<hr>\n<p>after</p>")
+
     def test_bare_addresses_become_links_once(self) -> None:
         html = site.markdown_to_html(
             "Renamed: https://news.example/a-b/?x=1&y=2. See [docs](https://docs.example/p), "
@@ -212,6 +229,25 @@ class ScopeTableTests(TestCase):
         self.assertIsNone(by_id[left_out.pk]["In-target periods"])
         self.assertIsNone(by_id[left_out.pk]["Scope note"])
         self.assertEqual(by_id[left_out.pk]["Label: Organization"], "Parody")
+
+    def test_a_container_resolves_to_one_parent(self) -> None:
+        from webapp.models import LabelParent
+        from webapp.test_helpers import attribute, label_group
+
+        nations = label_group("Nations", is_primary=False)
+        regions = label_group("Regions", is_primary=False)
+        continents = label_group("Continents", is_primary=False)
+        continents.is_container = True
+        continents.save()
+        italy, east = make_label("Italy", group=nations), make_label("East", group=regions)
+        LabelParent.objects.create(label=italy, parent=make_label("Europe", group=continents))
+        LabelParent.objects.create(label=east, parent=make_label("Asia", group=continents))
+        channel = make_channel(telegram_id=9101, title="Two groups", scope_note="x")
+        attribute(channel, italy, None, datetime.date(2020, 1, 1))
+        attribute(channel, east, None, datetime.date(2025, 1, 1))  # the more recent: its parent represents it
+        headers, rows = exporter.scope_table([])
+        row = dict(zip(headers, next(r for r in rows if r[0] == channel.pk), strict=True))
+        self.assertEqual(row["Label: Continents"], "Asia")
 
     def test_review_count_takes_in_target_channels_only(self) -> None:
         headers = list(exporter.SCOPE_COLUMNS_BEFORE + exporter.SCOPE_COLUMNS_AFTER)
@@ -307,6 +343,17 @@ class ProjectAuthorTests(TestCase):
             workbooks.finish(path, "channel_table.xlsx", about)
             first = [row[0] for row in openpyxl.load_workbook(path)["About"].iter_rows(max_row=4, values_only=True)]
         self.assertEqual(first[:3], ["Demo — Channels", "By Rossi, M.", "What it covers."])
+
+    def test_a_control_character_never_fails_a_workbook(self) -> None:
+        wb = tables._new_workbook("T")
+        tables._table_sheet(wb, "Channels", ["Note"], [("All periods", [["line one\x0bline two"]])])
+        self.assertEqual(wb["Channels"]["A2"].value, "line one line two")
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "channel_table.xlsx")
+            wb.save(path)
+            workbooks.finish(path, "channel_table.xlsx", {"title": "T\x0b", "author": "A\x01B"})
+            about = openpyxl.load_workbook(path)["About"]
+            self.assertEqual([about["A1"].value, about["A2"].value], ["T ", "By A B"])
 
     def test_no_about_cell_runs_as_a_formula(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -545,8 +592,8 @@ class FullExportTests(TestCase):
         with open(os.path.join(root, "nodes.csv"), encoding="utf-8", newline="") as f:
             node_ids = {row["channel"]: row["channel_id"] for row in csv.DictReader(f)}
         self.assertEqual(scope[0]["channel_id"], node_ids["C1"])  # the same id as in nodes.csv
-        self.assertIn(exporter.SCOPE_SHEET, wb.sheetnames)
-        self.assertIn('href="scope.csv" download>scope.csv</a>', landing)
+        self.assertNotIn("Scope decisions", wb.sheetnames)  # the notes live in scope.csv only
+        self.assertIn('href="scope.csv" rel="nofollow" download>scope.csv</a>', landing)
         channels_card = landing[landing.index('id="card-channels"') :]
         channels_card = (
             channels_card[: channels_card.index("</article>")]

@@ -26,6 +26,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from network.pages import SCOPE_FILE
+
 logger = logging.getLogger(__name__)
 
 DATA_PAGE = "data.html"
@@ -98,7 +100,7 @@ FILES: tuple[tuple[str, str, str], ...] = (
     ("audience.xlsx", SPREADSHEETS_GROUP, "Audience: the summary and the tables of each section."),
     ("nodes.csv", CSV_GROUP, "One row per channel: the channel table as CSV."),
     (
-        "scope.csv",
+        SCOPE_FILE,
         METHODS_GROUP,
         "The project's scope decisions: every channel with a scope note or a needs-review flag, in target or not, "
         "as they stood when the analysis ran.",
@@ -430,8 +432,7 @@ def column_key(header: str) -> str:
 TABLES: tuple[tuple[str, str, str], ...] = (
     ("channel_table.xlsx", "Channels", "channels"),
     ("nodes.csv", "", "channels"),
-    ("channel_table.xlsx", "Scope decisions", "scope"),
-    ("scope.csv", "", "scope"),
+    (SCOPE_FILE, "", "scope"),
     ("edges.csv", "", "edges"),
     ("network_table.xlsx", "Statistics", "statistics"),
     ("network_table.xlsx", "Modularity", "modularity"),
@@ -1016,12 +1017,6 @@ _ACTORS_TRAILING = 8
 _LABEL_GROUP_COLUMN = (
     "The channel's label in the label group “{name}”: the one it held longest inside the analysed period."
 )
-# The scope decisions name the labels a channel held on the day the analysis ran, not over its period.
-_SCOPE_LABEL_COLUMN = (
-    "The channel's label in the label group “{name}” on the day the analysis ran: the one active that day, else "
-    "its most recent, else its earliest; for a group allowing several labels at once, every label active that "
-    "day, joined by “; ”; for a container group, the parent of the label it holds in the group below."
-)
 _COMMUNITY_COLUMN = (
     "The number of the channel's community under the grouping method “{name}” (the community table lists the "
     "communities of each method)."
@@ -1356,10 +1351,6 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
 # What each sheet of each workbook holds, keyed by (workbook, sheet).
 SHEETS: dict[tuple[str, str], str] = {
     ("channel_table.xlsx", "Channels"): "One row per channel: activity, ties, measures and communities.",
-    ("channel_table.xlsx", "Scope decisions"): (
-        "Every channel with a scope note or a needs-review flag, in target or not: why it is in target, out of "
-        "target or in target for a period only, as the analyst recorded it."
-    ),
     ("network_table.xlsx", "Statistics"): "The whole-network statistics, with their tests against each baseline.",
     ("network_table.xlsx", "Modularity"): "Modularity of each grouping method's partition, against random graphs.",
     (
@@ -1478,8 +1469,7 @@ def describe_column(
         return _matrix_column(key, sheet, position, count)
     # The channel table names its label and community columns after the analyst's label groups and the methods:
     # they are described by that prefix, whatever the name after it ("Label: Group", "Label: A").
-    label_template = _SCOPE_LABEL_COLUMN if table == "scope" else _LABEL_GROUP_COLUMN
-    for prefix, template in (("Label:", label_template), ("Community:", _COMMUNITY_COLUMN)):
+    for prefix, template in (("Label:", _LABEL_GROUP_COLUMN), ("Community:", _COMMUNITY_COLUMN)):
         name = _prefixed(header, prefix)
         if name is not None:
             return template.format(name=name)

@@ -1805,6 +1805,23 @@ class AlbumMissingMediaTests(TestCase):
 # ─── purge_out_of_target_messages ──────────────────────────────────────────────
 
 
+class PurgeKeepsChannelsUnderReviewTests(TestCase):
+    def test_a_channel_flagged_for_review_keeps_its_messages(self) -> None:
+        from webapp.management.commands.purge_out_of_target_messages import find_purgeable_messages
+
+        flagged = make_channel(telegram_id=7001, title="Open question", needs_review=True)
+        unflagged = make_channel(telegram_id=7002, title="Out")
+        kept = Message.objects.create(
+            telegram_id=1, channel=flagged, date=datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+        )
+        gone = Message.objects.create(
+            telegram_id=1, channel=unflagged, date=datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+        )
+        purgeable = set(find_purgeable_messages().values_list("pk", flat=True))
+        self.assertNotIn(kept.pk, purgeable)
+        self.assertIn(gone.pk, purgeable)
+
+
 class PurgeOutOfTargetTests(TestCase):
     """``purge_out_of_target_messages`` deletes the right rows and the right files."""
 
@@ -2540,6 +2557,34 @@ class ChannelLabelModelTests(TestCase):
             bad.clean()
 
 
+class ContainerPrimaryLabelTests(TestCase):
+    """A container primary group (Continents) still gives every channel its current label: the parent of the
+    label it holds below (Nation Italy → Europe), with no query per channel once its labels are prefetched."""
+
+    def test_current_label_through_the_label_held_below(self) -> None:
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from webapp.models import LabelParent
+        from webapp.test_helpers import label_group
+
+        LabelGroup.objects.update(is_primary=False)
+        continents = label_group("Continents", is_primary=True)
+        continents.is_container = True
+        continents.save()
+        nations = label_group("Nations", is_primary=False)
+        italy, europe = make_label("Italy", group=nations), make_label("Europe", group=continents)
+        LabelParent.objects.create(label=italy, parent=europe)
+        for telegram_id in (1, 2, 3):
+            attribute(make_channel(telegram_id=telegram_id), italy)
+        channels = list(Channel.objects.prefetch_related("channel_labels__label__group"))
+        _ = channels[0].current_label  # the label structure is read once
+        with CaptureQueriesContext(connection) as queries:
+            labels = [channel.current_label for channel in channels]
+        self.assertEqual(labels, [europe] * 3)
+        self.assertEqual(len(queries.captured_queries), 0)
+
+
 class CurrentLabelTests(TestCase):
     def setUp(self) -> None:
         self.org_a = make_label(name="A", is_in_target=True)
@@ -2561,9 +2606,7 @@ class CurrentLabelTests(TestCase):
         self.assertIsNone(make_channel(telegram_id=3).current_label)
 
     def test_no_primary_group_yields_none(self) -> None:
-        # With the primary flag cleared on every group, no label represents the channel —
-        # the resolution reads is_primary off the channel's own labels rather than
-        # looking the group up globally, and must still return None here.
+        # With the primary flag cleared on every group, no label represents the channel.
         LabelGroup.objects.update(is_primary=False)
         ch = make_channel(telegram_id=4)
         attribute(ch, self.org_a)
@@ -2576,6 +2619,10 @@ class CurrentLabelTests(TestCase):
         for i in range(3):
             attribute(make_channel(telegram_id=10 + i), self.org_a)
         qs = Channel.objects.prefetch_related("channel_labels__label__group")
+        # The label structure (primary group, containers, parent links) is read once and cached.
+        from webapp.models.label_models import label_structure
+
+        label_structure()
         # Four queries: the channels, then one per prefetch level (periods, labels,
         # groups). Constant — it must not grow with the number of accesses or channels.
         with self.assertNumQueries(4):
@@ -3215,9 +3262,11 @@ class MessageTagPageTests(TestCase):
         from django.test.utils import CaptureQueriesContext
 
         from webapp.models import MessageTag
+        from webapp.models.label_models import label_structure
         from webapp.models.tag_models import tag_post
 
         url = reverse("message-search") + "?tag=any"
+        label_structure()  # read once and cached: neither request below pays for it
 
         def queries() -> int:
             with CaptureQueriesContext(connection) as ctx:

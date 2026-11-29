@@ -29,6 +29,23 @@ def channel_id_from_peer_id(peer_id: int | None) -> int | None:
     return -peer_id - CHANNEL_PEER_MARK
 
 
+def _representative_period(rows: list[Any]) -> Any:
+    """Among a channel's label periods, the one that represents it now: the period active today (the latest
+    started), else the most recent past one (largest ``end``, tie → latest ``start``), else the earliest."""
+    if not rows:
+        return None
+    # localdate(): "today" in the TIME_ZONE the DB-side __date period lookups use,
+    # not the host OS clock — they can disagree for ~2h around midnight.
+    today = timezone.localdate()
+    active = [r for r in rows if (r.start is None or r.start <= today) and (r.end is None or r.end >= today)]
+    if active:
+        return max(active, key=lambda r: r.start or datetime.date.min)
+    past = [r for r in rows if r.end is not None and r.end < today]
+    if past:
+        return max(past, key=lambda r: (r.end, r.start or datetime.date.min))
+    return min(rows, key=lambda r: r.start or datetime.date.min)
+
+
 class Channel(TelegramBaseModel):
     TELEGRAM_OBJECT_PROPERTIES: ClassVar[tuple[str, ...]] = (
         "title",
@@ -193,33 +210,32 @@ class Channel(TelegramBaseModel):
         tie → latest ``start``); otherwise the earliest known period. ``None`` when the
         channel holds no label in the group.
 
-        The default primary group is identified from the channel's *own* label rows
-        rather than looked up globally: a channel holding none of that group's labels
-        has no representative label either way, so the lookup was pure overhead — and
-        being per-call it cost one query for every access (templates read
-        ``current_label`` several times per row). Prefetch
-        ``channel_labels__label__group`` when iterating many channels to keep this
-        query-free; a bare ``channel_labels__label`` costs one query per distinct label.
+        A *container* group holds no channel's label: it is resolved through the labels the
+        channel holds below it (a period on Nation "Italy" is one on Continent "Europe"),
+        with the same rule, and the parent label is returned — so a container primary group
+        still gives every channel its current label.
+
+        The group structure (the primary group, the containers, the parent links) comes from
+        ``label_structure()``, cached, so this costs no query once the channel's labels are
+        prefetched (``channel_labels__label__group``).
         """
         from webapp.models import LabelGroup
+        from webapp.models.label_models import label_structure
 
-        # localdate(): "today" in the TIME_ZONE the DB-side __date period lookups use,
-        # not the host OS clock — they can disagree for ~2h around midnight.
-        today = timezone.localdate()
+        structure = label_structure()
         if group is None:
-            rows = [cl for cl in self.channel_labels.all() if cl.label.group.is_primary]
+            group_id = structure["primary"]
+            if group_id is None:
+                return None
         else:
             group_id = group.pk if isinstance(group, LabelGroup) else group
-            rows = [cl for cl in self.channel_labels.all() if cl.label.group_id == group_id]
-        if not rows:
-            return None
-        active = [r for r in rows if (r.start is None or r.start <= today) and (r.end is None or r.end >= today)]
-        if active:
-            return max(active, key=lambda r: r.start or datetime.date.min).label
-        past = [r for r in rows if r.end is not None and r.end < today]
-        if past:
-            return max(past, key=lambda r: (r.end, r.start or datetime.date.min)).label
-        return min(rows, key=lambda r: r.start or datetime.date.min).label
+        if group_id in structure["containers"]:
+            parents = structure["parents"]
+            rows = [cl for cl in self.channel_labels.all() if group_id in parents.get(cl.label_id, {})]
+            chosen = _representative_period(rows)
+            return parents[chosen.label_id][group_id] if chosen is not None else None
+        chosen = _representative_period([cl for cl in self.channel_labels.all() if cl.label.group_id == group_id])
+        return chosen.label if chosen is not None else None
 
     @property
     def current_label(self) -> "Label | None":

@@ -352,3 +352,46 @@ class ChannelLabel(BaseModel):
                     "Label periods within a partition group must not overlap "
                     f"(conflicts with {other.label} [{other.start or '…'}, {other.end or '…'}])."
                 )
+
+
+# ── The label structure, cached for list pages ─────────────────────────────────
+# Channel.representative_label resolves a *container* group (whose labels no channel holds) through the labels a
+# channel holds below it, and needs the primary group. Both live here, read in two queries and reused, so a page
+# listing a hundred channels costs no query per channel. Any change to a group, a label or a parent link clears
+# it (the signals below); another process's change shows within LABEL_STRUCTURE_TTL seconds.
+LABEL_STRUCTURE_TTL = 30.0
+_structure: dict[str, object] = {}
+
+
+def label_structure() -> dict[str, object]:
+    """``{"primary": the primary group's id or None, "containers": {container group ids}, "parents": {child label id:
+    {container group id: parent Label}}}``."""
+    import time
+
+    if _structure and time.monotonic() - float(_structure["at"]) < LABEL_STRUCTURE_TTL:  # type: ignore[arg-type]
+        return _structure
+    groups = list(LabelGroup.objects.values_list("pk", "is_primary", "is_container"))
+    parents: dict[int, dict[int, Label]] = {}
+    for link in LabelParent.objects.select_related("parent__group"):
+        parents.setdefault(link.label_id, {})[link.parent_group_id] = link.parent
+    _structure.clear()
+    _structure.update(
+        at=time.monotonic(),
+        primary=next((pk for pk, primary, _container in groups if primary), None),
+        containers={pk for pk, _primary, container in groups if container},
+        parents=parents,
+    )
+    return _structure
+
+
+def forget_label_structure(**_kwargs: object) -> None:
+    _structure.clear()
+
+
+for _model in (LabelGroup, Label, LabelParent):
+    models.signals.post_save.connect(
+        forget_label_structure, sender=_model, dispatch_uid=f"label-structure-save-{_model.__name__}"
+    )
+    models.signals.post_delete.connect(
+        forget_label_structure, sender=_model, dispatch_uid=f"label-structure-delete-{_model.__name__}"
+    )

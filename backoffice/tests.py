@@ -586,6 +586,32 @@ class ChannelViewSetTests(_ApiTestCase):
         self.ch.refresh_from_db()
         self.assertEqual(self.ch.scope_note, "Mine.")
 
+    def test_a_toggle_never_writes_back_a_stale_note(self):
+        from backoffice.api.serializers import ChannelSerializer
+
+        stale = Channel.objects.get(pk=self.ch.pk)  # the row as a list page read it
+        Channel.objects.filter(pk=self.ch.pk).update(scope_note="Saved by the editor meanwhile.")
+        serializer = ChannelSerializer(stale, data={"to_inspect": True}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        self.ch.refresh_from_db()
+        self.assertEqual((self.ch.to_inspect, self.ch.scope_note), (True, "Saved by the editor meanwhile."))
+
+    def test_patch_guards_a_note_when_told_what_it_loaded(self):
+        url = _api(f"channels/{self.ch.pk}/")
+        Channel.objects.filter(pk=self.ch.pk).update(scope_note="Theirs.")
+        resp = self.jpatch(url, {"scope_note": "Mine.", "scope_note_was": ""})
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn("Someone else changed", resp.json()["detail"])
+        self.assertEqual(self.jpatch(url, {"scope_note": "Mine.", "scope_note_was": "Theirs."}).status_code, 200)
+
+    def test_line_endings_never_make_a_false_conflict(self):
+        from backoffice.api.views import _scope_note_conflict
+
+        sent = {"scope_note": "one\ntwo"}
+        self.assertEqual(_scope_note_conflict("one\r\ntwo", "one\ntwo", sent), "")
+        self.assertEqual(sent, {"scope_note": "one\ntwo"})
+
     def test_patch_scope_note(self):
         resp = self.jpatch(_api(f"channels/{self.ch.pk}/"), {"scope_note": "Out of scope since its rename."})
         self.assertEqual(resp.status_code, 200)
