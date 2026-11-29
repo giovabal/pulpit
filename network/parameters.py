@@ -1400,6 +1400,7 @@ def render_parameters_markdown(
     fixed: Mapping[str, list[FixedParameter]] | None = None,
     versions: list[tuple[str, str, str]] | None = None,
     selection_criteria: str = "",
+    project_author: str = "",
 ) -> str:
     """Render ``PARAMETERS.md`` for a run with the resolved options ``opts`` (``ResolvedOptions``).
 
@@ -1407,7 +1408,7 @@ def render_parameters_markdown(
     to the declared fixed parameters of the run's :func:`active_scopes`, ``versions`` to
     :func:`library_versions`; both are injectable for tests. ``selection_criteria`` (the project
     dossier's criteria, free text written as Markdown) becomes a *Channel selection* section; none is
-    written when it is blank.
+    written when it is blank. ``project_author`` (the project dossier's) is named under the header.
     """
     facts = facts or RunFacts()
     name = export_name if export_name is not None else getattr(opts, "export_name", "")
@@ -1422,6 +1423,9 @@ def render_parameters_markdown(
 
     lines = [f"# Parameters — {name}" if name else "# Parameters", ""]
     lines.append(f"Generated {generated_at.strftime('%Y-%m-%d %H:%M:%S %Z').strip()} by Pulpit {app_version}.")
+    if project_author.strip():
+        author = project_author.strip()
+        lines.extend(["", f"Author: {author}" + ("" if author.endswith(".") else ".")])
     if facts.nodes is not None and facts.edges is not None:
         lines.extend(["", f"Full-range graph: {facts.nodes} channels, {facts.edges} citation edges."])
     lines.extend(["", "## How to read this", "", _HOW_TO_READ])

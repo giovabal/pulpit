@@ -353,6 +353,24 @@
   color: var(--muted, #6b6560);
 }
 
+/* Under the study's title: who made it, then what it is about. */
+.export-byline {
+  margin: .25rem 0 0;
+  font-size: .95rem;
+  color: var(--muted, #6b6560);
+}
+
+.export-lede {
+  max-width: 85ch;
+  margin-top: .75rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.export-lede> :last-child {
+  margin-bottom: 0;
+}
+
 .export-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));

@@ -142,6 +142,10 @@ def _about_sheet(wb: Any, name: str, about: dict[str, Any]) -> None:
     ws.column_dimensions["C"].width = 90
     ws.append([about.get("title") or name])
     ws["A1"].font = TITLE_FONT
+    if about.get("author"):
+        ws.append([f"By {about['author']}"])
+    if about.get("project_description"):
+        ws.append([" ".join(about["project_description"].split())])
     if about.get("description"):
         ws.append([about["description"]])
     ws.append([])

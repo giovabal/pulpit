@@ -176,7 +176,7 @@ class LabelParentSerializer(serializers.ModelSerializer):
 class ProjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
-        fields = ["title", "description", "criteria", "notes"]
+        fields = ["title", "author", "description", "criteria", "notes"]
 
 
 class ChannelVacancySerializer(serializers.ModelSerializer):

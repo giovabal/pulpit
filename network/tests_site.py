@@ -150,6 +150,66 @@ class ScopeTableTests(TestCase):
             self.assertEqual(header[-3:], ["in_graph", "needs_review", "scope_note"])
 
 
+class ProjectAuthorTests(TestCase):
+    """The study's author and description travel with an export, as recorded in its summary.json."""
+
+    SUMMARY = {
+        "project_author": "Rossi, M. & Bianchi, L.",
+        "project_description": "What the <b>study</b> covers.\n\nA second paragraph.",
+        "created_at": "2026-11-29T10:00:00",
+        "options": {},
+    }
+
+    def _landing(self, summary: dict) -> str:
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump(summary, f)
+            site.write_index(site.inventory(root), project_title="Demo", seo=False, public_url="")
+            with open(os.path.join(root, "index.html"), encoding="utf-8") as f:
+                return f.read()
+
+    def test_landing_page_byline_lede_and_citation(self) -> None:
+        landing = self._landing(self.SUMMARY)
+        self.assertIn('<p class="export-byline">By Rossi, M. &amp; Bianchi, L.</p>', landing)
+        self.assertIn("<p>What the &lt;b&gt;study&lt;/b&gt; covers.</p>", landing)  # escaped, paragraphs kept
+        self.assertIn("<p>A second paragraph.</p>", landing)
+        self.assertIn('content="What the &lt;b&gt;study&lt;/b&gt; covers. A second paragraph."', landing)
+        self.assertIn("Rossi, M. &amp; Bianchi, L. (2026). Demo.", landing)  # Author (year). Title.
+
+    def test_without_them_the_page_is_as_before(self) -> None:
+        landing = self._landing({"created_at": "2026-11-29T10:00:00", "options": {}})
+        self.assertNotIn("export-byline", landing)
+        self.assertNotIn("export-lede", landing)
+        self.assertNotIn("(2026). Demo.", landing)
+
+    def test_workbook_about_sheet_names_them(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "channel_table.xlsx")
+            wb = openpyxl.Workbook()
+            wb.active.title = "Channels"
+            wb.active.append(["Channel ID", "Channel"])
+            wb.save(path)
+            about = {"title": "Demo — Channels", "author": "Rossi, M.", "project_description": "What it covers."}
+            workbooks.finish(path, "channel_table.xlsx", about)
+            first = [row[0] for row in openpyxl.load_workbook(path)["About"].iter_rows(max_row=4, values_only=True)]
+        self.assertEqual(first[:3], ["Demo — Channels", "By Rossi, M.", "What it covers."])
+
+    def test_every_page_names_the_author_whatever_the_policy(self) -> None:
+        for seo in (False, True):
+            with self.subTest(seo=seo), tempfile.TemporaryDirectory() as root:
+                with open(os.path.join(root, "summary.json"), "w", encoding="utf-8") as f:
+                    json.dump(self.SUMMARY, f)
+                for page in ("index.html", "stray.html"):
+                    with open(os.path.join(root, page), "w", encoding="utf-8") as f:
+                        f.write("<html><head><title>x</title></head><body></body></html>")
+                publication.publish(root, seo=seo)
+                publication.publish(root, seo=seo)  # idempotent: one tag, not two
+                for page in ("index.html", "stray.html"):
+                    with open(os.path.join(root, page), encoding="utf-8") as f:
+                        head = f.read()
+                    self.assertEqual(head.count('<meta name="author" content="Rossi, M. &amp; Bianchi, L.">'), 1, page)
+
+
 class SelectionCriteriaTests(TestCase):
     """The landing page shows the channel selection criteria the export recorded, folded under the header."""
 
@@ -246,6 +306,8 @@ class FullExportTests(TestCase):
                 n += 1
         project = Project.load()
         project.criteria = "Channels whose title names the club.\n\nAlso in scope:\n- its media channels"
+        project.author = "Rossi, M."
+        project.description = "A study of four channels."
         project.save()
         channels[0].scope_note = "Its title names the club."
         channels[0].needs_review = True
@@ -310,7 +372,14 @@ class FullExportTests(TestCase):
         self.assertEqual(summary["selection_criteria"], Project.load().criteria)
         self.assertIn("<li>its media channels</li>", landing)
         with open(os.path.join(root, "PARAMETERS.md"), encoding="utf-8") as f:
-            self.assertIn("## Channel selection", f.read())
+            record = f.read()
+        self.assertIn("## Channel selection", record)
+        self.assertIn("Author: Rossi, M.", record)
+        self.assertEqual(
+            (summary["project_author"], summary["project_description"]), ("Rossi, M.", "A study of four channels.")
+        )
+        self.assertIn('<p class="export-byline">By Rossi, M.</p>', landing)
+        self.assertIn('<meta name="author" content="Rossi, M.">', landing)
         with open(os.path.join(root, "methods.html"), encoding="utf-8") as f:
             self.assertIn("<li>its media channels</li>", f.read())
         # The scope decisions travel with every export: a CSV, and a sheet of the channel workbook.

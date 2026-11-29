@@ -116,7 +116,7 @@ _BLOCK_END = "<!-- /pulpit:publication -->"
 _BLOCK_RE = re.compile(r"\n?[ \t]*" + re.escape(_BLOCK_START) + r".*?" + re.escape(_BLOCK_END), re.S)
 # Head tags the policy owns, wherever a template or an earlier writer put them.
 _OWNED_TAG_RE = re.compile(
-    r'\n?[ \t]*(?:<meta\s+(?:name|property)="(?:robots|referrer|tdm-reservation|og:[\w:]+|twitter:[\w:]+)"[^>]*>'
+    r'\n?[ \t]*(?:<meta\s+(?:name|property)="(?:robots|referrer|tdm-reservation|author|og:[\w:]+|twitter:[\w:]+)"[^>]*>'
     r'|<link\s+rel="canonical"[^>]*>'
     r"|<!-- (?:Open Graph|Twitter Card) -->)",
     re.I,
@@ -173,6 +173,7 @@ class _Facts:
     start: str | None = None
     end: str | None = None
     modified: str | None = None
+    author: str | None = None
 
 
 def analysed_range(summary: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -205,6 +206,7 @@ def _read_facts(root: str) -> _Facts:
         start=start,
         end=end,
         modified=created[:10] if isinstance(created, str) and created else None,
+        author=summary.get("project_author") if isinstance(summary.get("project_author"), str) else None,
     )
 
 
@@ -301,22 +303,25 @@ def _head_block(
     facts: _Facts,
     downloads: list[str],
 ) -> list[str]:
-    """The policy's head tags for *page*, whose ``<head>`` (owned tags already stripped) is *head*."""
+    """The policy's head tags for *page*, whose ``<head>`` (owned tags already stripped) is *head*. Every page,
+    whatever the policy, names the study's author (``summary.json`` ``project_author``) when there is one."""
+    author = [f'<meta name="author" content="{html.escape(facts.author)}">'] if facts.author else []
     if not seo:
         return [
             f'<meta name="robots" content="{PRIVATE_ROBOTS}">',
             '<meta name="tdm-reservation" content="1">',
             '<meta name="referrer" content="no-referrer">',
+            *author,
         ]
     if not listed:
-        return [f'<meta name="robots" content="{UNLISTED_ROBOTS}">']
+        return [f'<meta name="robots" content="{UNLISTED_ROBOTS}">', *author]
 
     esc = html.escape
     title_match = _TITLE_RE.search(head)
     title = html.unescape(title_match.group(1)).strip() if title_match else ""
     own_description = _DESCRIPTION_RE.search(head)
     description = html.unescape(own_description.group(1)).strip() if own_description else ""
-    lines = [f'<meta name="robots" content="{INDEX_ROBOTS}">']
+    lines = [f'<meta name="robots" content="{INDEX_ROBOTS}">', *author]
     if not description:
         description = _landing_description(facts) if page == LANDING_PAGE else page_description(page)
         if description:

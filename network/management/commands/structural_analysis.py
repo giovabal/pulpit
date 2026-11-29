@@ -3853,7 +3853,9 @@ class Command(BaseCommand):
         try:
             parameters.write_parameters_md(
                 root_target,
-                parameters.render_parameters_markdown(opts, run_facts, selection_criteria=project.criteria),
+                parameters.render_parameters_markdown(
+                    opts, run_facts, selection_criteria=project.criteria, project_author=project.author
+                ),
             )
         except Exception as exc:  # the record must never cost a finished analysis its whole export
             self.stdout.write(self.style.WARNING(f"  {parameters.PARAMETERS_FILENAME} could not be written: {exc!r}"))
@@ -3871,6 +3873,8 @@ class Command(BaseCommand):
             message_span=graph.graph.get(MESSAGE_SPAN_KEY),
             selection_criteria=project.criteria,
             scope_review=exporter.scope_review(*scope_table),
+            project_author=project.author,
+            project_description=project.description,
         )
         # Last, once every page and summary.json exist: the landing page, the navigation and the data dictionary
         # are built from the files on disk, then one search-engine / crawler policy covers the whole folder.

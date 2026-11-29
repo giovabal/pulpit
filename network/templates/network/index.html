@@ -4,6 +4,8 @@
 <header class="export-study">
   <p class="export-kicker">Network analysis of Telegram channels</p>
   <h1 class="export-title">{{ project_title|default:"Network analysis" }}</h1>
+  {% if author %}<p class="export-byline">By {{ author }}</p>{% endif %}
+  {% if lede %}<div class="export-lede">{{ lede|safe }}</div>{% endif %}
   {% if facts %}
   <dl class="export-facts">
     {% for label, value in facts %}<div class="export-fact"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>

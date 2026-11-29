@@ -6,7 +6,7 @@ from webapp.models.base import BaseModel
 
 
 class Project(BaseModel):
-    """Single-row project dossier (title + free-text description/criteria/notes).
+    """Single-row project dossier (title, author + free-text description/criteria/notes).
 
     The project's identity used to live in `.env` as `PROJECT_TITLE`; it now lives
     here so analysts can edit it (and the accompanying notes) from the Manage panel.
@@ -15,6 +15,9 @@ class Project(BaseModel):
     """
 
     title = models.CharField(max_length=200, blank=True, default="Pulpit project")
+    # Who made the study: one or more people or an organisation, as they should be cited
+    # ("Rossi, M. & Bianchi, L."); exports show it in the byline and the suggested citation.
+    author = models.CharField(max_length=300, blank=True, default="")
     description = models.TextField(blank=True, default="")
     criteria = models.TextField(blank=True, default="")
     notes = models.TextField(blank=True, default="")

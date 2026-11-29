@@ -975,11 +975,16 @@ def write_summary_json(
     message_span: tuple[str, str] | None = None,
     selection_criteria: str = "",
     scope_review: dict[str, int] | None = None,
+    project_author: str = "",
+    project_description: str = "",
 ) -> None:
     """Write summary.json at the export root with name, timestamp, result counts, and all CLI options.
 
     ``scope_review`` — the in-target channels flagged *needs review* when the analysis ran (:func:`scope_review`):
     ``{"in_target": n, "in_graph": k}``, k of them nodes of the graph; the Analysis page notes an export with any.
+    ``project_author`` / ``project_description`` — the project dossier's author and description when the analysis
+    ran (``null`` when empty): the landing page's byline, lede and citation, the workbooks' About sheets and every
+    page's ``author`` meta read them from here.
     ``selection_criteria`` — the project dossier's criteria (Manage → Project) as they stood when the
     analysis ran: which channels the corpus admits. ``null`` when the dossier states none. The landing
     page shows them (``network.site``), read from here so a later edit of the dossier never rewrites an
@@ -1091,6 +1096,8 @@ def write_summary_json(
         "name": name,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "pulpit_version": getattr(settings, "APP_VERSION", ""),
+        "project_author": project_author.strip() or None,
+        "project_description": project_description.strip() or None,
         "selection_criteria": selection_criteria.strip() or None,
         "scope_review": scope_review or {"in_target": 0, "in_graph": 0},
         "nodes": nodes,

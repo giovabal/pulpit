@@ -16,9 +16,17 @@
   </div>
 
   <div class="bo-field-group">
+    <label class="bo-field-label" for="project-author">Author</label>
+    <input class="bo-input bo-input--full" id="project-author" name="author" maxlength="300"
+           placeholder="Rossi, M. &amp; Bianchi, L." aria-describedby="project-author-hint">
+    <span class="bo-field-hint" id="project-author-hint">Who made the study, as it should be cited: one or more people, or an organisation. Exports show it under the title and in the suggested citation.</span>
+  </div>
+
+  <div class="bo-field-group">
     <label class="bo-field-label" for="project-description">Description</label>
     <textarea class="bo-input bo-input--full" id="project-description" name="description" rows="6"
-              placeholder="Description"></textarea>
+              placeholder="Description" aria-describedby="project-description-hint"></textarea>
+    <span class="bo-field-hint" id="project-description-hint">What the study is about. Exports show it under the title of their landing page.</span>
   </div>
 
   <div class="bo-field-group">

@@ -463,12 +463,36 @@ def _cff_authors() -> tuple[list[str], str]:
     return names, title
 
 
+def project_author(inv: Inventory) -> str:
+    """The study's author as the export recorded it (``summary.json``), never the live project dossier's."""
+    author = inv.summary.get("project_author")
+    return author.strip() if isinstance(author, str) else ""
+
+
+def project_description(inv: Inventory) -> str:
+    """The study's description as the export recorded it (``summary.json``)."""
+    text = inv.summary.get("project_description")
+    return text.strip() if isinstance(text, str) else ""
+
+
+def _plain_summary(text: str, limit: int = 300) -> str:
+    """*text* on one line and at most *limit* characters, cut at a word: a page's meta description."""
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    return flat[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
 def citations(inv: Inventory, project_title: str, public_url: str) -> dict[str, str]:
-    """Suggested citations of the analysis and of the software that produced it."""
+    """Suggested citations of the analysis and of the software that produced it. With an author the analysis
+    reads as references usually do: *Author (year). Title. …*"""
     created, version = inv.created, inv.version
     nodes = inv.summary.get("nodes")
     subject = f"Network analysis of {nodes:,} Telegram channels" if isinstance(nodes, int) else "Network analysis"
     analysis = f"{project_title or 'Untitled analysis'}. {subject}, {_period_label(inv)}. Generated {created} with Pulpit {version}."
+    if project_author(inv):
+        # The author as entered: "Rossi, M." keeps the stop of its initial, as references print it.
+        analysis = f"{project_author(inv)} ({created[:4]}). {analysis}"
     if public_url:
         analysis += f" {public_url}"
     authors, title = _cff_authors()
@@ -624,11 +648,19 @@ def write_index(inv: Inventory, *, project_title: str, seo: bool, public_url: st
             cards.append(compared)
         if cards:
             groups.append({"key": key, "title": title, "cards": cards})
+    description = project_description(inv)
     context = {
         **tables.page_context(
-            pages.LANDING_PAGE, project_title, title="Overview", generated=inv.created, app_version=inv.version
+            pages.LANDING_PAGE,
+            project_title,
+            title="Overview",
+            description=_plain_summary(description) if description else "",
+            generated=inv.created,
+            app_version=inv.version,
         ),
         "title": project_title or "Network analysis",
+        "author": project_author(inv),
+        "lede": markdown_to_html(description) if description else "",
         "robots_meta": publication.robots_content(seo),
         "groups": groups,
         "timeline": _periods(inv),
@@ -859,6 +891,8 @@ def finish_workbooks(inv: Inventory, project_title: str) -> None:
         scope = compared if is_compared else inv
         about = {
             "title": " — ".join(part for part in (project_title, title) if part),
+            "author": project_author(scope),
+            "project_description": project_description(scope),
             "description": data_dictionary.describe_file(name),
             "facts": study_facts(scope),
             "method_url": _method_url(scope, found) if found else "",
