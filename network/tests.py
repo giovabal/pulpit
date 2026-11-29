@@ -2970,6 +2970,7 @@ class ExportNetworkCommandTests(TestCase):
             f"{_b}.tables.write_dominance_xlsx",
             f"{_b}.exporter.write_dominance_json",
             f"{_b}.exporter.write_dominance_csv",
+            f"{_b}.exporter.write_scope_csv",
             f"{_b}.community_stats.compute_community_metrics",
             f"{_b}.os.makedirs",
             f"{_b}.os.rename",

@@ -11,7 +11,7 @@ from django.template.loader import render_to_string
 from network import label_mixing, mrqap, pages
 from network.community import labelgroup_display_labels, strategy_display_label
 from network.community_stats import PARTITION_COMPARISON_METRICS, SIGNIFICANCE_COLUMNS, network_summary_rows
-from network.exporter import channel_table, community_value
+from network.exporter import SCOPE_SHEET, channel_table, community_value
 from network.parameters import PARAMETERS_FILENAME
 from network.publication import robots_content
 from network.utils import CommunityTableData, GraphData, int_id
@@ -215,8 +215,10 @@ def write_table_xlsx(
     output_filename: str,
     project_title: str = "",
     year_data: "list[tuple[int, GraphData]] | None" = None,
+    scope: "tuple[list[str], list[list[Any]]] | None" = None,
 ) -> None:
-    """channel_table.xlsx: the channel table (``exporter.channel_table``), every period in one sheet."""
+    """channel_table.xlsx: the channel table (``exporter.channel_table``), every period in one sheet, then the
+    scope decisions (``exporter.scope_table``, *scope*) on their own sheet."""
     headers, _rows = channel_table(graph_data, measures_labels, strategies)
     headers = list(headers)
     tables_by_period = [
@@ -234,6 +236,9 @@ def write_table_xlsx(
         )
     wb = _new_workbook(project_title)
     _table_sheet(wb, "Channels", headers, scopes)
+    if scope is not None:
+        scope_headers, scope_rows = scope
+        _table_sheet(wb, SCOPE_SHEET, scope_headers, [(pages.ALL_PERIODS, scope_rows)])
     wb.save(output_filename)
 
 

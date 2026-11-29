@@ -160,6 +160,11 @@ class ChannelViewSet(
                 raise ValidationError({"label": "must be an integer"})
             qs = qs.filter(channel_labels__label_id=int(label_id)).distinct()
 
+        # The review flag combines with every other filter: ?review=1 keeps the flagged channels, ?review=0 the rest.
+        review = self.request.query_params.get("review", "").strip()
+        if review in ("1", "0"):
+            qs = qs.filter(needs_review=review == "1")
+
         status_filter = self.request.query_params.get("status", "").strip()
         if status_filter == "unassigned":
             qs = qs.filter(channel_labels__isnull=True)
@@ -270,8 +275,8 @@ class ChannelViewSet(
         """Atomically save a channel's label periods and (optionally) its editable fields.
 
         This is the channel editor's single save endpoint. Replacing the label
-        periods (delete old, recreate new) AND applying the scalar flags
-        (is_lost / is_private / to_inspect) all happen
+        periods (delete old, recreate new) AND applying the channel's own fields
+        (is_lost / is_private / to_inspect / needs_review flags, the scope_note text) all happen
         inside one transaction, so a validation or DB error rolls *everything*
         back. That avoids the split-save failure mode where the flags were
         PATCHed separately and stayed committed while the labels failed (or the
@@ -286,7 +291,8 @@ class ChannelViewSet(
             return Response({"error": "'periods' must be a list."}, status=status.HTTP_400_BAD_REQUEST)
 
         # Editable channel fields the editor sends alongside the periods; absent keys are left alone.
-        field_data = {k: request.data[k] for k in ("is_lost", "is_private", "to_inspect") if k in request.data}
+        editable = ("is_lost", "is_private", "to_inspect", "needs_review", "scope_note")
+        field_data = {k: request.data[k] for k in editable if k in request.data}
 
         with transaction.atomic():
             if field_data:

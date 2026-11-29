@@ -929,6 +929,13 @@
   white-space: nowrap;
 }
 
+/* Under an export's name: in-scope channels it was made with that still needed review. */
+.analysis-review-note {
+  margin-top: .1rem;
+  font-size: .75rem;
+  white-space: nowrap;
+}
+
 /* ---- Save-as-defaults footer ---- */
 .ops-form-footer {
   display: flex;

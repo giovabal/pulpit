@@ -13,7 +13,7 @@ from django.core.management import CommandError, call_command
 from django.template.loader import get_template
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from network import data_dictionary, pages, publication, site, tables, workbooks
+from network import data_dictionary, exporter, pages, publication, site, tables, workbooks
 from webapp.models import Message, Project
 from webapp.test_helpers import make_channel, make_label
 
@@ -85,6 +85,68 @@ class MarkdownSubsetTests(SimpleTestCase):
         self.assertIn("<code>https://code.example</code>", html)  # nor an address in code
         self.assertIn('(<a href="https://paren.example/q">https://paren.example/q</a>)', html)
         self.assertNotIn("<a", site.markdown_to_html("javascript:alert(1) ftp://files.example"))
+
+
+class ScopeTableTests(TestCase):
+    """scope.csv: every channel with a scope note or a review flag, in scope or not, read at export time."""
+
+    def test_rows_columns_and_order(self) -> None:
+        from webapp.test_helpers import attribute, label_group
+
+        org = make_label("Org")
+        kind = make_label("Kind A", group=label_group("Kind", is_primary=False))
+        out_label = make_label("Parody", is_in_target=False)
+        kept = make_channel(label=org, telegram_id=11, title="Bravo", username="bravo", scope_note="Named a club.")
+        attribute(kept, kind)
+        make_channel(
+            label=org,
+            attribution_end=datetime.date(2025, 4, 9),
+            telegram_id=12,
+            title="Alpha",
+            scope_note="Renamed later.",
+            needs_review=True,
+        )
+        make_channel(label=out_label, telegram_id=13, title="Charlie", needs_review=True)
+        make_channel(label=org, telegram_id=14, title="No decision recorded")
+
+        headers, rows = exporter.scope_table([11])
+        self.assertEqual(
+            headers,
+            [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Organization", "Label: Kind", *exporter.SCOPE_COLUMNS_AFTER],
+        )
+        by_id = {row[0]: dict(zip(headers, row, strict=True)) for row in rows}
+        self.assertEqual([row[0] for row in rows], [12, 11, 13])  # in scope first, then by name
+        self.assertEqual(by_id[11]["In-target periods"], "always")
+        self.assertEqual(by_id[11]["Label: Kind"], "Kind A")
+        self.assertEqual(by_id[11]["URL"], "https://t.me/bravo")
+        self.assertTrue(by_id[11]["In graph"])
+        self.assertEqual(by_id[12]["In-target periods"], "… – 2025-04-09")
+        self.assertFalse(by_id[12]["In graph"])
+        self.assertTrue(by_id[12]["Needs review"])
+        self.assertFalse(by_id[13]["In scope"])
+        self.assertIsNone(by_id[13]["In-target periods"])
+        self.assertIsNone(by_id[13]["Scope note"])
+        self.assertEqual(by_id[13]["Label: Organization"], "Parody")
+
+    def test_review_count_takes_in_scope_channels_only(self) -> None:
+        headers = list(exporter.SCOPE_COLUMNS_BEFORE + exporter.SCOPE_COLUMNS_AFTER)
+        at = {name: i for i, name in enumerate(headers)}
+
+        def row(in_scope: bool, in_graph: bool, review: bool) -> list:
+            values = [None] * len(headers)
+            values[at["In scope"]], values[at["In graph"]], values[at["Needs review"]] = in_scope, in_graph, review
+            return values
+
+        rows = [row(True, True, True), row(True, False, True), row(False, False, True), row(True, True, False)]
+        self.assertEqual(exporter.scope_review(headers, rows), {"in_scope": 2, "in_graph": 1})
+
+    def test_the_file_is_written_with_its_header_even_when_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = exporter.write_scope_csv(root, *exporter.scope_table([]))
+            with open(path, encoding="utf-8") as f:
+                header = f.readline().strip().split(",")
+            self.assertEqual(header[:5], ["channel_id", "channel", "url", "in_scope", "in_target_periods"])
+            self.assertEqual(header[-3:], ["in_graph", "needs_review", "scope_note"])
 
 
 class SelectionCriteriaTests(TestCase):
@@ -182,6 +244,9 @@ class FullExportTests(TestCase):
         project = Project.load()
         project.criteria = "Channels whose title names the club.\n\nAlso in scope:\n- its media channels"
         project.save()
+        channels[0].scope_note = "Its title names the club."
+        channels[0].needs_review = True
+        channels[0].save()
 
     def test_export_is_one_site_with_every_column_described(self) -> None:
         tmpdir = tempfile.mkdtemp()
@@ -245,6 +310,15 @@ class FullExportTests(TestCase):
             self.assertIn("## Channel selection", f.read())
         with open(os.path.join(root, "methods.html"), encoding="utf-8") as f:
             self.assertIn("<li>its media channels</li>", f.read())
+        # The scope decisions travel with every export: a CSV, and a sheet of the channel workbook.
+        with open(os.path.join(root, "scope.csv"), encoding="utf-8", newline="") as f:
+            scope = list(csv.DictReader(f))
+        self.assertEqual(
+            [(r["channel"], r["in_scope"], r["in_graph"], r["needs_review"]) for r in scope], [("C1", "1", "1", "1")]
+        )
+        self.assertEqual(scope[0]["scope_note"], "Its title names the club.")
+        self.assertIn(exporter.SCOPE_SHEET, wb.sheetnames)
+        self.assertEqual(summary["scope_review"], {"in_scope": 1, "in_graph": 1})
         # The map's summary links only to tables that exist; every local link of every page resolves.
         for name in sorted(n for n in names if n.endswith(".html")):
             with open(os.path.join(root, name), encoding="utf-8") as f:

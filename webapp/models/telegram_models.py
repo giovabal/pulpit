@@ -66,6 +66,13 @@ class Channel(TelegramBaseModel):
     is_lost = models.BooleanField(default=False)
     is_private = models.BooleanField(default=False)
     to_inspect = models.BooleanField(default=False)
+    # The analyst's scope decision for this channel, judged against the project's criteria
+    # (Project.criteria): why it is in scope, out of scope, no longer in scope, or in scope only for
+    # some period. Free text, edited in the channel editor; never written by the crawler.
+    scope_note = models.TextField("scope note", blank=True, default="")
+    # The analyst's flag for a channel to look at again before the project is finalised (an open scope
+    # question, a label to confirm). Edited in the channel editor; never written by the crawler.
+    needs_review = models.BooleanField("needs review", default=False)
     # Citation distance at which the crawler's "Environment" pass reached this out-of-scope
     # channel (1 = cited directly by an in-scope channel); None = never reached. Set by
     # crawl_channels --environment, kept at the smallest distance ever observed, never cleared

@@ -60,6 +60,16 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
         ("links.xlsx", "Co-linking", [name for name, _get in link_layer.PAIR_COLUMNS]),
         ("links.xlsx", "Channel sites", list(link_layer.CHANNEL_SITE_COLUMNS)),
         ("data/near_copies.csv", "", list(exporter._NEAR_COPY_COLUMNS)),
+        (
+            "scope.csv",
+            "",
+            [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Group", "Label: Страна", *exporter.SCOPE_COLUMNS_AFTER],
+        ),
+        (
+            "channel_table.xlsx",
+            exporter.SCOPE_SHEET,
+            [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Group", *exporter.SCOPE_COLUMNS_AFTER],
+        ),
         ("data/image_copies.csv", "", list(exporter._IMAGE_COPY_COLUMNS)),
     ]
     empty = {"channels": [], "groups": [], "pairs": [], "monthly": []}

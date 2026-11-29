@@ -450,6 +450,8 @@ class ExportsListView(View):
                         "nodes": data.get("nodes"),
                         "edges": data.get("edges"),
                         "options": data.get("options", {}),
+                        # In-scope channels flagged for review when the analysis ran (absent before it was recorded).
+                        "scope_review": data.get("scope_review"),
                     }
                 )
         except (PermissionError, OSError):

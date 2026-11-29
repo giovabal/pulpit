@@ -164,6 +164,8 @@ For each task:
 - **Retry lost messages** — a Crawl Channels option that bulk-refetches every message currently marked as lost; rows Telegram returns are unmarked and their stats refreshed
 - **Export name overwrite confirmation** — when the typed export name collides with an export already on disk, clicking *Run* on Structural Analysis opens a confirmation modal before launching the task; cancelling leaves the form untouched
 
+The **Analysis** page (`/operations/analysis/`) lists every export, newest first, with its size, options and version, to open or delete it. An export made while in-scope channels were flagged *Needs review* shows a small red note under its name with their number (hover it for how many of them are in the graph); `scope.csv` in the export lists them.
+
 ### Pausing a run
 
 A crawl or a search keeps the database open while it runs. To vacuum it (**Manage → Maintenance**), copy the raw `db.sqlite3`, or let another program write without lock errors, pause the run instead of aborting it:
@@ -205,8 +207,8 @@ Staff-only management interface for corpus administration. Accessible only to us
 Bulk management of the channel database:
 
 - **Assign label** — select multiple channels and replace their periods *within one label's group* with a single period under one label in one action
-- **Edit individual** — click through to edit a channel's details, its **label periods** (label + optional start/end, non-overlapping within a partition group), `to_inspect` flag, and vacancy record
-- **Filter** — by label, group, in-target status, entity type; *User accounts* and *Bots* split the Telegram users that citations point to (a bot shows as type `bot`)
+- **Edit individual** — click through to edit a channel's details, its **label periods** (label + optional start/end, non-overlapping within a partition group), **scope note** (free text: why the channel is in scope, out of scope, no longer in scope or in scope only for a period, judged against the project's criteria in [Manage › Project](configuration.md#project-and-access-control), with the evidence), **needs review** (a flag for the channels to look at again before the project is finalised), `to_inspect` flag, and vacancy record
+- **Filter** — by label, group, in-target status, entity type, and the *Needs review* checkbox, which combines with the others (flagged channels are also tagged *review* after their name); *User accounts* and *Bots* split the Telegram users that citations point to (a bot shows as type `bot`)
 
 ### Labels — `/manage/labels/`
 

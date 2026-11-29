@@ -397,6 +397,13 @@ tr:hover .bo-detail-btn {
   margin-left: .35rem;
 }
 
+/* "review" tag after a channel's name: flagged to look at again before the project is finalised */
+.bo-review-badge {
+  margin-left: .4rem;
+  color: var(--accent);
+  vertical-align: .1em;
+}
+
 .bo-type-badge {
   display: inline-block;
   padding: .125rem .5rem;

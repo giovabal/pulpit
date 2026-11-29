@@ -88,6 +88,7 @@ class ChannelAdmin(admin.ModelAdmin):
     )
     list_filter = (
         "channel_labels__label__is_in_target",
+        "needs_review",
         "broadcast",
         "channel_labels__label",
         "environment_depth",

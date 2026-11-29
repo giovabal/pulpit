@@ -327,6 +327,8 @@ class ChannelSerializer(serializers.ModelSerializer):
             "is_lost",
             "is_private",
             "to_inspect",
+            "scope_note",
+            "needs_review",
             "environment_depth",
             "date",
             "first_seen",

@@ -11,7 +11,7 @@ from math import sqrt
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from network.community import (
     CUSTOM_LABEL_SUFFIX,
@@ -575,6 +575,84 @@ def write_csv(
             )
 
 
+SCOPE_CSV = "scope.csv"
+# The sheet of channel_table.xlsx holding the same table.
+SCOPE_SHEET = "Scope decisions"
+# The scope table's fixed columns; one "Label: <group>" column per label group sits between the two.
+SCOPE_COLUMNS_BEFORE = ("Channel ID", "Channel", "URL", "In scope", "In-target periods")
+SCOPE_COLUMNS_AFTER = ("In graph", "Needs review", "Scope note")
+
+
+def _period_text(start: "datetime.date | None", end: "datetime.date | None") -> str:
+    if start is None and end is None:
+        return "always"
+    return f"{start.isoformat() if start else '…'} – {end.isoformat() if end else '…'}"
+
+
+def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any]]]:
+    """The project's scope decisions as ``(headers, rows)``: every channel with a scope note or a needs-review
+    flag (the channel editor's), in scope or not, in scope first, then by name.
+
+    Read from the database when the export is written, so a later edit never changes an export. *In scope* =
+    the channel holds an in-target label period; *In-target periods* lists them (``always`` for an undated
+    one); each ``Label: <group>`` column holds the channel's label in that group as it stands today
+    (``Channel.representative_label``); *In graph* = the channel is a node of this export's graph
+    (*graph_node_ids*, the nodes' Telegram ids).
+    """
+    from webapp.models import LabelGroup
+
+    groups = list(LabelGroup.objects.filter(is_container=False).order_by("-is_primary", "name"))
+    headers = [*SCOPE_COLUMNS_BEFORE, *(f"Label: {group.name}" for group in groups), *SCOPE_COLUMNS_AFTER]
+    in_graph = {str(node_id) for node_id in graph_node_ids}
+    channels = Channel.objects.filter(Q(needs_review=True) | ~Q(scope_note="")).prefetch_related(
+        "channel_labels__label__group"
+    )
+    rows: list[list[Any]] = []
+    for channel in channels:
+        periods = sorted(
+            {(cl.start, cl.end) for cl in channel.channel_labels.all() if cl.label.is_in_target},
+            key=lambda p: (p[0] or datetime.date.min, p[1] or datetime.date.max),
+        )
+        labels = []
+        for group in groups:
+            label = channel.representative_label(group)
+            labels.append(label.name if label else None)
+        rows.append(
+            [
+                channel.telegram_id,
+                channel.title or None,
+                channel.telegram_url,
+                bool(periods),
+                "; ".join(_period_text(start, end) for start, end in periods) or None,
+                *labels,
+                str(channel.telegram_id) in in_graph,
+                channel.needs_review,
+                channel.scope_note or None,
+            ]
+        )
+    rows.sort(key=lambda row: (not row[3], (row[1] or "").casefold()))
+    return headers, rows
+
+
+def scope_review(headers: list[str], rows: list[list[Any]]) -> dict[str, int]:
+    """How many in-scope channels of a :func:`scope_table` need review, and how many of them are graph nodes."""
+    at = {name: i for i, name in enumerate(headers)}
+    flagged = [row for row in rows if row[at["In scope"]] and row[at["Needs review"]]]
+    return {"in_scope": len(flagged), "in_graph": sum(1 for row in flagged if row[at["In graph"]])}
+
+
+def write_scope_csv(output_dir: str, headers: list[str], rows: list[list[Any]]) -> str:
+    """Write :data:`SCOPE_CSV` (the :func:`scope_table`) at the export root, header only when no channel has a
+    note or a flag; returns its path."""
+    os.makedirs(output_dir, exist_ok=True)
+    path = os.path.join(output_dir, SCOPE_CSV)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv_writer(fh)
+        writer.writerow(csv_header(headers))
+        writer.writerows(rows)
+    return path
+
+
 NEAR_COPIES_CSV = "near_copies.csv"
 # Root CSVs named after the page they belong to (network_table.html, links.html), like every download.
 LABEL_FLOWS_CSV = "network_label_flows.csv"
@@ -896,9 +974,12 @@ def write_summary_json(
     image_copies: int | None = None,
     message_span: tuple[str, str] | None = None,
     selection_criteria: str = "",
+    scope_review: dict[str, int] | None = None,
 ) -> None:
     """Write summary.json at the export root with name, timestamp, result counts, and all CLI options.
 
+    ``scope_review`` — the in-scope channels flagged *needs review* when the analysis ran (:func:`scope_review`):
+    ``{"in_scope": n, "in_graph": k}``, k of them nodes of the graph; the Analysis page notes an export with any.
     ``selection_criteria`` — the project dossier's criteria (Manage → Project) as they stood when the
     analysis ran: which channels the corpus admits. ``null`` when the dossier states none. The landing
     page shows them (``network.site``), read from here so a later edit of the dossier never rewrites an
@@ -1011,6 +1092,7 @@ def write_summary_json(
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "pulpit_version": getattr(settings, "APP_VERSION", ""),
         "selection_criteria": selection_criteria.strip() or None,
+        "scope_review": scope_review or {"in_scope": 0, "in_graph": 0},
         "nodes": nodes,
         "edges": edges,
         "first_message": message_span[0] if message_span else None,

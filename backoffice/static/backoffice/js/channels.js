@@ -19,6 +19,7 @@
     var $search = document.getElementById("ch-search");
     var $status = document.getElementById("ch-status");
     var $orgFilter = document.getElementById("ch-org-filter");
+    var $review = document.getElementById("ch-review");
     var $count = document.getElementById("ch-count");
     var $pagination = document.getElementById("ch-pagination");
     var $paginationBottom = document.getElementById("ch-pagination-bottom");
@@ -38,6 +39,7 @@
         if (st) params.set("status", st);
         var label = $orgFilter.value;
         if (label) params.set("label", label);
+        if ($review.checked) params.set("review", "1");
         params.set("ordering", (_sortDir === "desc" ? "-" : "") + _sortField);
         return API_BASE + "channels/?" + params.toString();
     }
@@ -97,6 +99,7 @@
         if (st) p.set("status", st);
         var label = $orgFilter.value;
         if (label) p.set("label", label);
+        if ($review.checked) p.set("review", "1");
         if (_sortField !== "id") p.set("sort", _sortField);
         if (_sortDir !== "desc") p.set("dir", _sortDir);
         var page = Math.floor(_offset / PAGE_SIZE) + 1;
@@ -110,6 +113,7 @@
         $search.value = p.get("search") || "";
         $status.value = p.get("status") || "";
         $orgFilter.value = p.get("label") || "";
+        $review.checked = p.get("review") === "1";
         _sortField = p.get("sort") || "id";
         _sortDir = p.get("dir") || "desc";
         var page = parseInt(p.get("page") || "1", 10);
@@ -180,6 +184,13 @@
             var nameEl = document.createElement("div");
             nameEl.className = "bo-ch-name";
             nameEl.textContent = ch.title || ("ID " + ch.id);
+            if (ch.needs_review) {
+                var review = document.createElement("span");
+                review.className = "bo-type-badge bo-review-badge";
+                review.title = "Needs review before the project is finalised";
+                review.innerHTML = '<i class="bi bi-flag-fill" aria-hidden="true"></i> review';
+                nameEl.appendChild(review);
+            }
             nameWrap.appendChild(nameEl);
             if (ch.username) {
                 var unEl = document.createElement("a");
@@ -417,7 +428,7 @@
             loadChannels("push");
         }, 300);
     });
-    [$status, $orgFilter].forEach(function(el) {
+    [$status, $orgFilter, $review].forEach(function(el) {
         el.addEventListener("change", function() {
             _offset = 0;
             loadChannels("push");

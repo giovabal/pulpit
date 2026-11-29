@@ -3395,6 +3395,12 @@ class Command(BaseCommand):
             os.makedirs(root_target, exist_ok=True)
             exporter.write_csv(graph_data, edge_list, measures_labels, strategies, root_target)
 
+        # The project's scope decisions (notes and review flags) travel with every export, as they stand now;
+        # the channel workbook gets them as a sheet below.
+        scope_table = exporter.scope_table(node["id"] for node in graph_data["nodes"])
+        self.stdout.write(f"- {exporter.SCOPE_CSV}: {len(scope_table[1])} channels")
+        exporter.write_scope_csv(root_target, *scope_table)
+
         if opts.do_vacancy:
             self.stdout.write("\nVacancy analysis")
             _vac_n = [0]
@@ -3757,6 +3763,7 @@ class Command(BaseCommand):
                 output_filename=os.path.join(root_target, "channel_table.xlsx"),
                 project_title=project_title,
                 year_data=channel_years,
+                scope=scope_table,
             )
             self.stdout.write("- network table (xlsx)")
             tables.write_network_table_xlsx(
@@ -3863,6 +3870,7 @@ class Command(BaseCommand):
             homophily=(community_table_data or {}).get("network_summary", {}).get("homophily"),
             message_span=graph.graph.get(MESSAGE_SPAN_KEY),
             selection_criteria=project.criteria,
+            scope_review=exporter.scope_review(*scope_table),
         )
         # Last, once every page and summary.json exist: the landing page, the navigation and the data dictionary
         # are built from the files on disk, then one search-engine / crawler policy covers the whole folder.

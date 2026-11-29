@@ -277,6 +277,43 @@
         });
         form.appendChild(fgLabels);
 
+        /* Scope note — the analyst's scope decision, judged against the project's criteria */
+        var fgScope = makeFieldGroup("Scope note");
+        fgScope.querySelector("label").htmlFor = "ch-scope-note";
+        var scopeHelp = document.createElement("div");
+        scopeHelp.className = "bo-field-help text-muted small mb-2";
+        scopeHelp.id = "ch-scope-note-help";
+        scopeHelp.appendChild(document.createTextNode(
+            "Why this channel is in scope, out of scope, no longer in scope, or in scope only for a period, " +
+            "judged against the project's "));
+        var criteriaLink = document.createElement("a");
+        criteriaLink.href = "/manage/project/";
+        criteriaLink.textContent = "criteria";
+        scopeHelp.appendChild(criteriaLink);
+        scopeHelp.appendChild(document.createTextNode(
+            ": the criterion, the evidence (a directory listing, its own posts, who runs it) and, for a period, " +
+            "what marks its start or end."));
+        fgScope.appendChild(scopeHelp);
+        var scopeNote = document.createElement("textarea");
+        scopeNote.className = "bo-input bo-input--full";
+        scopeNote.id = "ch-scope-note";
+        scopeNote.name = "scope_note";
+        scopeNote.rows = 4;
+        scopeNote.setAttribute("aria-describedby", "ch-scope-note-help");
+        scopeNote.value = ch.scope_note || "";
+        fgScope.appendChild(scopeNote);
+        var reviewWrap = document.createElement("label");
+        reviewWrap.className = "bo-check-label mt-2";
+        var chkReview = document.createElement("input");
+        chkReview.type = "checkbox";
+        chkReview.name = "needs_review";
+        if (ch.needs_review) chkReview.checked = true;
+        reviewWrap.appendChild(chkReview);
+        reviewWrap.appendChild(document.createTextNode(
+            " Needs review before the project is finalised (listed under Needs review in Channels)"));
+        fgScope.appendChild(reviewWrap);
+        form.appendChild(fgScope);
+
         /* Flags */
         var fgFlags = makeFieldGroup("Flags");
         var flagsWrap = document.createElement("div");
@@ -387,8 +424,8 @@
         var rows = collectLabels(form);
         var lerr = validateLabels(rows);
         if (lerr) { showToast(lerr, "error"); return; }
-        // Single atomic save: the flags and label periods are all replaced inside one
-        // server-side transaction, so a label failure can never leave the flags committed
+        // Single atomic save: the flags, the scope note and the label periods are all replaced inside
+        // one server-side transaction, so a label failure can never leave the flags committed
         // while the toast says the save failed. On error apiFetch rejects and nothing is persisted.
         apiFetch("/manage/api/channels/" + ch.id + "/replace-labels/", {
                 method: "POST",
@@ -396,6 +433,8 @@
                     is_lost: form.querySelector("input[name=is_lost]").checked,
                     is_private: form.querySelector("input[name=is_private]").checked,
                     to_inspect: form.querySelector("input[name=to_inspect]").checked,
+                    scope_note: form.querySelector("textarea[name=scope_note]").value,
+                    needs_review: form.querySelector("input[name=needs_review]").checked,
                     periods: rows.map(function(r) {
                         return { label_id: r.label_id, start: r.start, end: r.end };
                     }),

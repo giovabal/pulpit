@@ -97,6 +97,12 @@ FILES: tuple[tuple[str, str, str], ...] = (
     ),
     ("audience.xlsx", SPREADSHEETS_GROUP, "Audience: the summary and the tables of each section."),
     ("nodes.csv", CSV_GROUP, "One row per channel: the channel table as CSV."),
+    (
+        "scope.csv",
+        CSV_GROUP,
+        "The project's scope decisions: every channel with a scope note or a needs-review flag, in scope or not, "
+        "as they stood when the analysis ran.",
+    ),
     ("edges.csv", CSV_GROUP, "One row per tie: citing channel, cited channel, weight and its components."),
     ("network_label_flows.csv", CSV_GROUP, "Citations from label to label, against chance, for every label group."),
     ("dominance_channels.csv", CSV_GROUP, "Dominance ranking and role of each channel."),
@@ -424,6 +430,8 @@ def column_key(header: str) -> str:
 TABLES: tuple[tuple[str, str, str], ...] = (
     ("channel_table.xlsx", "Channels", "channels"),
     ("nodes.csv", "", "channels"),
+    ("channel_table.xlsx", "Scope decisions", "scope"),
+    ("scope.csv", "", "scope"),
     ("edges.csv", "", "edges"),
     ("network_table.xlsx", "Statistics", "statistics"),
     ("network_table.xlsx", "Modularity", "modularity"),
@@ -527,6 +535,33 @@ _RECEIVER = "Pulpit's id of the cited channel."
 # first match winning, consulted before the general COLUMNS / COLUMN_PATTERNS. A key is listed here when it
 # means something else, or something more precise, than it does in general.
 TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "scope": (
+        (
+            r"in_scope",
+            "1 when the channel holds an in-target label period, so its messages enter the analysis within it; "
+            "0 for a channel the analyst left out.",
+        ),
+        (
+            r"in_target_periods",
+            "The channel's in-target label periods, start – end (… = open), “always” for an undated one; empty "
+            "when it has none.",
+        ),
+        (
+            r"label_.+",
+            "The channel's label in the label group the column is named after, as it stood when the analysis ran "
+            "(the period active then, else the latest).",
+        ),
+        (r"in_graph", "1 when the channel is a node of this export's graph, 0 otherwise."),
+        (
+            r"needs_review",
+            "1 when the analyst flagged the channel to look at again before the project is finalised.",
+        ),
+        (
+            r"scope_note",
+            "The analyst's scope decision: why the channel is in scope, out of scope, no longer in scope or in scope "
+            "for a period only, with the criterion and the evidence.",
+        ),
+    ),
     "channels": (
         (
             r"label",
@@ -1313,6 +1348,10 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
 # What each sheet of each workbook holds, keyed by (workbook, sheet).
 SHEETS: dict[tuple[str, str], str] = {
     ("channel_table.xlsx", "Channels"): "One row per channel: activity, ties, measures and communities.",
+    ("channel_table.xlsx", "Scope decisions"): (
+        "Every channel with a scope note or a needs-review flag, in scope or not: why it is in scope, out of scope "
+        "or in scope for a period only, as the analyst recorded it."
+    ),
     ("network_table.xlsx", "Statistics"): "The whole-network statistics, with their tests against each baseline.",
     ("network_table.xlsx", "Modularity"): "Modularity of each grouping method's partition, against random graphs.",
     (

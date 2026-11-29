@@ -522,6 +522,55 @@ class ChannelViewSetTests(_ApiTestCase):
         self.assertTrue(self.ch.to_inspect)
         self.assertEqual(self.ch.current_label, self.label2)
 
+    def test_replace_labels_saves_the_scope_note(self):
+        # The editor sends the reason with the labels; a save that leaves it out keeps it.
+        resp = self.jpost(
+            _api(f"channels/{self.ch.pk}/replace-labels/"),
+            {"scope_note": "  Listed in the club directory.  ", "periods": []},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.ch.refresh_from_db()
+        self.assertEqual(self.ch.scope_note, "Listed in the club directory.")
+        self.jpost(_api(f"channels/{self.ch.pk}/replace-labels/"), {"periods": []})
+        self.ch.refresh_from_db()
+        self.assertEqual(self.ch.scope_note, "Listed in the club directory.")
+        self.assertEqual(self.jget(_api(f"channels/{self.ch.pk}/")).json()["scope_note"], self.ch.scope_note)
+
+    def test_replace_labels_rolls_back_the_scope_note_on_period_error(self):
+        resp = self.jpost(
+            _api(f"channels/{self.ch.pk}/replace-labels/"),
+            {"scope_note": "Never saved.", "periods": [{"label_id": 999999, "start": None, "end": None}]},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.ch.refresh_from_db()
+        self.assertEqual(self.ch.scope_note, "")
+
+    def test_needs_review_is_saved_and_filtered(self):
+        resp = self.jpost(
+            _api(f"channels/{self.ch.pk}/replace-labels/"),
+            {"needs_review": True, "periods": [{"label_id": self.label.pk, "start": None, "end": None}]},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.ch.refresh_from_db()
+        self.assertTrue(self.ch.needs_review)
+        other = make_channel(telegram_id=21, title="Not flagged")
+        ids = [c["id"] for c in self.jget(_api("channels/?review=1")).json()["results"]]
+        self.assertEqual(ids, [self.ch.pk])
+        self.assertIn(other.pk, [c["id"] for c in self.jget(_api("channels/?review=0")).json()["results"]])
+        # It combines with the other filters: a flagged channel holding the label, and only it.
+        ids = [c["id"] for c in self.jget(_api(f"channels/?review=1&label={self.label.pk}")).json()["results"]]
+        self.assertEqual(ids, [self.ch.pk])
+        self.assertEqual(self.jget(_api(f"channels/?review=1&label={self.label2.pk}")).json()["results"], [])
+        self.jpatch(_api(f"channels/{self.ch.pk}/"), {"needs_review": False})
+        self.ch.refresh_from_db()
+        self.assertFalse(self.ch.needs_review)
+
+    def test_patch_scope_note(self):
+        resp = self.jpatch(_api(f"channels/{self.ch.pk}/"), {"scope_note": "Out of scope since its rename."})
+        self.assertEqual(resp.status_code, 200)
+        self.ch.refresh_from_db()
+        self.assertEqual(self.ch.scope_note, "Out of scope since its rename.")
+
     def test_replace_labels_rolls_back_flags_on_period_error(self):
         # A bad period must roll back the flag changes too (one transaction): the channel is
         # left exactly as it was, never with its flags committed while the labelling failed.
