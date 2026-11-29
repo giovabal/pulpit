@@ -99,7 +99,7 @@ FILES: tuple[tuple[str, str, str], ...] = (
     ("nodes.csv", CSV_GROUP, "One row per channel: the channel table as CSV."),
     (
         "scope.csv",
-        CSV_GROUP,
+        METHODS_GROUP,
         "The project's scope decisions: every channel with a scope note or a needs-review flag, in target or not, "
         "as they stood when the analysis ran.",
     ),
@@ -548,8 +548,9 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ),
         (
             r"label_.+",
-            "The channel's label in the label group the column is named after, as it stood when the analysis ran "
-            "(the period active then, else the latest).",
+            "The channel's label in the label group the column is named after, on the day the analysis ran: the one "
+            "active that day, else its most recent, else its earliest; for a group allowing several labels at once, "
+            "every label active that day, joined by “; ”.",
         ),
         (r"in_graph", "1 when the channel is a node of this export's graph, 0 otherwise."),
         (
@@ -1014,6 +1015,12 @@ _ACTORS_TRAILING = 8
 _LABEL_GROUP_COLUMN = (
     "The channel's label in the label group “{name}”: the one it held longest inside the analysed period."
 )
+# The scope decisions name the labels a channel held on the day the analysis ran, not over its period.
+_SCOPE_LABEL_COLUMN = (
+    "The channel's label in the label group “{name}” on the day the analysis ran: the one active that day, else "
+    "its most recent, else its earliest; for a group allowing several labels at once, every label active that "
+    "day, joined by “; ”."
+)
 _COMMUNITY_COLUMN = (
     "The number of the channel's community under the grouping method “{name}” (the community table lists the "
     "communities of each method)."
@@ -1470,7 +1477,8 @@ def describe_column(
         return _matrix_column(key, sheet, position, count)
     # The channel table names its label and community columns after the analyst's label groups and the methods:
     # they are described by that prefix, whatever the name after it ("Label: Group", "Label: A").
-    for prefix, template in (("Label:", _LABEL_GROUP_COLUMN), ("Community:", _COMMUNITY_COLUMN)):
+    label_template = _SCOPE_LABEL_COLUMN if table == "scope" else _LABEL_GROUP_COLUMN
+    for prefix, template in (("Label:", label_template), ("Community:", _COMMUNITY_COLUMN)):
         name = _prefixed(header, prefix)
         if name is not None:
             return template.format(name=name)

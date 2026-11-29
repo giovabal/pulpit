@@ -38,7 +38,7 @@ METHODS_PAGE = "methods.html"
 DATA_PAGE = data_dictionary.DATA_PAGE
 DATA_AND_METHODS = "Data and methods"
 # Where compare_analysis copies the compared analysis' data/ folder and its summary.json.
-COMPARED_DATA_DIR = "data_2"
+COMPARED_DATA_DIR = publication.COMPARED_DATA_DIR
 # The compared analysis' methods record (compare_analysis copies its PARAMETERS.md in as PARAMETERS_2.md).
 COMPARED_PARAMETERS = pages.compared_name(PARAMETERS_FILENAME)
 COMPARED_METHODS_PAGE = pages.compared_name(METHODS_PAGE)
@@ -48,8 +48,15 @@ RECORD_PAGES: dict[str, str] = {
     COMPARED_METHODS_PAGE: "Methods record (compared analysis)",
     DATA_PAGE: "Data dictionary",
 }
+# The scope decisions (exporter.SCOPE_CSV; site imports nothing of the exporter): a record of the project,
+# offered with the methods record and from the criteria, never as a channel table.
+SCOPE_FILE = "scope.csv"
 RECORD_DOWNLOADS: dict[str, tuple[tuple[str, str], ...]] = {
-    METHODS_PAGE: ((PARAMETERS_FILENAME, "Methods record"), ("summary.json", "Run options")),
+    METHODS_PAGE: (
+        (PARAMETERS_FILENAME, "Methods record"),
+        ("summary.json", "Run options"),
+        (SCOPE_FILE, "Scope decisions"),
+    ),
     COMPARED_METHODS_PAGE: ((COMPARED_PARAMETERS, "Methods record"),),
     DATA_PAGE: ((data_dictionary.DATA_MD, "Data dictionary"),),
 }
@@ -635,7 +642,9 @@ def selection_criteria_html(inv: Inventory) -> str:
     They are read from the export, never from the project dossier, which may have changed since the run.
     """
     text = inv.summary.get("selection_criteria")
-    return markdown_to_html(text) if isinstance(text, str) and text.strip() else ""
+    return (
+        markdown_to_html(text, heading_shift=2, id_prefix="criteria-") if isinstance(text, str) and text.strip() else ""
+    )
 
 
 def write_index(inv: Inventory, *, project_title: str, seo: bool, public_url: str) -> None:
@@ -660,7 +669,8 @@ def write_index(inv: Inventory, *, project_title: str, seo: bool, public_url: st
         ),
         "title": project_title or "Network analysis",
         "author": project_author(inv),
-        "lede": markdown_to_html(description) if description else "",
+        "lede": markdown_to_html(description, heading_shift=2, id_prefix="about-") if description else "",
+        "scope_file": SCOPE_FILE if inv.has(SCOPE_FILE) else "",
         "robots_meta": publication.robots_content(seo),
         "groups": groups,
         "timeline": _periods(inv),
@@ -677,49 +687,74 @@ def write_index(inv: Inventory, *, project_title: str, seo: bool, public_url: st
 
 # ── methods.html: PARAMETERS.md as a page ────────────────────────────────────
 
-_INLINE_CODE = re.compile(r"`([^`]+)`")
 _BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _EM = re.compile(r"(?<![*\w])\*([^*\n]+)\*(?![*\w])")
-_LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
-
-
-def _inline(text: str) -> str:
-    """Escaped *text* with the inline Markdown the parameters record uses: code, bold, italics, links."""
-    codes: list[str] = []
-
-    def keep(match: re.Match) -> str:
-        codes.append(f"<code>{html.escape(match.group(1))}</code>")
-        return f"\x00{len(codes) - 1}\x00"
-
-    text = _INLINE_CODE.sub(keep, text)
-    text = html.escape(text, quote=False)
-    text = _BOLD.sub(r"<strong>\1</strong>", text)
-    text = _EM.sub(r"<em>\1</em>", text)
-    text = _LINK.sub(_link, text)
-    text = _BARE_URL.sub(_bare_link, text)
-    return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], text)
-
-
-# A bare web address (the channel selection criteria cite their sources so), outside a link already made: not
-# right after a quote or a tag's ">" (an href, a link's label). Trailing punctuation stays out of the address.
-_BARE_URL = re.compile(r"(?<![\"'>=\w])https?://[^\s<>\"']*[^\s<>\"'.,;:!?)\]]")
-
-
-def _bare_link(match: re.Match) -> str:
-    url = match.group(0)  # already escaped
-    return f'<a href="{html.escape(html.unescape(url), quote=True)}">{url}</a>'
-
-
+# The inline tokens, found in ONE pass over the raw text, before anything is escaped: a code span, a Markdown
+# link (its address may hold balanced brackets, as Wikipedia's do), an address written <https://…>, a bare web
+# address (the criteria cite their sources so). Each becomes a placeholder, so no later step ever reads markup
+# an earlier one built — a link's address is never scanned for another address, nor its label.
+_TOKEN = re.compile(
+    r"`(?P<code>[^`]+)`"
+    r"|\[(?P<label>[^\]]+)\]\((?P<href>(?:[^()\s]|\([^()\s]*\))+)\)"
+    r"|<(?P<auto>https?://[^\s<>]+)>"
+    r"|(?<![\w/@])(?P<bare>https?://[^\s<>\"'`\[\]]+)",
+    re.I,
+)
+# Punctuation that closes a sentence rather than an address ("see https://example.org.").
+_URL_TRAILING = ".,;:!?*_"
 _SAFE_HREF = re.compile(r"^(https?://|mailto:|#|[\w./-]+$)", re.I)
 
 
-def _link(match: re.Match) -> str:
-    """A Markdown link of already-escaped text: kept only for web, mail, anchor and relative addresses (a label
-    group's name reaches the record, so nothing here may become a ``javascript:`` link)."""
-    label, href = match.group(1), html.unescape(match.group(2))
-    if not _SAFE_HREF.match(href):
-        return match.group(0)
-    return f'<a href="{html.escape(href, quote=True)}">{label}</a>'
+def _emphasis(text: str) -> str:
+    """Escaped *text* with bold and italics: a link's label (never linked again)."""
+    return _EM.sub(r"<em>\1</em>", _BOLD.sub(r"<strong>\1</strong>", html.escape(text, quote=False)))
+
+
+def _split_address(url: str) -> tuple[str, str]:
+    """A bare address and the text after it: trailing punctuation and an unbalanced ``)`` (the address written
+    in brackets) are left out of it."""
+    tail = ""
+    while url:
+        last = url[-1]
+        if last in _URL_TRAILING or (last == ")" and url.count("(") < url.count(")")):
+            url, tail = url[:-1], last + tail
+        else:
+            break
+    return url, tail
+
+
+def _anchor(href: str, label_html: str) -> str:
+    return f'<a href="{html.escape(href, quote=True)}">{label_html}</a>'
+
+
+def _inline(text: str) -> str:
+    """Escaped *text* with the inline Markdown the records and the project's texts use: code, bold, italics,
+    links, and bare web addresses as links. Links go only to web, mail, anchor and relative addresses (label
+    names and the project's own texts reach these pages, so nothing here may become a ``javascript:`` link)."""
+    text = text.replace("\x00", "")  # the placeholders' own marker can never come from the text
+    kept: list[str] = []
+
+    def keep(markup: str) -> str:
+        kept.append(markup)
+        return f"\x00{len(kept) - 1}\x00"
+
+    def token(match: re.Match) -> str:
+        if match.group("code") is not None:
+            return keep(f"<code>{html.escape(match.group('code'))}</code>")
+        if match.group("label") is not None:
+            href = match.group("href")
+            if not _SAFE_HREF.match(href):
+                return keep(html.escape(match.group(0), quote=False))  # shown as written, never a link
+            return keep(_anchor(href, _emphasis(match.group("label"))))
+        if match.group("auto") is not None:
+            url = match.group("auto")
+            return keep(_anchor(url, html.escape(url, quote=False)))
+        url, tail = _split_address(match.group("bare"))
+        return keep(_anchor(url, html.escape(url, quote=False))) + tail
+
+    text = _TOKEN.sub(token, text)
+    text = _emphasis(text)
+    return re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], text)
 
 
 def _split_row(line: str) -> list[str]:
@@ -727,10 +762,21 @@ def _split_row(line: str) -> list[str]:
     return [cell.strip().replace("\\|", "|") for cell in cells]
 
 
-def markdown_to_html(text: str) -> str:
-    """The Markdown subset of ``PARAMETERS.md`` as HTML: headings, paragraphs, bullet lists and pipe tables."""
+_BULLET = re.compile(r"^[-*]\s+")
+_NUMBERED = re.compile(r"^\d{1,3}[.)]\s+")
+
+
+def markdown_to_html(text: str, *, heading_shift: int = 0, id_prefix: str = "") -> str:
+    """The Markdown subset of ``PARAMETERS.md`` and of the project's own texts as HTML: headings, paragraphs,
+    bullet and numbered lists (an indented line continues an item) and pipe tables.
+
+    A record (``heading_shift`` 0) gives its "#" title to the page and keeps "##" as the page's h2. Text written
+    in the project dossier sits inside a page's own sections, so its headings are shifted down (``heading_shift``
+    2: "#" → h3) and their ids carry ``id_prefix``: no heading of the analyst's can drop out of the page, outrank
+    its sections or reuse one of the page's ids.
+    """
     out: list[str] = []
-    lines = text.splitlines()
+    lines = text.replace("\x00", "").splitlines()
     i = 0
     paragraph: list[str] = []
     used_ids: set[str] = set()
@@ -751,9 +797,11 @@ def markdown_to_html(text: str) -> str:
             flush()
             # The record's own title is the page title: its "#" is dropped, "##" becomes the page's h2.
             level = len(heading.group(1))
-            if level > 1:
+            if level > 1 or heading_shift:
                 slug = re.sub(r"[^a-z0-9]+", "-", heading.group(2).lower()).strip("-") or "section"
-                if level == 2:
+                if heading_shift:
+                    slug = id_prefix + slug
+                elif level == 2:
                     section = slug
                 elif section:
                     slug = f"{section}-{slug}"
@@ -761,6 +809,7 @@ def markdown_to_html(text: str) -> str:
                 while slug in used_ids:
                     slug, n = f"{base}-{n}", n + 1
                 used_ids.add(slug)
+                level = min(6, level + heading_shift)
                 out.append(f'<h{level} id="{slug}">{_inline(heading.group(2))}</h{level}>')
         elif stripped.startswith("|") and i + 1 < len(lines) and re.match(r"^\|?\s*:?-{3,}", lines[i + 1].strip()):
             flush()
@@ -777,14 +826,21 @@ def markdown_to_html(text: str) -> str:
                 f"<thead><tr>{head_html}</tr></thead><tbody>{rows_html}</tbody></table></div>"
             )
             continue
-        elif re.match(r"^[-*]\s+", stripped):
+        elif _BULLET.match(stripped) or _NUMBERED.match(stripped):
             flush()
-            items = []
-            while i < len(lines) and re.match(r"^[-*]\s+", lines[i].strip()):
-                item = re.sub(r"^[-*]\s+", "", lines[i].strip())
-                items.append(f"<li>{_inline(item)}</li>")
+            marker = _BULLET if _BULLET.match(stripped) else _NUMBERED
+            items: list[str] = []
+            while i < len(lines):
+                current = lines[i]
+                if marker.match(current.strip()):
+                    items.append(marker.sub("", current.strip()))
+                elif items and current.strip() and current[:1] in (" ", "\t"):
+                    items[-1] += " " + current.strip()  # an indented line goes on with the item above it
+                else:
+                    break
                 i += 1
-            out.append(f"<ul>{''.join(items)}</ul>")
+            tag = "ul" if marker is _BULLET else "ol"
+            out.append(f"<{tag}>{''.join(f'<li>{_inline(item)}</li>' for item in items)}</{tag}>")
             continue
         else:
             paragraph.append(stripped)

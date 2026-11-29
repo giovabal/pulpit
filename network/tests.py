@@ -4001,6 +4001,17 @@ class ParametersDocumentTests(TestCase):
         self.assertIn("_No fixed parameters are declared for the parts of the analysis that ran._", text)
         self._assert_tables_well_formed(self, text)
 
+    def test_render_demotes_the_criteria_headings(self) -> None:
+        from network.parameters import render_parameters_markdown
+
+        opts = self._resolve("--measures", "PAGERANK")
+        text = render_parameters_markdown(
+            opts, fixed={}, versions=[], selection_criteria="# Inclusion\n- A\n## Exclusion"
+        )
+        self.assertIn("\n### Inclusion\n", text)
+        self.assertIn("\n#### Exclusion", text)
+        self.assertEqual(text.count("\n# "), 0)  # no second record title
+
     def test_render_names_the_author(self) -> None:
         from network.parameters import render_parameters_markdown
 

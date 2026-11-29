@@ -184,11 +184,7 @@ CARDS: tuple[Card, ...] = (
         ),
         doc="network-measures.md",
         pages=(Page("channel_table.html", "Channels"),),
-        downloads=(
-            Download("channel_table.xlsx", "Channels"),
-            Download("nodes.csv", "Channels"),
-            Download("scope.csv", "Scope decisions"),
-        ),
+        downloads=(Download("channel_table.xlsx", "Channels"), Download("nodes.csv", "Channels")),
     ),
     Card(
         key="structural_equivalence",

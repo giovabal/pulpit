@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from network.pages import LANDING_PAGE, page_description
+from network.pages import LANDING_PAGE, original_name, page_description
 
 ROBOTS_TXT = "robots.txt"
 SITEMAP_XML = "sitemap.xml"
@@ -111,6 +111,8 @@ DOWNLOAD_TYPES: dict[str, str] = {
     ".graphml": "application/graphml+xml",
 }
 
+# Where compare_analysis copies the compared analysis' data/ and summary.json (network.site reads it from here).
+COMPARED_DATA_DIR = "data_2"
 _BLOCK_START = "<!-- pulpit:publication -->"
 _BLOCK_END = "<!-- /pulpit:publication -->"
 _BLOCK_RE = re.compile(r"\n?[ \t]*" + re.escape(_BLOCK_START) + r".*?" + re.escape(_BLOCK_END), re.S)
@@ -503,6 +505,9 @@ def publish(root: str, *, seo: bool, public_url: str = "", site_name: str = "") 
     if not os.path.isdir(root):
         return []
     facts = _read_facts(root)
+    # The compared analysis' own pages (compare_analysis's "*_2.html") carry its author, read from the summary.json
+    # it copied into data_2/, not this export's.
+    compared_facts = _read_facts(os.path.join(root, COMPARED_DATA_DIR))
     downloads = _downloads(root)
     linked = _linked_pages(root)
     pages = sorted(
@@ -521,7 +526,7 @@ def publish(root: str, *, seo: bool, public_url: str = "", site_name: str = "") 
             listed=listed,
             public_url=public_url,
             site_name=site_name,
-            facts=facts,
+            facts=compared_facts if original_name(page) else facts,
             downloads=downloads,
         )
         if updated != content:

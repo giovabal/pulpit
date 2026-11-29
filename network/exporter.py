@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 from django.db.models import Q, QuerySet
+from django.utils import timezone
 
 from network.community import (
     CUSTOM_LABEL_SUFFIX,
@@ -596,7 +597,7 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
     Read from the database when the export is written, so a later edit never changes an export. *In target* =
     the channel holds an in-target label period (it belongs to the population the project studies); *In-target periods* lists them (``always`` for an undated
     one); each ``Label: <group>`` column holds the channel's label in that group as it stands today
-    (``Channel.representative_label``); *In graph* = the channel is a node of this export's graph
+    (``Channel.representative_label``; for a non-partition group every label active today, joined by "; "); *In graph* = the channel is a node of this export's graph
     (*graph_node_ids*, the graph's node ids: Pulpit's channel ids, as ``channel_id`` in nodes.csv).
     """
     from webapp.models import LabelGroup
@@ -615,6 +616,21 @@ def scope_table(graph_node_ids: Iterable[Any]) -> tuple[list[str], list[list[Any
         )
         labels = []
         for group in groups:
+            if not group.is_partition:
+                # A group allowing several labels at once: every label active today, not one picked among them.
+                today = timezone.localdate()
+                active = sorted(
+                    {
+                        cl.label.name
+                        for cl in channel.channel_labels.all()
+                        if cl.label.group_id == group.pk
+                        and (cl.start is None or cl.start <= today)
+                        and (cl.end is None or cl.end >= today)
+                    }
+                )
+                if active:
+                    labels.append("; ".join(active))
+                    continue
             label = channel.representative_label(group)
             labels.append(label.name if label else None)
         rows.append(

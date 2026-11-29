@@ -355,8 +355,11 @@ channel editor (Manage › Channels), in target or not: in target first, then by
 when the analysis runs, so editing a note later does not change an export already made. Its columns:
 `channel_id`, `channel` and `url` as in `nodes.csv`; `in_target` (1 when the channel holds an in-target label
 period, i.e. belongs to the population the project studies); `in_target_periods` (each period as start – end, `…` for an open side, `always` for an undated one);
-one `label_<group>` column per label group (its label there when the analysis ran); `in_graph` (1 when the channel
-is a node of this export's graph, which an out-of-scope channel never is); `needs_review`; and `scope_note`. With
+one `label_<group>` column per label group (its label there on the day the analysis ran; every active label, joined by
+`; `, for a group allowing several); `in_graph` (1 when the channel is a node of this export's graph: an in-target
+channel with ties in the analysed period, or an out-of-target one entering as a dead leaf or an environment channel);
+`needs_review`; and `scope_note`. The landing page offers it from the selection criteria, and the methods page
+among its downloads. With
 `--xlsx` the same table is the *Scope decisions* sheet of `channel_table.xlsx`.
 
 ## nodes.csv / edges.csv — CSV node and edge lists

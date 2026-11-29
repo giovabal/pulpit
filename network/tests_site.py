@@ -73,6 +73,42 @@ class MarkdownSubsetTests(SimpleTestCase):
         self.assertIn("<p>Also in scope:</p>", html)
         self.assertIn("<ul><li>Youth channels</li><li>Media channels</li></ul>", html)
 
+    def test_an_address_inside_a_link_is_never_linked_again(self) -> None:
+        archived = site.markdown_to_html("[archived](https://web.archive.org/web/2024/https://example.org/list)")
+        self.assertEqual(
+            archived, '<p><a href="https://web.archive.org/web/2024/https://example.org/list">archived</a></p>'
+        )
+        # An address built to break out of the attribute stays inside it.
+        crafted = site.markdown_to_html("[x](https://a.example/,https://b.example/x/onmouseover=alert(1)//)")
+        self.assertEqual(crafted.count("<a "), 1)
+        self.assertIn('href="https://a.example/,https://b.example/x/onmouseover=alert(1)//"', crafted)
+        labelled = site.markdown_to_html("[the list at https://x.example](https://x.example)")
+        self.assertEqual(labelled, '<p><a href="https://x.example">the list at https://x.example</a></p>')
+
+    def test_bare_address_edges(self) -> None:
+        m = site.markdown_to_html
+        self.assertEqual(
+            m("<https://x.example/list>"), '<p><a href="https://x.example/list">https://x.example/list</a></p>'
+        )
+        self.assertIn(
+            '<a href="https://en.wikipedia.org/wiki/Foo_(bar)">', m("https://en.wikipedia.org/wiki/Foo_(bar)")
+        )
+        self.assertIn('<strong><a href="https://x.example">https://x.example</a></strong>', m("**https://x.example**"))
+        self.assertIn('<a href="https://x.example">https://x.example</a><code>c</code>', m("https://x.example`c`"))
+        self.assertEqual(m("a\x005\x00b"), "<p>a5b</p>")  # the placeholders' marker cannot be forged
+
+    def test_the_projects_texts_keep_their_structure(self) -> None:
+        m = site.markdown_to_html
+        html = m("# Inclusion\n- A\n\n# Exclusion\n- B", heading_shift=2, id_prefix="criteria-")
+        self.assertEqual(
+            html,
+            '<h3 id="criteria-inclusion">Inclusion</h3>\n<ul><li>A</li></ul>\n'
+            '<h3 id="criteria-exclusion">Exclusion</h3>\n<ul><li>B</li></ul>',
+        )
+        self.assertEqual(m("1. First\n2. Second"), "<ol><li>First</li><li>Second</li></ol>")
+        self.assertEqual(m("- A\n  continued\n- B"), "<ul><li>A continued</li><li>B</li></ul>")
+        self.assertNotIn("<h1", m("# Record title\n\n## Section"))  # a record still gives its title to the page
+
     def test_bare_addresses_become_links_once(self) -> None:
         html = site.markdown_to_html(
             "Renamed: https://news.example/a-b/?x=1&y=2. See [docs](https://docs.example/p), "
@@ -110,12 +146,22 @@ class ScopeTableTests(TestCase):
         left_out = make_channel(label=out_label, telegram_id=9013, title="Charlie", needs_review=True)
         make_channel(label=org, telegram_id=9014, title="No decision recorded")
 
+        topics = label_group("Topics", is_partition=False, is_primary=False)
+        attribute(kept, make_label("Beta", group=topics))
+        attribute(kept, make_label("Alpha", group=topics))
         headers, rows = exporter.scope_table([str(kept.pk)])
         self.assertEqual(
             headers,
-            [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Organization", "Label: Kind", *exporter.SCOPE_COLUMNS_AFTER],
+            [
+                *exporter.SCOPE_COLUMNS_BEFORE,
+                "Label: Organization",
+                "Label: Kind",
+                "Label: Topics",
+                *exporter.SCOPE_COLUMNS_AFTER,
+            ],
         )
         by_id = {row[0]: dict(zip(headers, row, strict=True)) for row in rows}
+        self.assertEqual(by_id[kept.pk]["Label: Topics"], "Alpha; Beta")
         self.assertEqual([row[0] for row in rows], [dated.pk, kept.pk, left_out.pk])  # in target first, then by name
         self.assertEqual(by_id[kept.pk]["In-target periods"], "always")
         self.assertEqual(by_id[kept.pk]["Label: Kind"], "Kind A")
@@ -176,6 +222,11 @@ class ProjectAuthorTests(TestCase):
         self.assertIn('content="What the &lt;b&gt;study&lt;/b&gt; covers. A second paragraph."', landing)
         self.assertIn("Rossi, M. &amp; Bianchi, L. (2026). Demo.", landing)  # Author (year). Title.
 
+    def test_a_heading_of_the_projects_texts_never_reuses_a_page_id(self) -> None:
+        landing = self._landing({**self.SUMMARY, "project_description": "## Channels\n\nText."})
+        self.assertIn('<h4 id="about-channels">Channels</h4>', landing)
+        self.assertNotIn('<h4 id="channels">', landing)
+
     def test_without_them_the_page_is_as_before(self) -> None:
         landing = self._landing({"created_at": "2026-11-29T10:00:00", "options": {}})
         self.assertNotIn("export-byline", landing)
@@ -193,6 +244,38 @@ class ProjectAuthorTests(TestCase):
             workbooks.finish(path, "channel_table.xlsx", about)
             first = [row[0] for row in openpyxl.load_workbook(path)["About"].iter_rows(max_row=4, values_only=True)]
         self.assertEqual(first[:3], ["Demo — Channels", "By Rossi, M.", "What it covers."])
+
+    def test_no_about_cell_runs_as_a_formula(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "channel_table.xlsx")
+            wb = openpyxl.Workbook()
+            wb.active.title = "Channels"
+            wb.active.append(["Channel ID"])
+            wb.save(path)
+            text = '=HYPERLINK("https://e.example","x")'
+            workbooks.finish(path, "channel_table.xlsx", {"title": "=Demo", "project_description": text})
+            sheet = openpyxl.load_workbook(path)["About"]
+            cells = [sheet["A1"], sheet["A2"]]
+        self.assertEqual([c.value for c in cells], ["=Demo", text])
+        self.assertEqual({c.data_type for c in cells}, {"s"})
+
+    def test_compared_pages_name_their_own_author(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "summary.json"), "w", encoding="utf-8") as f:
+                json.dump(self.SUMMARY, f)
+            os.makedirs(os.path.join(root, "data_2"))
+            with open(os.path.join(root, "data_2", "summary.json"), "w", encoding="utf-8") as f:
+                json.dump({**self.SUMMARY, "project_author": "Verdi, A."}, f)
+            for page in ("index.html", "channel_table_2.html"):
+                with open(os.path.join(root, page), "w", encoding="utf-8") as f:
+                    f.write("<html><head><title>x</title></head><body></body></html>")
+            publication.publish(root, seo=False)
+            heads = {}
+            for page in ("index.html", "channel_table_2.html"):
+                with open(os.path.join(root, page), encoding="utf-8") as f:
+                    heads[page] = f.read()
+        self.assertIn('<meta name="author" content="Rossi, M. &amp; Bianchi, L.">', heads["index.html"])
+        self.assertIn('<meta name="author" content="Verdi, A.">', heads["channel_table_2.html"])
 
     def test_every_page_names_the_author_whatever_the_policy(self) -> None:
         for seo in (False, True):
@@ -393,6 +476,16 @@ class FullExportTests(TestCase):
             node_ids = {row["channel"]: row["channel_id"] for row in csv.DictReader(f)}
         self.assertEqual(scope[0]["channel_id"], node_ids["C1"])  # the same id as in nodes.csv
         self.assertIn(exporter.SCOPE_SHEET, wb.sheetnames)
+        self.assertIn('href="scope.csv" download>scope.csv</a>', landing)
+        channels_card = landing[landing.index('id="card-channels"') :]
+        channels_card = (
+            channels_card[: channels_card.index("</article>")]
+            if "</article>" in channels_card
+            else channels_card[:3000]
+        )
+        self.assertNotIn("scope.csv", channels_card)
+        with open(os.path.join(root, "methods.html"), encoding="utf-8") as f:
+            self.assertIn('href="scope.csv"', f.read())
         self.assertEqual(summary["scope_review"], {"in_target": 1, "in_graph": 1})
         # The map's summary links only to tables that exist; every local link of every page resolves.
         for name in sorted(n for n in names if n.endswith(".html")):

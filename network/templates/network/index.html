@@ -17,6 +17,7 @@
     <summary>Channel selection criteria</summary>
     <p class="export-criteria-lede">A channel that meets them is <em>in target</em>: part of the population this analysis studies.</p>
     <div class="export-criteria-body">{{ criteria|safe }}</div>
+    {% if scope_file %}<p class="export-criteria-lede">Each channel's scope decision, in or out of target and why: <a href="{{ scope_file }}" download>{{ scope_file }}</a>.</p>{% endif %}
   </details>
   {% endif %}
   <p class="export-study-links">

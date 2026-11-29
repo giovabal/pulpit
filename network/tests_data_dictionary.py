@@ -63,7 +63,10 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
         (
             "scope.csv",
             "",
-            [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Group", "Label: Страна", *exporter.SCOPE_COLUMNS_AFTER],
+            # The CSV carries the keys of the sheet's headers, as the writer emits them.
+            exporter.csv_header(
+                [*exporter.SCOPE_COLUMNS_BEFORE, "Label: Group", "Label: Страна", *exporter.SCOPE_COLUMNS_AFTER]
+            ),
         ),
         (
             "channel_table.xlsx",
@@ -77,6 +80,18 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
         columns, _rows = section_table(section, empty)
         tables.append((f"audience_{section.replace('-', '_')}.csv", "", list(columns)))
     return tables
+
+
+class ScopeColumnTests(SimpleTestCase):
+    def test_the_scope_labels_are_those_of_the_run_day(self) -> None:
+        for header, file, sheet in (
+            ("Label: Nation", "channel_table.xlsx", exporter.SCOPE_SHEET),
+            ("label_nation", "scope.csv", ""),
+        ):
+            with self.subTest(file=file):
+                self.assertIn("on the day the analysis ran", dd.describe_column(header, file, sheet))
+        # The channel table keeps its own meaning.
+        self.assertIn("held longest", dd.describe_column("Label: Nation", "channel_table.xlsx", "Channels"))
 
 
 class ColumnKeyTests(SimpleTestCase):

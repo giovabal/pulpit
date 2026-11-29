@@ -192,6 +192,23 @@ def _about_sheet(wb: Any, name: str, about: dict[str, Any]) -> None:
             meaning = describe_column(str(header), name, sheet.title, position=position, count=len(headers))
             ws.append(["", str(header), meaning])
             ws.cell(row=ws.max_row, column=3).alignment = Alignment(wrap_text=True, vertical="top")
+    _as_text(ws)
+
+
+# A cell holds at most this many characters (Excel's limit, which every reader of the format shares).
+_MAX_CELL_CHARS = 32_767
+
+
+def _as_text(ws: Any) -> None:
+    """Keep every cell of the About sheet text: the project's title, author and description, a label group's
+    name or a sheet's title may open with "=", which a spreadsheet would otherwise run as a formula."""
+    for row in ws.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str):
+                if len(cell.value) > _MAX_CELL_CHARS:
+                    cell.value = cell.value[: _MAX_CELL_CHARS - 4] + " […]"
+                if cell.value.startswith("="):
+                    cell.data_type = "s"
 
 
 def finish(path: str, name: str, about: dict[str, Any]) -> None:

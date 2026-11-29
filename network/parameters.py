@@ -50,6 +50,7 @@ import math
 import numbers
 import os
 import platform
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
@@ -1385,6 +1386,13 @@ _HOW_TO_READ = (
     "machine-readable form."
 )
 
+
+def _demote_headings(text: str) -> str:
+    """The analyst's text with its headings two levels down ("#" → "###"), so they sit inside the record's own
+    section instead of opening new ones beside "Run options"."""
+    return re.sub(r"^(\s*)(#{1,6})(?=\s)", lambda m: m.group(1) + "#" * min(6, len(m.group(2)) + 2), text, flags=re.M)
+
+
 _SELECTION_INTRO = (
     "The criteria a channel had to meet to be in target, that is part of the population the project studies, "
     "as the project dossier stated them when this analysis ran:"
@@ -1430,7 +1438,9 @@ def render_parameters_markdown(
         lines.extend(["", f"Full-range graph: {facts.nodes} channels, {facts.edges} citation edges."])
     lines.extend(["", "## How to read this", "", _HOW_TO_READ])
     if selection_criteria.strip():
-        lines.extend(["", "## Channel selection", "", _SELECTION_INTRO, "", selection_criteria.strip()])
+        lines.extend(
+            ["", "## Channel selection", "", _SELECTION_INTRO, "", _demote_headings(selection_criteria.strip())]
+        )
     lines.extend(["", "## Run options"])
 
     topics, off = _run_option_topics(opts, facts, scopes)
