@@ -20,6 +20,7 @@ Token grammar (keyword args in parentheses; a historical positional form like
     MODULEROLE(LEIDEN)             # positional shorthand → basis=LEIDEN
 """
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -92,6 +93,10 @@ def coerce_value(param: TokenParam, raw: str) -> object:
             num = int(raw) if param.kind == "int" else float(raw)
         except ValueError as exc:
             raise ValueError(f"{param.name}={raw!r} is not a valid {param.kind}.") from exc
+        if not math.isfinite(num):
+            # nan passes every range check (no comparison with it is true) and never equals itself, so two
+            # such instances would not be seen as duplicates and would share one key.
+            raise ValueError(f"{param.name}={raw!r} is not a finite number.")
         if param.minimum is not None and num < param.minimum:
             raise ValueError(f"{param.name}={num} is below the minimum {param.minimum}.")
         if param.maximum is not None and num > param.maximum:
@@ -279,7 +284,12 @@ def parse_tokens(
             instance = instance_cls(name)
         else:
             values: dict[str, object] = {p.name: p.default for p in spec.params}
-            values.update(defaults.get(name, {}))
+            for pname, default in defaults.get(name, {}).items():
+                # A default the caller supplies (--diffusion-window for a bare DIFFUSIONLAG) meets the same
+                # range checks as a value written in the token.
+                param = next((p for p in spec.params if p.name == pname), None)
+                numeric = param is not None and param.kind in ("int", "float") and default not in (None, "")
+                values[pname] = coerce_value(param, str(default)) if numeric else default
             for i, piece in enumerate([p for p in argstr.split(",") if p.strip()]):
                 if "=" in piece:
                     pname, raw = piece.split("=", 1)

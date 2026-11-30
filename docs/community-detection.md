@@ -45,7 +45,7 @@ Community detection searches an enormous space of partitions, and for real netwo
 | `LOUVAIN` | 50 seeded runs | highest modularity |
 | `SBM`, `SBM_ASSORTATIVE` | 10 fits, each a multilevel minimisation refined by zero-temperature merge-split sweeps | lowest description length — the most probable partition |
 
-The seeds are fixed, so an export is still reproducible run for run. Next to every partition, `summary.json` → `community_fits` (per year: each `data/timeline.json` entry), `PARAMETERS.md` and the run log record the fit summary: the number of fits, the best and worst objective value, and the **stability** — the mean Adjusted Rand Index of the other fits to the reported partition (1 = every fit found it).
+The seeds are fixed, so an export is still reproducible run for run. Next to every partition, `summary.json` → `community_fits` (per year: each `data/timeline.json` entry), `PARAMETERS.md` and the run log record the fit summary: the number of fits, the best and worst objective value, and the **stability** — the mean Adjusted Rand Index of the other fits to the reported partition (1 = every fit found it). The fits are compared on the channels that have a tie: one without any is placed by no tie, so where it lands says nothing about the fit. With `refine=MCMC` the reported partition is the posterior one, which need not equal any single fit; the stability is then every fit's agreement with it, and the summary says so (`reported: posterior max-marginal`).
 
 **Reading the stability.** High stability (≳ 0.9) means the data pin the partition down. Lower values do not make the reported partition wrong — it is still the best fit found — but they mean that its *finer boundaries* are soft: other near-optimal partitions draw them differently. Report such communities with that caveat, lean on the groupings that also survive in [Consensus](#consensus) and in the [assortative SBM](#assortative-sbm), and use `refine=MCMC` on the SBM family to see per-channel assignment confidence. Whether a partition beats chance at all is a separate question, answered by the [modularity significance](whole-network-statistics.md#modularity-significance) column of the network table.
 
@@ -229,7 +229,7 @@ The strategy takes three per-instance parameters and may be added once per param
 
 `weights` selects the edge model (Peixoto 2018, nonparametric *weighted* SBM):
 - **empty** (default) — binary fit on the bare citation structure; how often channels cite each other doesn't influence the blocks, only *whether* they do.
-- **`POISSON`** — edge weights enter the model as discrete counts. Pair with `--edge-weight-strategy TOTAL` (raw forward+mention counts); the fit rejects fractional weights with a clear error.
+- **`POISSON`** — edge weights enter the model as discrete counts. Pair with `--edge-weight-strategy TOTAL` (raw forward+mention counts); the run is refused at the start under a `PARTIAL_*` weighting, whose weights are shares.
 - **`EXPONENTIAL`** — edge weights enter as positive reals. Pair with the ratio-valued `PARTIAL_MESSAGES` / `PARTIAL_REFERENCES` strategies.
 
 Both read the **raw** tie weights (the strategy's own values), not the ×10/max rescale used for display — which is what keeps `TOTAL`'s counts integer for `POISSON`.
@@ -309,7 +309,7 @@ A long crawl accumulates many **incidental** edges: a channel forwarded somethin
 
 Setting `--community-backbone-alpha 0.05` (0 = off, the default; the Operations panel exposes it as *Community backbone α* under Computation) makes **community detection alone** run on this backbone:
 
-- Every algorithmic strategy — the Leiden family, Louvain, K-core, SBM, and (through its inputs) the consensus partition — sees the filtered graph. Channels whose every edge is filtered away become isolated for detection purposes and are folded into one residual community, exactly like channels that were isolated to begin with. That residual community is a display convenience: its channels are left out of the consensus counts and the partition-comparison matrices.
+- Every algorithmic strategy — the Leiden family, Louvain, K-core, SBM, and (through its inputs) the consensus partition — sees the filtered graph. Channels whose every edge is filtered away become isolated for detection purposes and are folded into one residual community, exactly like channels that were isolated to begin with. That residual community is a display convenience: its channels are left out of the consensus counts, the consensus matrix, the partition-comparison matrices and the fits' stability. It is always a community of its own, also for the SBM family, whose model would otherwise leave such a channel inside one of its blocks; such a channel gets no assignment confidence either. A channel whose only tie is to itself (`--self-references`) counts as having none.
 - Label-group partitions are untouched (they read your labels, not the graph).
 - **Everything else stays on the full graph** — measures, layout, node/edge counts, tables, exports. The backbone is a lens for detection, not a modified dataset.
 - Reported **modularity** for the detected partitions is computed against the backbone they were optimised on (the community table's preamble says so when the flag was used); all other per-community metrics keep describing the full graph.

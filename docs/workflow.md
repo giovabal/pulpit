@@ -387,6 +387,8 @@ python manage.py structural_analysis --measures ALL
 # (each combination produces its own parameter-suffixed output column):
 python manage.py structural_analysis --measures "DIFFUSIONLAG(window=7),DIFFUSIONLAG(window=30)"   # same measure twice
 python manage.py structural_analysis --measures "MODULEROLE(basis=LEIDEN_DIRECTED)" --community-strategies LEIDEN_DIRECTED
+# A basis names a strategy (its first selected instance) or one instance by its column key:
+python manage.py structural_analysis --measures "MODULEROLE(basis=LEIDEN_CPM_RESOLUTION_0_05)" --community-strategies "LEIDEN_CPM(resolution=0.01),LEIDEN_CPM(resolution=0.05)"
 python manage.py structural_analysis --measures DIFFUSIONLAG --diffusion-window 7   # bare token inherits the global default; 0 disables
 python manage.py structural_analysis --community-strategies LEIDEN_DIRECTED
 python manage.py structural_analysis --community-strategies "SBM(mode=NESTED),SBM(mode=FLAT)"   # role-based blocks; needs graph-tool (conda/apt, not pip)

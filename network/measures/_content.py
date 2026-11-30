@@ -73,12 +73,14 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
 
 def _copy_links(graph: nx.DiGraph) -> list:
     """The text near-copy and image-copy links ``build_graph`` left on ``graph.graph``, one per
-    (copying message, origin channel): a post that copies both the text and the image of the same
-    channel's post is one re-post, not two. Empty when both options are off."""
-    seen: set[tuple[int, int]] = set()
+    (copying post, origin channel): a post that copies both the text and the image of the same
+    channel's post is one re-post, not two, also when its caption and its first picture are different
+    messages of one album (``graph.graph["copy_posts"]``). Empty when both options are off."""
+    posts = graph.graph.get("copy_posts") or {}
+    seen: set[tuple[Any, int]] = set()
     links = []
     for link in [*(graph.graph.get("near_copies") or []), *(graph.graph.get("image_copies") or [])]:
-        pair = (link.copy_id, link.origin_channel_id)
+        pair = (posts.get(link.copy_id, ("m", link.copy_id)), link.origin_channel_id)
         if pair not in seen:
             seen.add(pair)
             links.append(link)
@@ -255,12 +257,16 @@ def apply_visual_originality(
     one post, self-copies stay original). ``None`` for a channel with no such picture post.
 
     Reuses the detection ``build_graph`` ran with image-copy edges on; otherwise runs it here with the
-    graph's ``image_copy_distance``. Images not yet fingerprinted (``hash_media``) match by photo id only.
+    graph's ``image_copy_distance``, over the same channels. Images not yet fingerprinted (``hash_media``) match by photo id only.
     """
     from network.image_copies import IMAGE_COPY_DISTANCE_DEFAULT, image_copies_for_channels
 
     key = "visual_originality"
-    channel_pks = channel_pks_from_graph_data(graph_data, channel_dict)
+    # The channels ``build_graph`` would have run the detection over: a channel swept from the graph for want
+    # of a tie still showed its images first, so the measure is the same whether image-copy edges are on or off.
+    channel_pks = list(graph.graph.get("image_copy_channel_ids") or ()) or channel_pks_from_graph_data(
+        graph_data, channel_dict
+    )
     image_posts = graph.graph.get("image_post_counts")
     copied = graph.graph.get("image_copied_posts")
     if image_posts is None or copied is None:

@@ -1,5 +1,6 @@
 import logging
 from math import isnan
+from typing import Any
 
 from network.measures._base import PARTICIPATION_WEIGHT, apply_measure, compute_neighbour_community_participation
 from network.parameters import FixedParameter
@@ -236,8 +237,19 @@ def apply_in_degree_centrality(graph_data: GraphData, graph: nx.DiGraph) -> list
 
     Refs: Freeman 1978, *Social Networks* 1(3); Wasserman & Faust 1994 §5.
     """
-    values = nx.in_degree_centrality(without_self_loops(graph))
+    values = _degree_centrality(nx.in_degree_centrality, graph)
     return apply_measure(graph_data, values, "in_degree_centrality", "In-degree centrality")
+
+
+def _degree_centrality(centrality: Any, graph: nx.DiGraph) -> dict[Any, float]:
+    """``centrality`` (networkx's in- or out-degree centrality) of the graph without self-loops.
+
+    A graph of one channel has no other channel to cite or be cited by: 0.0, where networkx answers 1 (its
+    convention for a graph of at most one node), which would read as a channel citing every other.
+    """
+    if graph.number_of_nodes() <= 1:
+        return dict.fromkeys(graph.nodes(), 0.0)
+    return centrality(without_self_loops(graph))
 
 
 def apply_out_degree_centrality(graph_data: GraphData, graph: nx.DiGraph) -> list[tuple[str, str]]:
@@ -264,7 +276,7 @@ def apply_out_degree_centrality(graph_data: GraphData, graph: nx.DiGraph) -> lis
 
     Refs: Freeman 1978, *Social Networks* 1(3); Wasserman & Faust 1994 §5.
     """
-    values = _censor_dead_leaves(graph, nx.out_degree_centrality(without_self_loops(graph)))
+    values = _censor_dead_leaves(graph, _degree_centrality(nx.out_degree_centrality, graph))
     return apply_measure(graph_data, values, "out_degree_centrality", "Out-degree centrality", default=None)
 
 
@@ -280,8 +292,8 @@ def apply_burt_constraint(graph_data: GraphData, graph: nx.DiGraph) -> list[tupl
     with *indirect* investment via shared neighbours q; the total is small when
     ego's contacts are mutually disjoint (the structural-hole / broker regime) and
     large when they cite each other (the embedded / redundant regime). Typical
-    range is [0, 1]; the theoretical upper bound is ≈ 1.125, occasionally reached
-    by perfectly redundant ego-networks (Burt 1992 ch. 2; Borgatti 1997).
+    range is [0, 1]. With equal tie weights the highest value is 1.125, a closed
+    triad (Burt 1992 ch. 2; Borgatti 1997); unequal weights can take it higher.
 
     **Direction.** ``nx.constraint`` symmetrises the directed graph internally:
     the mutual weight of (u, v) is ``w(u→v) + w(v→u)`` and ``N(v) =
@@ -412,7 +424,13 @@ def apply_module_role(graph_data: GraphData, graph: nx.DiGraph, strategy_key: st
     neighbour convention. Nodes with no community assignment (e.g. dead leaves under a
     label-group basis) and nodes with no neighbour at all receive ``None`` — an isolated
     channel holds no position inside or across modules — and isolated nodes are left out of
-    their module's degree mean and standard deviation.
+    their module's degree mean and standard deviation. A channel with neighbours none of
+    which has a community (it cites only dead leaves, under a label-group basis) keeps its
+    ``z`` but gets no ``P`` and no role: the coefficient is undefined there.
+
+    The role is read from ``z`` and ``P`` as reported, rounded to ``MODULE_ROLE_DECIMALS``, so
+    the label always agrees with the two numbers beside it and a value that sits exactly on
+    a threshold (P = 0.62) is not pushed across it by floating-point noise.
     """
     community_map: dict[str, str] = {
         node_id: node_data["communities"][strategy_key]
@@ -450,11 +468,13 @@ def apply_module_role(graph_data: GraphData, graph: nx.DiGraph, strategy_key: st
             continue
         mean, std = module_stats[community_map[nid]]
         z = (module_degree[nid] - mean) / std if std > 0 else 0.0
-        p = participation.get(nid, 0.0)
-        node["within_module_z"] = round(z, MODULE_ROLE_DECIMALS)
-        node["participation"] = round(p, MODULE_ROLE_DECIMALS)
-        node["participation_weighted"] = round(participation_weighted.get(nid, 0.0), MODULE_ROLE_DECIMALS)
-        node["module_role"] = _ga_role(z, p)
+        z = round(z, MODULE_ROLE_DECIMALS)
+        p = participation.get(nid)
+        weighted = participation_weighted.get(nid)
+        node["within_module_z"] = z
+        node["participation"] = None if p is None else round(p, MODULE_ROLE_DECIMALS)
+        node["participation_weighted"] = None if weighted is None else round(weighted, MODULE_ROLE_DECIMALS)
+        node["module_role"] = None if p is None else _ga_role(z, round(p, MODULE_ROLE_DECIMALS))
     return [
         ("within_module_z", "Within-module z"),
         ("participation", "Participation coefficient"),
@@ -692,7 +712,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=MODULE_ROLE_DECIMALS,
         scope="measure:MODULEROLE",
         affects="Decimal places the within-module z-score and participation coefficient are reported to; "
-        "the role labels are assigned from the exact values.",
+        "the role labels are assigned from the values as reported, so a label always agrees with its numbers.",
         source=f"{_SOURCE}: MODULE_ROLE_DECIMALS",
     ),
 )

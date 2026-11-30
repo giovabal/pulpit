@@ -120,10 +120,20 @@ def rewire_strength_preserving(
     weight: str = "weight",
     n_swaps: int | None = None,
     rng: np.random.Generator | None = None,
+    fit_strengths: bool = True,
 ) -> nx.DiGraph:
     """Return a randomised copy of *G* that preserves the in/out degree sequence
     exactly and the in/out strength sequence approximately — a directed weighted
     configuration-model null.
+
+    ``fit_strengths=False`` stops after stage 1: every tie keeps the weight its
+    citing channel gave it, so the out-strength sequence and the weight
+    distribution are exact and the in-strength sequence is left to chance. The
+    modularity significance test uses it (``community_stats._null_modularities``):
+    stage 2 holds the in-strengths by stretching the weights apart, and a graph
+    with more unequal weights can always be cut into a more modular partition,
+    which made graphs without any community structure read as *less* modular
+    than their own random versions.
 
     Two stages:
 
@@ -189,7 +199,8 @@ def rewire_strength_preserving(
         edges[j] = (c, b)
 
     # ── Stage 2: IPF rescaling onto the observed strength sequence ────────────
-    _ipf_rescale(H, G, weight)
+    if fit_strengths:
+        _ipf_rescale(H, G, weight)
     return H
 
 

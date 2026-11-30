@@ -1589,8 +1589,10 @@ class Command(BaseCommand):
                     "--community-strategies (algorithmic strategies other than KCORE and "
                     f"LEIDEN_TEMPORAL; currently: {len(eligible)})."
                 )
-        # A measure basis names a strategy *family*; check it against the selected strategy names.
-        strategy_names = {i.name for i in communities_strategy}
+        weights_error = community.sbm_weights_error(communities_strategy, edge_weight_strategy)
+        if weights_error:
+            raise CommandError(weights_error)
+        # A measure basis names a strategy *family* or one instance's key; check it against the selection.
         for inst in measure_instances:
             if inst.measure == "MODULEROLE":
                 basis = inst.params_dict.get("basis") or ""
@@ -1600,7 +1602,7 @@ class Command(BaseCommand):
                         "connectivity layers, not communities. Pick a community partition (LEIDEN_DIRECTED, "
                         "LEIDEN, SBM_ASSORTATIVE, …) or clear the basis to auto-resolve."
                     )
-                if basis and basis not in strategy_names:
+                if basis and not community.is_selected_basis(basis, communities_strategy):
                     raise CommandError(
                         f"{inst.token()} community basis {basis!r} is not in --community-strategies. "
                         f"Add it, or clear the basis to auto-resolve from the computed partitions."

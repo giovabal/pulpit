@@ -1022,7 +1022,10 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
             parsed_strategies = net_community.parse_strategies(strategy_tokens)
         except ValueError as exc:
             raise ValueError(f"Community strategies: {exc}") from exc
-        # A measure basis names a strategy *family*; check it against the selected family names.
+        weights_error = net_community.sbm_weights_error(parsed_strategies, post.get("edge_weight_strategy") or "")
+        if weights_error:
+            raise ValueError(f"Community strategies: {weights_error}")
+        # A measure basis names a strategy *family* or one instance's key; check it against the selection.
         strategies = {inst.name for inst in parsed_strategies}
 
         # A MODULEROLE basis, when set, must be among the selected community strategies.
@@ -1030,7 +1033,7 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
         for inst in parsed_measures:
             if inst.measure == "MODULEROLE":
                 basis = inst.params_dict.get("basis") or ""
-                if basis and basis not in strategies:
+                if basis and not net_community.is_selected_basis(basis, parsed_strategies):
                     raise ValueError(
                         f"{inst.measure} basis '{basis}' must be one of the selected community strategies "
                         f"(currently: {present}), or left blank to auto-resolve"

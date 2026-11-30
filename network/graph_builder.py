@@ -5,7 +5,13 @@ from django.conf import settings
 from django.db.models import Count, Exists, F, Max, Min, OuterRef, Prefetch, Q, QuerySet
 from django.utils import timezone
 
-from network.image_copies import IMAGE_COPY_DISTANCE_DEFAULT, ImageCopy, image_copies_for_channels
+from network.image_copies import (
+    IMAGE_COPY_DISTANCE_DEFAULT,
+    ImageCopy,
+    image_copies_for_channels,
+    post_keys,
+    posts_with_references,
+)
 from network.near_copies import (
     NEAR_COPY_MIN_TOKENS,
     NEAR_COPY_SHINGLE_SIZE,
@@ -639,10 +645,12 @@ def build_graph(
     graph.graph["near_copies_enabled"] = bool(include_near_copies)
 
     # Image copies: a picture post re-posting an earlier post's image without a forward header (network.image_copies)
-    # — one citation event per copying post, which joins the citing-message denominator unless its first message
-    # already counts there (a mention, or a text near-copy).
+    # — one citation event per copying post, which joins the citing-message denominator unless the post already
+    # counts there (a mention, or a text near-copy, in any of its messages: an album's caption and its first
+    # picture need not be the same message).
     image_copies: list[ImageCopy] = []
     image_copy_counts: dict[tuple[int, int], int] = {}
+    copy_posts: dict[int, tuple] = {}
     if include_image_copies:
         detection = image_copies_for_channels(
             channel_ids, cutoff_q=cutoff_q, start_date=start_date, end_date=end_date, distance=image_copy_distance
@@ -650,23 +658,25 @@ def build_graph(
         image_copies = detection["links"]
         graph.graph["image_post_counts"] = detection["image_posts"]
         graph.graph["image_copied_posts"] = detection["copied_posts"]
-        citing_ids = {link.copy_id for link in near_copies}
+        copy_posts = post_keys(link.copy_id for link in (*near_copies, *image_copies))
+        image_posts = {copy_posts.get(link.copy_id, ("m", link.copy_id)) for link in image_copies}
+        citing_posts = {copy_posts.get(link.copy_id, ("m", link.copy_id)) for link in near_copies}
         if include_mentions:
-            ids = [link.copy_id for link in image_copies]
-            for start in range(0, len(ids), 500):
-                citing_ids.update(
-                    references_through.objects.filter(message_id__in=ids[start : start + 500])
-                    .values_list("message_id", flat=True)
-                    .distinct()
-                )
+            citing_posts |= posts_with_references(image_posts)
         for link in image_copies:
             pair = (link.copy_channel_id, link.origin_channel_id)
             image_copy_counts[pair] = image_copy_counts.get(pair, 0) + 1
-            if link.copy_id not in citing_ids:
+            if copy_posts.get(link.copy_id, ("m", link.copy_id)) not in citing_posts:
                 referencing_counts[link.copy_channel_id] = referencing_counts.get(link.copy_channel_id, 0) + 1
     graph.graph["image_copies"] = image_copies
     graph.graph["image_copies_enabled"] = bool(include_image_copies)
     graph.graph["image_copy_distance"] = int(image_copy_distance)
+    # The post of each copying message (text or image), for the measures to count a re-post once
+    # (``measures._content._copy_links``), and the channels the image detection covers: the whole analysis,
+    # before the sweep below drops a channel left without a tie (an environment channel whose image others
+    # re-post without citing it is still where that image was seen first).
+    graph.graph["copy_posts"] = copy_posts
+    graph.graph["image_copy_channel_ids"] = tuple(channel_ids)
 
     for entry in channel_dict.values():
         entry["data"]["citing_messages"] = int(referencing_counts.get(entry["channel"].pk, 0))

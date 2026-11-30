@@ -702,10 +702,17 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
         fit_text = f"reported fit: {chosen} {fit.get('objective', 'quality')} of {fit['runs']} seeded fits"
         if isinstance(fit.get("best"), numbers.Real):
             fit_text += f" ({format_value(fit['best'])}; worst {format_value(fit.get('worst'))})"
-        if isinstance(fit.get("stability"), numbers.Real):
+        if isinstance(fit.get("stability"), numbers.Real) and fit.get("reported"):
+            # refine=MCMC: the partition reported is sampled from the best fit, and equals none of the fits.
+            fit_text += (
+                f"; the partition reported is the {fit['reported']} one sampled from it; stability = "
+                f"{format_value(fit['stability'])} (mean Adjusted Rand Index of the seeded fits to that partition, "
+                "over the channels with a tie — 1 = every fit found it)"
+            )
+        elif isinstance(fit.get("stability"), numbers.Real):
             fit_text += (
                 f"; stability = {format_value(fit['stability'])} (mean Adjusted Rand Index of the other fits to the "
-                "reported partition — 1 = every fit found it)"
+                "reported partition, over the channels with a tie — 1 = every fit found it)"
             )
         parts.append(fit_text)
     return "; ".join(parts) or "—"

@@ -87,7 +87,8 @@ export function strategy_label(key) {
         }
         var raw = valuePart.slice(0, cut);
         rest = cut < valuePart.length ? valuePart.slice(cut + 1) : '';
-        parts.push(params[i] + '=' + (STRATEGY_PARAM_KINDS[params[i]] === 'float' ? raw.replace(/_/g, '.') : raw));
+        // A float slug writes "." as "_" and "-" as "m" (a tiny value is "5em05" for 5e-05).
+        parts.push(params[i] + '=' + (STRATEGY_PARAM_KINDS[params[i]] === 'float' ? raw.replace(/_/g, '.').replace(/m/g, '-') : raw));
     }
     return parts.length ? label + ' (' + parts.join(', ') + ')' : label;
 }

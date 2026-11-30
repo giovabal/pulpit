@@ -237,6 +237,18 @@ DEAD_LEAVES_KEY = "dead_leaves"
 MESSAGE_SPAN_KEY = "message_span"
 
 
+def has_tie(graph: "nx.DiGraph | nx.Graph", node: Any) -> bool:
+    """Whether ``node`` has a tie with another channel in ``graph``.
+
+    A self-loop (``--self-references``) is not one: a channel citing only itself is as unconnected as a channel
+    citing nobody, for the community detectors' residual community, the consensus counts and the partition
+    comparisons alike.
+    """
+    if any(neighbour != node for neighbour in graph[node]):
+        return True
+    return graph.is_directed() and any(neighbour != node for neighbour in graph.predecessors(node))
+
+
 def dead_leaf_ids(graph: nx.DiGraph) -> frozenset[str]:
     """The graph's *dead leaves*: out-of-target channels drawn only because a monitored channel cited them.
 

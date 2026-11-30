@@ -11,7 +11,7 @@ from django.utils.text import slugify
 
 from network.parameters import FixedParameter
 from network.tokens import TokenInstance, TokenParam, TokenSpec, base_keys_for, canonical_key, parse_tokens
-from network.utils import tie_weight_key, to_undirected_sum
+from network.utils import has_tie, tie_weight_key, to_undirected_sum
 from webapp.models import Label, LabelGroup
 from webapp.utils.colors import (
     DEFAULT_FALLBACK_COLOR,
@@ -126,6 +126,31 @@ COMMUNITY_STRATEGY_LABELS: dict[str, str] = {
     "SBM_ASSORTATIVE": "Assortative SBM",
     "CONSENSUS": "Consensus",
 }
+
+
+def is_selected_basis(basis: str, instances: "Iterable[StrategyInstance]") -> bool:
+    """Whether a measure's community ``basis`` names one of the selected strategies: a strategy family
+    (``LEIDEN_CPM``, the first selected instance of it) or one instance by its partition key
+    (``LEIDEN_CPM_RESOLUTION_0_05``, to read a role against the second of two CPM runs)."""
+    instances = list(instances)
+    return basis.upper() in {i.name for i in instances} or basis.lower() in {i.key for i in instances}
+
+
+def sbm_weights_error(instances: "Iterable[StrategyInstance]", edge_weight_strategy: str) -> str | None:
+    """Why the selected strategies cannot run under ``edge_weight_strategy``, else ``None``.
+
+    ``SBM(weights=POISSON)`` models the tie weights as counts, and the ``PARTIAL_*`` strategies make them
+    shares: :func:`detect_sbm` refuses them, but only once the graph is built and the earlier strategies have
+    run. Said here, it is said before anything starts.
+    """
+    for instance in instances:
+        poisson = instance.name == "SBM" and str(instance.params_dict.get("weights") or "").upper() == "POISSON"
+        if poisson and str(edge_weight_strategy).upper().startswith("PARTIAL"):
+            return (
+                f"{instance.token()} models tie weights as counts, but --edge-weight-strategy "
+                f"{edge_weight_strategy} makes them shares. Use TOTAL (raw counts), or weights=EXPONENTIAL."
+            )
+    return None
 
 
 def consensus_eligible(strategy_name: str) -> bool:
@@ -380,7 +405,9 @@ def strategy_display_label(key: str) -> str:
     Mirrors ``StrategyInstance.label`` but works from the bare node-attribute key (used by the static
     table/CSV writers, which only have the key). The base maps through ``COMMUNITY_STRATEGY_LABELS``; the
     parameter suffix is reconstructed from the spec's param names (the float value slug ``0_05`` reads
-    back as ``0.05``). The JS mirror is ``strategy_label`` in ``webapp_engine/map/js/labels.js``.
+    back as ``0.05``, and ``5em05``, a value Python writes in scientific notation, as ``5e-05``:
+    :func:`network.tokens.slug_value` in reverse). The JS mirror is ``strategy_label`` in
+    ``webapp_engine/map/js/labels.js``.
     """
     gid = labelgroup_id(key)
     if gid is not None:
@@ -409,7 +436,7 @@ def strategy_display_label(key: str) -> str:
                 cut = pos
         raw = value_part[:cut]
         rest = value_part[cut + 1 :] if cut < len(value_part) else ""
-        value = raw.replace("_", ".") if param.kind == "float" else raw
+        value = raw.replace("_", ".").replace("m", "-") if param.kind == "float" else raw
         parts.append(f"{param.name}={value}")
     return f"{label} ({', '.join(parts)})" if parts else label
 
@@ -468,14 +495,24 @@ def build_community_palette(
 
 
 def _merge_isolated_nodes(graph: nx.DiGraph, community_map: CommunityMap) -> CommunityMap:
-    """Assign all isolated nodes (no edges) to the same community as the first isolated node."""
-    isolated = sorted((node_id for node_id in graph.nodes() if graph.degree(node_id) == 0), key=str)
-    if len(isolated) <= 1:
+    """Put every channel without a tie (:func:`network.utils.has_tie`) into one community of their own.
+
+    The community is a new one, never the one a detector happened to give the first of them: Leiden, Louvain
+    and CPM leave such a channel alone in its community, but a block model parks it inside a real block, which
+    would then be reported with members no tie put there.
+    """
+    isolated = [node_id for node_id in graph.nodes() if node_id in community_map and not has_tie(graph, node_id)]
+    if not isolated:
         return community_map
-    target_community = community_map[isolated[0]]
-    for node_id in isolated[1:]:
-        community_map[node_id] = target_community
+    residual = max(community_map.values()) + 1
+    for node_id in isolated:
+        community_map[node_id] = residual
     return community_map
+
+
+def _tied_indices(graph: nx.DiGraph, node_ids: list[str]) -> list[int]:
+    """Positions in ``node_ids`` of the channels with a tie: the ones the fits of a detector are compared on."""
+    return [index for index, node_id in enumerate(node_ids) if has_tie(graph, node_id)]
 
 
 # ── Fixed parameters of the detectors ─────────────────────────────────────────
@@ -507,8 +544,8 @@ LOUVAIN_RUNS = 50
 LOUVAIN_THRESHOLD = 1e-07
 #: Maximum number of Louvain aggregation levels — networkx's own default (None = no limit).
 LOUVAIN_MAX_LEVEL = None
-#: Whether the single-graph detectors put every isolated node into one shared community (the first
-#: isolated node's, by id) instead of leaving each as its own singleton community.
+#: Whether the single-graph detectors put every channel without a tie into one shared community of their
+#: own, instead of leaving each where the detector put it (alone, or inside a block for the block models).
 MERGE_ISOLATED_NODES = True
 #: KCORE coreness floor: isolated nodes (coreness 0) are folded into the 1-shell, the outermost community.
 KCORE_MIN_SHELL = 1
@@ -581,6 +618,9 @@ SBM_NESTED_PAD_LEVELS = 4
 #: (graph-tool's default) and iterate the alignment until it converges.
 SBM_MODE_RELABEL = True
 SBM_MODE_CONVERGE = True
+#: ``reported`` in a refine=MCMC fit summary: the partition is this one, not the best point fit, and the
+#: summary's ``stability`` / ``identical_share`` are the point fits' agreement with it.
+SBM_MCMC_REPORTED = "posterior max-marginal"
 # Zero-temperature merge-split sweeps refining each planted-partition fit (started from graph-tool's multilevel
 # minimize_blockmodel_dl) — the value used in graph-tool's own PPBlockState documentation example.
 PP_GREEDY_NITER = 1000
@@ -663,10 +703,10 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         _MERGING_STRATEGIES,
         name="Merge isolated channels",
         value=MERGE_ISOLATED_NODES,
-        affects="Channels with no tie in the graph the detection ran on all share one community (the first "
-        "isolated channel's, by id) instead of each forming its own singleton community. The shared community "
-        "is a display convenience: these channels are left out of the CONSENSUS co-assignment counts and of the "
-        "partition-comparison matrices.",
+        affects="Channels with no tie to another channel in the graph the detection ran on all share one "
+        "community of their own, instead of each staying where the detector put it (alone, or inside a block "
+        "for the block models). The shared community is a display convenience: these channels are left out of "
+        "the CONSENSUS co-assignment counts, of the partition-comparison matrices and of the fits' stability.",
         constant="MERGE_ISOLATED_NODES",
     ),
     FixedParameter(
@@ -1028,6 +1068,7 @@ def _select_best_run(
     objective: str,
     minimise: bool = False,
     diagnostics_out: "dict[str, Any] | None" = None,
+    compare_on: "list[int] | None" = None,
 ) -> int:
     """Index of the best of several seeded fits, recording how much the fits agree with it.
 
@@ -1036,31 +1077,42 @@ def _select_best_run(
     goes to the earliest fit, so the choice is deterministic. ``diagnostics_out`` receives ``objective``, ``runs``,
     ``best`` / ``worst`` quality, ``stability`` — the mean Adjusted Rand Index of the other fits to the reported
     one (``None`` for a single fit) — and ``identical_share``, the share of fits that found exactly the reported
-    partition.
+    partition. ``compare_on`` holds the positions the fits are compared on, the channels with a tie
+    (:func:`_tied_indices`): a channel without one is placed by no tie, alone by some detectors and anywhere by
+    a block model, so it would read as agreement or as noise. Every position when it is ``None`` or empty.
     """
     qualities = [float(quality) for quality, _ in runs]
     best_quality = min(qualities) if minimise else max(qualities)
     best = qualities.index(best_quality)
     if diagnostics_out is not None:
-        from sklearn.metrics import adjusted_rand_score
-
-        reference = list(runs[best][1])
-        agreement = [
-            float(adjusted_rand_score(reference, list(labels)))
-            for index, (_, labels) in enumerate(runs)
-            if index != best
-        ]
+        stability, identical = _agreement(
+            runs[best][1], [labels for index, (_, labels) in enumerate(runs) if index != best], compare_on
+        )
         diagnostics_out.update(
             {
                 "objective": objective,
                 "runs": len(runs),
                 "best": round(best_quality, 6),
                 "worst": round(max(qualities) if minimise else min(qualities), 6),
-                "stability": round(sum(agreement) / len(agreement), 4) if agreement else None,
-                "identical_share": round((1 + sum(1 for a in agreement if a >= 1.0 - 1e-12)) / len(runs), 4),
+                "stability": stability,
+                "identical_share": round((1 + identical) / len(runs), 4),
             }
         )
     return best
+
+
+def _agreement(reported: Any, fits: "list[Any]", compare_on: "list[int] | None") -> tuple[float | None, int]:
+    """``(mean Adjusted Rand Index of fits to reported, number of fits identical to it)``, over the positions in
+    ``compare_on`` (every position when ``None`` or empty); the mean is ``None`` without a fit to compare."""
+    from sklearn.metrics import adjusted_rand_score
+
+    def kept(labels: Any) -> list[Any]:
+        return [labels[index] for index in compare_on] if compare_on else list(labels)
+
+    reference = kept(reported)
+    scores = [float(adjusted_rand_score(reference, kept(labels))) for labels in fits]
+    stability = round(sum(scores) / len(scores), 4) if scores else None
+    return stability, sum(1 for score in scores if score >= 1.0 - 1e-12)
 
 
 def _best_leiden_membership(
@@ -1069,12 +1121,13 @@ def _best_leiden_membership(
     *,
     objective: str,
     diagnostics_out: "dict[str, Any] | None" = None,
+    compare_on: "list[int] | None" = None,
     **partition_kwargs: Any,
 ) -> list[int]:
     """Membership vector of the best of :data:`LEIDEN_RUNS` seeded ``leidenalg.find_partition`` runs.
 
-    Run k uses seed ``LEIDEN_SEED + k``; the highest ``quality()`` wins (:func:`_select_best_run`).
-    ``partition_kwargs`` (weights, resolution) are passed to every run.
+    Run k uses seed ``LEIDEN_SEED + k``; the highest ``quality()`` wins (:func:`_select_best_run`, which
+    compares the runs on ``compare_on``). ``partition_kwargs`` (weights, resolution) are passed to every run.
     """
     runs: list[tuple[float, list[int]]] = []
     for run in range(LEIDEN_RUNS):
@@ -1087,7 +1140,7 @@ def _best_leiden_membership(
             **partition_kwargs,
         )
         runs.append((partition.quality(), list(partition.membership)))
-    return runs[_select_best_run(runs, objective=objective, diagnostics_out=diagnostics_out)][1]
+    return runs[_select_best_run(runs, objective=objective, diagnostics_out=diagnostics_out, compare_on=compare_on)][1]
 
 
 def _finalize_partition(
@@ -1180,6 +1233,7 @@ def detect_leiden(
         leidenalg.ModularityVertexPartition,
         objective="modularity",
         diagnostics_out=diagnostics_out,
+        compare_on=_tied_indices(graph, node_ids),
         weights="weight" if weights else None,
     )
     return _finalize_partition(graph, _assign_from_membership(membership, node_ids), palette_name, reverse=reverse)
@@ -1210,6 +1264,7 @@ def detect_leiden_directed(
         leidenalg.ModularityVertexPartition,
         objective="directed modularity",
         diagnostics_out=diagnostics_out,
+        compare_on=_tied_indices(graph, node_ids),
         weights="weight" if weights else None,
     )
     return _finalize_partition(graph, _assign_from_membership(membership, node_ids), palette_name, reverse=reverse)
@@ -1368,6 +1423,7 @@ def detect_leiden_cpm(
         leidenalg.CPMVertexPartition,
         objective="CPM quality",
         diagnostics_out=diagnostics_out,
+        compare_on=_tied_indices(graph, node_ids),
         weights=weights if weights else None,
         resolution_parameter=gamma,
     )
@@ -1522,6 +1578,37 @@ def detect_leiden_temporal(
     return per_period, plurality, palette
 
 
+def _louvain_run(undirected: nx.Graph, seed: int) -> tuple[float, list[set[Any]]]:
+    """One seeded Louvain run on the undirected projection: ``(its modularity, its communities)``."""
+    communities = nx.community.louvain_communities(
+        undirected,
+        weight="weight",
+        resolution=MODULARITY_RESOLUTION,
+        threshold=LOUVAIN_THRESHOLD,
+        max_level=LOUVAIN_MAX_LEVEL,
+        seed=seed,
+    )
+    quality = (
+        nx.community.modularity(undirected, communities, weight="weight", resolution=MODULARITY_RESOLUTION)
+        if undirected.number_of_edges()
+        else 0.0
+    )
+    return quality, communities
+
+
+def best_louvain_modularity(graph: nx.DiGraph, *, runs: int, seed: int = LOUVAIN_SEED) -> float:
+    """The highest modularity ``runs`` seeded Louvain runs reach on the undirected projection of ``graph``.
+
+    The random-graph side of LOUVAIN's modularity significance test: Louvain stops below Leiden on the same
+    graph, so its modularity is compared with what Louvain itself reaches on the random graphs
+    (:func:`best_modularity` is Leiden's). ``0.0`` for a graph without edges.
+    """
+    if graph.number_of_edges() == 0:
+        return 0.0
+    undirected = to_undirected_sum(graph)
+    return max(_louvain_run(undirected, seed + run)[0] for run in range(runs))
+
+
 def detect_louvain(
     graph: nx.DiGraph,
     palette_name: str,
@@ -1554,25 +1641,17 @@ def detect_louvain(
     node_ids, node_id_map = _node_id_index(graph)
     runs: list[tuple[float, list[int]]] = []
     for run in range(LOUVAIN_RUNS):
-        communities = nx.community.louvain_communities(
-            undirected,
-            weight="weight",
-            resolution=MODULARITY_RESOLUTION,
-            threshold=LOUVAIN_THRESHOLD,
-            max_level=LOUVAIN_MAX_LEVEL,
-            seed=LOUVAIN_SEED + run,
-        )
-        quality = (
-            nx.community.modularity(undirected, communities, weight="weight", resolution=MODULARITY_RESOLUTION)
-            if undirected.number_of_edges()
-            else 0.0
-        )
+        quality, communities = _louvain_run(undirected, LOUVAIN_SEED + run)
         labels = [0] * len(node_ids)
         for index, members in enumerate(communities):
             for node_id in members:
                 labels[node_id_map[node_id]] = index
         runs.append((quality, labels))
-    membership = runs[_select_best_run(runs, objective="modularity", diagnostics_out=diagnostics_out)][1]
+    membership = runs[
+        _select_best_run(
+            runs, objective="modularity", diagnostics_out=diagnostics_out, compare_on=_tied_indices(graph, node_ids)
+        )
+    ][1]
     return _finalize_partition(graph, _assign_from_membership(membership, node_ids), palette_name, reverse=reverse)
 
 
@@ -1628,7 +1707,7 @@ def detect_consensus(
         by_community: dict[Any, list[int]] = {}
         for node_id, community_id in community_map.items():
             index = node_id_map.get(node_id)
-            if index is not None and graph.degree(node_id) > 0:
+            if index is not None and has_tie(graph, node_id):
                 by_community.setdefault(community_id, []).append(index)
         for members in by_community.values():
             members.sort()
@@ -1648,6 +1727,7 @@ def detect_consensus(
         leidenalg.ModularityVertexPartition,
         objective="modularity of the consensus graph",
         diagnostics_out=diagnostics_out,
+        compare_on=_tied_indices(graph, node_ids),
         weights=weights if weights else None,
     )
     return _finalize_partition(graph, _assign_from_membership(membership, node_ids), palette_name, reverse=reverse)
@@ -1729,16 +1809,26 @@ def _mcmc_partition_mode(
     return community_map, confidence
 
 
+def _tied_confidence(graph: nx.DiGraph, confidence: dict[str, float]) -> dict[str, float]:
+    """``confidence`` without the channels that have no tie: their block is where the sampler parked them, and
+    the residual community they end up in (:func:`_merge_isolated_nodes`) is not a block, so there is no
+    assignment to be confident of."""
+    return {node_id: value for node_id, value in confidence.items() if has_tie(graph, node_id)}
+
+
 def _best_sbm_fit(
     fit: Callable[[], Any],
     blocks_of: Callable[[Any], Any],
     *,
     diagnostics_out: "dict[str, Any] | None" = None,
+    compare_on: "list[int] | None" = None,
+    fits_out: "list[Any] | None" = None,
 ) -> Any:
     """The lowest-description-length state of :data:`SBM_FIT_RESTARTS` graph-tool fits.
 
     ``fit()`` runs one complete fit (multilevel minimisation plus zero-temperature refinement) and returns its
-    state; ``blocks_of(state)`` reads the node-level partition for the agreement diagnostics. The fits draw on
+    state; ``blocks_of(state)`` reads the node-level partition for the agreement diagnostics, computed over
+    ``compare_on`` (:func:`_select_best_run`); ``fits_out`` receives every fit's partition. The fits draw on
     the RNG stream :func:`_seeded_graph_tool` seeded, so the set of fits — and the choice — is reproducible.
     """
     import numpy as np
@@ -1751,8 +1841,34 @@ def _best_sbm_fit(
         if best_state is None or entropy < min(quality for quality, _ in runs):
             best_state = state
         runs.append((entropy, np.asarray(blocks_of(state).a).copy()))
-    _select_best_run(runs, objective="description length (nats)", minimise=True, diagnostics_out=diagnostics_out)
+    _select_best_run(
+        runs,
+        objective="description length (nats)",
+        minimise=True,
+        diagnostics_out=diagnostics_out,
+        compare_on=compare_on,
+    )
+    if fits_out is not None:
+        fits_out.extend(labels for _, labels in runs)
     return best_state
+
+
+def _record_posterior_agreement(
+    diagnostics_out: "dict[str, Any] | None",
+    community_map: CommunityMap,
+    node_ids: list[str],
+    fits: "list[Any]",
+    compare_on: "list[int] | None",
+) -> None:
+    """With ``refine=MCMC`` the reported partition is the posterior max-marginal one, which none of the point
+    fits need equal: ``stability`` and ``identical_share`` are restated as the agreement of *every* point fit
+    with it, and ``reported`` names it (:data:`SBM_MCMC_REPORTED`)."""
+    if diagnostics_out is None or not fits:
+        return
+    stability, identical = _agreement([community_map[node_id] for node_id in node_ids], fits, compare_on)
+    diagnostics_out.update(
+        {"reported": SBM_MCMC_REPORTED, "stability": stability, "identical_share": round(identical / len(fits), 4)}
+    )
 
 
 def detect_sbm(
@@ -1800,7 +1916,8 @@ def detect_sbm(
     The point estimate is the lowest description length of :data:`SBM_FIT_RESTARTS` fits, each
     refined by :data:`SBM_REFINE_SWEEPS` zero-temperature merge-split sweeps (graph-tool's advice:
     a single agglomerative fit can stop in a poor local minimum); ``diagnostics_out`` receives how
-    the fits agree.
+    the fits agree, on the channels with a tie. With ``refine=MCMC`` it reports their agreement with
+    the posterior partition actually reported (:func:`_record_posterior_agreement`).
 
     ``refine``: empty (default) reports that point estimate. ``MCMC`` follows the
     best fit with multiflip MCMC equilibration and collects ``SBM_MCMC_SAMPLES`` posterior
@@ -1817,6 +1934,8 @@ def detect_sbm(
     """
     weights = (weights or "").upper()
     refine = (refine or "").upper()
+    if not graph.number_of_nodes():
+        return {}, {}, None
 
     edge_weights: list[float] = []
     if weights:
@@ -1881,10 +2000,14 @@ def detect_sbm(
                 fitted.multiflip_mcmc_sweep(beta=SBM_FIT_BETA, niter=SBM_REFINE_NITER)
             return fitted
 
+        tied = _tied_indices(graph, node_ids)
+        fits: list[Any] = []
         state = _best_sbm_fit(
             _fit,
             lambda fitted: (fitted.get_levels()[0] if nested else fitted).get_blocks(),
             diagnostics_out=diagnostics_out,
+            compare_on=tied,
+            fits_out=fits,
         )
 
         confidence: dict[str, float] | None = None
@@ -1900,6 +2023,8 @@ def detect_sbm(
             community_map, confidence = _mcmc_partition_mode(
                 gt, state, gt_graph, node_ids, lambda s: s.levels[0].b if nested else s.b
             )
+            _record_posterior_agreement(diagnostics_out, community_map, node_ids, fits, tied)
+            confidence = _tied_confidence(graph, confidence)
         else:
             blocks = (state.get_levels()[0] if nested else state).get_blocks()
             community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}
@@ -1947,6 +2072,8 @@ def detect_sbm_assortative(
     a clear ``ValueError`` is raised when it is absent.
     """
     refine = (refine or "").upper()
+    if not graph.number_of_nodes():
+        return {}, {}, None
     try:
         gt = _import_graph_tool()
     except ImportError as exc:  # pragma: no cover - optional heavy dependency
@@ -1970,12 +2097,18 @@ def detect_sbm_assortative(
             fitted.multiflip_mcmc_sweep(beta=PP_GREEDY_BETA, niter=PP_GREEDY_NITER)
             return fitted
 
-        state = _best_sbm_fit(_fit, lambda fitted: fitted.get_blocks(), diagnostics_out=diagnostics_out)
+        tied = _tied_indices(graph, node_ids)
+        fits: list[Any] = []
+        state = _best_sbm_fit(
+            _fit, lambda fitted: fitted.get_blocks(), diagnostics_out=diagnostics_out, compare_on=tied, fits_out=fits
+        )
 
         confidence: dict[str, float] | None = None
         community_map: CommunityMap
         if refine == "MCMC":
             community_map, confidence = _mcmc_partition_mode(gt, state, gt_graph, node_ids, lambda s: s.get_blocks())
+            _record_posterior_agreement(diagnostics_out, community_map, node_ids, fits, tied)
+            confidence = _tied_confidence(graph, confidence)
         else:
             blocks = state.get_blocks()
             community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}

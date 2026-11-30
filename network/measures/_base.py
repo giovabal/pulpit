@@ -71,7 +71,7 @@ def compute_neighbour_community_participation(
     graph: nx.DiGraph,
     partition: dict[Any, Any],
     weight: str | None = None,
-) -> dict[Any, float]:
+) -> dict[Any, float | None]:
     """Participation coefficient (Guimerà & Amaral, *Nature* 2005) of each node over
     the communities of its neighbours (predecessors ∪ successors, self excluded):
 
@@ -94,10 +94,13 @@ def compute_neighbour_community_participation(
     weighted one the ``participation_weighted`` companion.
 
     Neighbours absent from ``partition`` are skipped (an "unknown community",
-    contributing nothing). Nodes with no community-tagged neighbour, or all of them in
-    one community, receive 0.0.
+    contributing nothing). A node whose community-tagged neighbours all sit in one
+    community receives 0.0; a node with no community-tagged neighbour at all receives
+    ``None``: the coefficient is 0/0 there, and 0.0 would read as "every tie inside one
+    community" for a channel none of whose ties is known to be in any. It happens under a
+    label-group partition, to a channel citing only dead leaves or environment channels.
     """
-    participation: dict[Any, float] = {}
+    participation: dict[Any, float | None] = {}
     for node in graph.nodes():
         weights: dict[Any, float] = {}
         neighbours = (set(graph.predecessors(node)) | set(graph.successors(node))) - {node}
@@ -115,7 +118,9 @@ def compute_neighbour_community_participation(
                     w += graph.edges[node, neighbour].get(weight, 1.0)
             weights[c] = weights.get(c, 0.0) + w
         total = sum(weights.values())
-        if total == 0.0 or len(weights) <= 1:
+        if total == 0.0:
+            participation[node] = None
+        elif len(weights) <= 1:
             participation[node] = 0.0
         else:
             participation[node] = 1.0 - sum((w / total) ** 2 for w in weights.values())

@@ -41,7 +41,7 @@ Each copy is one citation event copier → origin:
 
 | Where | Effect |
 | :-- | :-- |
-| Edges | a new raw count `weight_image_copies` beside `weight_forwards`, `weight_mentions`, `weight_copies`; every edge-weight strategy counts it, and the copying post joins the citing-message denominator of `PARTIAL_REFERENCES` unless it already cites (a mention, a text near-copy) |
+| Edges | a new raw count `weight_image_copies` beside `weight_forwards`, `weight_mentions`, `weight_copies`; every edge-weight strategy counts it, and the copying post joins the citing-message denominator of `PARTIAL_REFERENCES` unless it already cites (a mention, a text near-copy, in any message of the post: an album's caption and its first picture are often two messages) |
 | Amplification | a copy received counts as a forward received |
 | Content originality | a copy made counts as a non-original message (once per post, even when its text is a near-copy too) |
 | Diffusion lag | a cross-channel copy contributes its lag (copy date − origin date) |
@@ -50,7 +50,7 @@ Each copy is one citation event copier → origin:
 
 ## Visual originality
 
-`VISUALORIGINALITY` (a measure; panel chip *Visual Originality*) is the share of a channel's picture posts whose images are seen first in that channel: `1 − posts copying another channel's earlier image / picture posts`, over posts without a forward header inside the window. A self-copy stays original. Empty for a channel with no such picture post. It runs the detection itself when image-copy edges are off, with the same distance. Read it as a proxy for *documenting one's own activity* — photographing one's own training and events — against redistributing a shared visual stock.
+`VISUALORIGINALITY` (a measure; panel chip *Visual Originality*) is the share of a channel's picture posts whose images are seen first in that channel: `1 − posts copying another channel's earlier image / picture posts`, over posts without a forward header inside the window. A self-copy stays original. Empty for a channel with no such picture post. It runs the detection itself when image-copy edges are off, with the same distance and over the same channels, so the value does not depend on that switch. Read it as a proxy for *documenting one's own activity* — photographing one's own training and events — against redistributing a shared visual stock.
 
 ## Guardrails
 

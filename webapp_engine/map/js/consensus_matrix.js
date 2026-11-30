@@ -55,6 +55,9 @@ function _render(d) {
     // `idLabel` maps the pk back to its title for display. Older communities.json
     // files predate the `pk` field — fall back to the label there.
     function _chanId(ch) { return (ch.pk != null) ? String(ch.pk) : ch.label; }
+    // A channel without a tie (`no_tie`) sits in the shared residual community of every method, which would
+    // read as unanimous agreement: it is left out, as in the consensus clustering and the partition comparisons.
+    function _tied(row) { return (row.channels || []).filter(function(ch) { return !ch.no_tie; }); }
     var stratMaps = {},
         idLabel = {};
     nonOrgKeys.forEach(function(sk) {
@@ -62,7 +65,7 @@ function _render(d) {
         if (!sd || !sd.rows) return;
         var map = {};
         sd.rows.forEach(function(row) {
-            (row.channels || []).forEach(function(ch) {
+            _tied(row).forEach(function(ch) {
                 var id = _chanId(ch);
                 map[id] = row.label;
                 idLabel[id] = ch.label;
@@ -91,7 +94,7 @@ function _render(d) {
         if (!sd || !sd.rows) return;
         sd.rows.forEach(function(row) {
             var members = [];
-            (row.channels || []).forEach(function(ch) { var ix = chanIdx[_chanId(ch)]; if (ix !== undefined) members.push(ix); });
+            _tied(row).forEach(function(ch) { var ix = chanIdx[_chanId(ch)]; if (ix !== undefined) members.push(ix); });
             for (var a = 0; a < members.length; a++)
                 for (var b = a + 1; b < members.length; b++) {
                     consensus[members[a]][members[b]]++;

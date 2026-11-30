@@ -10,6 +10,7 @@ from django.db.models import Count, F, Q, QuerySet
 from network.community import (
     MODULARITY_RESOLUTION,
     UNDIRECTED_BASIS_STRATEGIES,
+    best_louvain_modularity,
     best_modularity,
     canonical_strategy_key,
     labelgroup_display_labels,
@@ -25,6 +26,7 @@ from network.utils import (
     GraphData,
     channel_cutoff_q,
     dead_leaf_ids,
+    has_tie,
     make_date_q,
     to_undirected_sum,
     without_self_loops,
@@ -114,8 +116,8 @@ DEAD_LEAF_STATS_RULE = (
     "out-degree CV over observed channels; degree assortativity over ties between observed channels — a dead leaf's "
     "own citations are never read, so it would add one-way ties and zero out-degrees by construction"
 )
-#: Modularity significance (``_modularity_significance``): random graphs per test, the Leiden runs each null's
-#: best modularity is taken from, and the generator seed.
+#: Modularity significance (``_modularity_significance``): random graphs per test, the optimiser runs each
+#: null's best modularity is taken from, and the generator seed.
 MODULARITY_NULL_SAMPLES = 20
 MODULARITY_NULL_RUNS = 5
 MODULARITY_NULL_SEED = 42
@@ -123,6 +125,12 @@ MODULARITY_NULL_SEED = 42
 #: with the random graphs' best. CPM, the SBM family, KCORE, CONSENSUS and the label groups optimise (or encode)
 #: something else; against the random graphs' *best* modularity they would always look insignificant.
 MODULARITY_SIGNIFICANCE_STRATEGIES: frozenset[str] = frozenset({"leiden", "leiden_directed", "louvain"})
+#: What the random graphs of the modularity significance test keep (``_null_modularities``).
+MODULARITY_NULL_RULE = (
+    "every channel's in- and out-degree, its out-strength and every tie's weight, exactly: the ties are rewired "
+    "by degree-preserving swaps and each keeps the weight its citing channel gave it (in-strengths are left to "
+    "chance; self-loops stay in place)"
+)
 #: Behavioural equivalence: how missing feature values are imputed before normalisation
 #: (``_compute_behavioural_equivalence``).
 BEHAVIOURAL_IMPUTATION_RULE = "column median of the channels with a value (0 when no channel has one)"
@@ -336,12 +344,23 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         name="Modularity significance: random graphs",
         value=MODULARITY_NULL_SAMPLES,
         scope="community_stats",
-        affects="The modularity of each tested strategy is compared with the best modularity Leiden reaches on this "
-        "many random graphs that keep every channel's in/out-degree (exactly) and strength (approximately); more "
-        "graphs = finer p-values (floor 1/(K+1)).",
+        affects="The modularity of each tested strategy is compared with the best modularity its own optimiser "
+        "reaches on this many random graphs; more graphs = finer p-values (floor 1/(K+1)) and a steadier z.",
         source=f"{_SOURCE}: MODULARITY_NULL_SAMPLES",
         note="Guimerà, Sales-Pardo & Amaral (2004): random graphs reach high modularity too; Reichardt & "
         "Bornholdt (2006).",
+    ),
+    FixedParameter(
+        name="Modularity significance: what the random graphs keep",
+        value=MODULARITY_NULL_RULE,
+        scope="community_stats",
+        affects="What a significant modularity is significant against: the degrees, the citing channels' "
+        "strengths and the weights are the data's, only who cites whom is redrawn.",
+        source=f"{_SOURCE}: MODULARITY_NULL_RULE",
+        note="Maslov & Sneppen (2002) rewiring with the weights carried. The test errs on the cautious side: "
+        "where much-cited channels also draw the heavier ties, a graph without community structure reads "
+        "below its random versions, so a non-significant modularity is not evidence of no structure. Refitting "
+        "the weights to hold the in-strengths as well, the earlier procedure, read lower still.",
     ),
     FixedParameter(
         name="Modularity significance: strategies tested",
@@ -353,10 +372,11 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         source=f"{_SOURCE}: MODULARITY_SIGNIFICANCE_STRATEGIES",
     ),
     FixedParameter(
-        name="Modularity significance: Leiden runs per random graph",
+        name="Modularity significance: optimiser runs per random graph",
         value=MODULARITY_NULL_RUNS,
         scope="community_stats",
-        affects="Each random graph's modularity is the best of this many seeded Leiden runs.",
+        affects="Each random graph's modularity is the best of this many seeded runs of the tested strategy's "
+        "own optimiser: Leiden for LEIDEN and LEIDEN_DIRECTED, Louvain for LOUVAIN.",
         source=f"{_SOURCE}: MODULARITY_NULL_RUNS",
     ),
     FixedParameter(
@@ -1055,13 +1075,15 @@ def _modularity_partition(mod_graph: "nx.DiGraph | nx.Graph", label_to_nodes: di
     return communities
 
 
-def _null_modularities(graph: nx.DiGraph, *, directed: bool) -> list[float]:
-    """Best modularity Leiden reaches on ``MODULARITY_NULL_SAMPLES`` random versions of ``graph``.
+def _null_modularities(graph: nx.DiGraph, *, directed: bool, optimiser: str = "leiden") -> list[float]:
+    """Best modularity ``optimiser`` reaches on ``MODULARITY_NULL_SAMPLES`` random versions of ``graph``.
 
-    Each random graph keeps every channel's in/out-degree exactly and its in/out-strength approximately
-    (``rewire_strength_preserving``: Maslov–Sneppen swaps, then strength fitting; self-loops held in place) but
-    no community structure; its modularity is the best of ``MODULARITY_NULL_RUNS`` seeded Leiden runs, directed or
-    on the undirected projection. Empty when the graph is too small to rewire (fewer than 3 nodes or 2 edges).
+    Each random graph keeps every channel's in/out-degree, its out-strength and every tie's weight
+    (:data:`MODULARITY_NULL_RULE`: Maslov–Sneppen swaps with the weights carried, ``fit_strengths=False``;
+    self-loops held in place) but no community structure. Its modularity is the best of
+    ``MODULARITY_NULL_RUNS`` seeded runs of the optimiser the tested partition came from: Leiden, directed or on
+    the undirected projection, or ``"louvain"`` (undirected). Empty when the graph is too small to rewire (fewer
+    than 3 nodes or 2 edges).
     """
     if graph.number_of_nodes() < 3 or graph.number_of_edges() < 2:
         return []
@@ -1069,31 +1091,41 @@ def _null_modularities(graph: nx.DiGraph, *, directed: bool) -> list[float]:
     base.add_nodes_from(graph.nodes())
     base.add_weighted_edges_from((u, v, float(data.get("weight", 1.0))) for u, v, data in graph.edges(data=True))
     rng = np.random.default_rng(MODULARITY_NULL_SEED)
+
+    def best(random_graph: nx.DiGraph) -> float:
+        if optimiser == "louvain":
+            return best_louvain_modularity(random_graph, runs=MODULARITY_NULL_RUNS)
+        return best_modularity(random_graph, directed=directed, runs=MODULARITY_NULL_RUNS)
+
     return [
-        best_modularity(
-            rewire_strength_preserving(base, weight="weight", rng=rng), directed=directed, runs=MODULARITY_NULL_RUNS
-        )
+        best(rewire_strength_preserving(base, weight="weight", rng=rng, fit_strengths=False))
         for _ in range(MODULARITY_NULL_SAMPLES)
     ]
 
 
 def _modularity_significance(
-    modularity: float, graph: nx.DiGraph, *, directed: bool, cache: "dict[tuple[int, bool], list[float]]"
+    modularity: float,
+    graph: nx.DiGraph,
+    *,
+    directed: bool,
+    cache: "dict[tuple[int, bool, str], list[float]]",
+    optimiser: str = "leiden",
 ) -> dict[str, float | None]:
     """How far a partition's modularity exceeds what random graphs with the same degrees can be made to reach.
 
     Sparse, tree-like graphs score high modularity even without community structure — random graphs with
     the degrees of a real network routinely reach 0.3–0.8 (Guimerà, Sales-Pardo & Amaral 2004) — so a raw Q
     says little on its own. The partition's Q is set against the null distribution of the *best* modularity
-    on degree- and strength-preserving random versions of ``graph`` (:func:`_null_modularities`, computed
-    once per graph and objective and cached): ``modularity_z`` = (Q − mean) / sd, ``modularity_p`` the
-    one-sided add-one Monte-Carlo p-value (#null ≥ Q + 1) / (K + 1), ``modularity_null_mean`` the mean. Run only
-    for the modularity-maximising strategies (``MODULARITY_SIGNIFICANCE_STRATEGIES``), where the data's best
-    modularity is compared like for like with the random graphs' best.
+    on degree-preserving random versions of ``graph`` that keep its weights (:func:`_null_modularities`,
+    computed once per graph, objective and optimiser and cached): ``modularity_z`` = (Q − mean) / sd,
+    ``modularity_p`` the one-sided add-one Monte-Carlo p-value (#null ≥ Q + 1) / (K + 1),
+    ``modularity_null_mean`` the mean. Run only for the modularity-maximising strategies
+    (``MODULARITY_SIGNIFICANCE_STRATEGIES``), where the data's best modularity is compared with the best the
+    same ``optimiser`` reaches on the random graphs. Cautious by construction: see :data:`MODULARITY_NULL_RULE`.
     """
-    key = (id(graph), directed)
+    key = (id(graph), directed, optimiser)
     if key not in cache:
-        cache[key] = _null_modularities(graph, directed=directed)
+        cache[key] = _null_modularities(graph, directed=directed, optimiser=optimiser)
     null = cache[key]
     if not null:
         return {"modularity_z": None, "modularity_p": None, "modularity_null_mean": None}
@@ -1115,7 +1147,7 @@ def _compute_strategy_entry(
     pk_to_org: dict[str, str],
     label_group_labels: "dict[str, str] | None" = None,
     detection_graph: "nx.DiGraph | None" = None,
-    null_cache: "dict[tuple[int, bool], list[float]] | None" = None,
+    null_cache: "dict[tuple[int, bool, str], list[float]] | None" = None,
     primary_group: "tuple[str, str] | None" = None,
 ) -> dict[str, Any]:
     """Compute metrics for a single community-detection strategy.
@@ -1168,9 +1200,17 @@ def _compute_strategy_entry(
                 "modularity_contribution": None,
             }
         )
+        # ``no_tie`` marks a channel without a tie in the graph the detection ran on: the consensus matrix page
+        # leaves it out, as the consensus clustering and the partition comparisons do (it sits in the shared
+        # residual community of every method, which would read as unanimous agreement).
         channels = sorted(
             (
-                {"pk": nid, "label": id_to_node[nid].get("label") or nid, "url": id_to_node[nid].get("url") or ""}
+                {
+                    "pk": nid,
+                    "label": id_to_node[nid].get("label") or nid,
+                    "url": id_to_node[nid].get("url") or "",
+                    **({} if nid in det_graph and has_tie(det_graph, nid) else {"no_tie": True}),
+                }
                 for nid in nodes_set
                 if nid in id_to_node
             ),
@@ -1234,6 +1274,7 @@ def _compute_strategy_entry(
                     det_graph,
                     directed=not undirected_basis,
                     cache=null_cache if null_cache is not None else {},
+                    optimiser="louvain" if canonical_strategy_key(strategy_key) == "louvain" else "leiden",
                 )
             )
     # Distribution cross-tabs shown under the strategy table: the primary label group first (under its
@@ -1370,7 +1411,7 @@ def compute_community_metrics(
     if status_callback:
         status_callback("network")
     # Random graphs behind the modularity significance, shared by every strategy reported on the same graph.
-    null_cache: dict[tuple[int, bool], list[float]] = {}
+    null_cache: dict[tuple[int, bool, str], list[float]] = {}
     for strategy_key in strategies:
         strategy_data = communities_data.get(strategy_key)
         if not strategy_data:
@@ -1409,7 +1450,7 @@ def compute_community_metrics(
         node_comms: dict[str, dict[str, Any]] = {
             n["id"]: (n.get("communities") or {})
             for n in graph_data["nodes"]
-            if n["id"] in reference_graph and reference_graph.degree(n["id"]) > 0
+            if n["id"] in reference_graph and has_tie(reference_graph, n["id"])
         }
         k = len(comparison_strategies)
         # Self-comparison is the identity: 1 for the similarity indices, 0 for the VI distance.

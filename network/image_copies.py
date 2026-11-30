@@ -26,6 +26,7 @@ text overlays beyond the distance.
 
 import collections
 import datetime
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,6 +45,8 @@ IMAGE_BOILERPLATE_SHARE = 0.2
 IMAGE_BOILERPLATE_MIN_POSTS = 5
 #: Rows per block of the all-pairs Hamming comparison (a block × all-hashes XOR matrix, ~100 MB at 50k hashes).
 _CHUNK = 256
+#: Message ids per database query when the posts of copy links are looked up (``post_keys``).
+_CHUNK_IDS = 500
 
 POST_RULE = (
     "an album (channel, grouped_id) is one post; only posts without a forward header take part; a post's "
@@ -175,6 +178,50 @@ def _strip_boilerplate(posts: list[_Post]) -> None:
                 post.images -= boilerplate
 
 
+def post_key(message_id: int, channel_id: int, grouped_id: "int | None") -> tuple:
+    """What identifies the post a message belongs to: its album, else the message itself."""
+    return (channel_id, grouped_id) if grouped_id else ("m", message_id)
+
+
+def post_keys(message_ids: "Iterable[int]") -> dict[int, tuple]:
+    """``{message id: post_key}`` of stored messages: two messages of one album share a key, so a re-post whose
+    caption and first picture are different messages is still seen as one post."""
+    from webapp.models import Message
+
+    ids = sorted(set(message_ids))
+    keys: dict[int, tuple] = {}
+    for start in range(0, len(ids), _CHUNK_IDS):
+        for message_id, channel_id, grouped_id in Message.objects.filter(
+            pk__in=ids[start : start + _CHUNK_IDS]
+        ).values_list("id", "channel_id", "grouped_id"):
+            keys[message_id] = post_key(message_id, channel_id, grouped_id)
+    return keys
+
+
+def posts_with_references(posts: "Iterable[tuple]") -> set[tuple]:
+    """Those of ``posts`` (:func:`post_key`) one of whose messages carries a ``t.me`` or @handle reference."""
+    from webapp.models import Message
+
+    through = Message.references.through
+    wanted = set(posts)
+    found: set[tuple] = set()
+    singles = sorted(key[1] for key in wanted if key[0] == "m")
+    for start in range(0, len(singles), _CHUNK_IDS):
+        chunk = singles[start : start + _CHUNK_IDS]
+        found.update(
+            ("m", message_id)
+            for message_id in through.objects.filter(message_id__in=chunk).values_list("message_id", flat=True)
+        )
+    albums = sorted({key[1] for key in wanted if key[0] != "m"})
+    for start in range(0, len(albums), _CHUNK_IDS):
+        chunk = albums[start : start + _CHUNK_IDS]
+        rows = through.objects.filter(message__grouped_id__in=chunk).values_list(
+            "message__channel_id", "message__grouped_id"
+        )
+        found.update(key for key in map(tuple, rows.distinct()) if key in wanted)
+    return found
+
+
 def find_image_copies(
     rows: "list[tuple[int, int, datetime.datetime, int | None, int]]",
     hashes: dict[int, int],
@@ -187,7 +234,7 @@ def find_image_copies(
         raise ValueError(f"image-copy distance must be in [0, 64]; got {distance}")
     grouped: dict[tuple, _Post] = {}
     for message_id, channel_id, date, grouped_id, photo_id in rows:
-        key = (channel_id, grouped_id) if grouped_id else ("m", message_id)
+        key = post_key(message_id, channel_id, grouped_id)
         post = grouped.get(key)
         if post is None:
             grouped[key] = _Post(message_id, channel_id, date, {photo_id})
