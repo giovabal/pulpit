@@ -1,4 +1,6 @@
 # Changelog
+## [0.31] - To be announced
+
 ## [0.30] - 2026-11-30
 *Audience analysis. Pausing operations. Structural and cosmetic rework for exports. More metrics for Activity over time.*
 
