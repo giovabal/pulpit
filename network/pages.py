@@ -264,6 +264,29 @@ CARDS: tuple[Card, ...] = (
         ),
     ),
     Card(
+        key="activity",
+        group="content",
+        title="Activity over time",
+        icon="graph-up",
+        question="How much do the channels post, and how much are they seen and reacted to, month by month?",
+        summary=(
+            "Messages, active channels, forwards, views, views per post and reactions for every month, for the "
+            "whole network or by the labels of a group, with the totals of each label."
+        ),
+        description=(
+            "Month by month, how much Telegram channels post and how much their posts are seen and reacted to, "
+            "for the whole network and by label."
+        ),
+        doc="activity.md",
+        pages=(Page("activity.html", "Activity over time"),),
+        downloads=(
+            Download("activity.xlsx", "Activity over time"),
+            Download("activity_monthly.csv", "Every figure by month and label"),
+            Download("activity_reactions.csv", "Reactions by month and emoji"),
+            Download("activity_totals.csv", "Totals by label"),
+        ),
+    ),
+    Card(
         key="links",
         group="content",
         title="Outbound links",

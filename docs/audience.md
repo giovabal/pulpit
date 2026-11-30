@@ -118,4 +118,4 @@ With no reply in scope the section is skipped with a warning. `PARAMETERS.md` li
 
 ---
 
-← [Outbound links](outbound-links.md) · [Web interface](web-interface.md) →
+← [Activity over time](activity.md) · [Web interface](web-interface.md) →

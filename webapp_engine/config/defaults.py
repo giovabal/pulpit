@@ -114,6 +114,9 @@ STRUCTURAL_DEFAULTS: dict = {
         # The Audience page's sections over the export's scope (audience.html, data/audience.json). On by default:
         # cheap, and skipped with a warning when no reply is in scope.
         "audience": True,
+        # The home page's monthly charts and totals over the export's scope (activity.html, data/activity.json).
+        # On by default: a few seconds, and skipped when no message is in scope.
+        "activity": True,
     },
     "edges": {
         "weight_strategy": "",

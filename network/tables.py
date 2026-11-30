@@ -21,6 +21,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import PatternFill
 
 if TYPE_CHECKING:
+    from network.activity_layer import ActivityExport
     from network.audience_layer import AudienceExport
 
 # Excel forbids \ / ? * : [ ] in sheet titles and caps them at 31 chars.
@@ -1108,6 +1109,25 @@ def write_audience_xlsx(
     wb = _new_workbook(project_title)
     for title, headers, rows in xlsx_sheets(result, year_data):
         _table_sheet(wb, title, headers, [("", rows)])
+    wb.save(output_filename)
+
+
+def write_activity_html(output_filename: str, seo: bool = False, project_title: str = "") -> None:
+    from stats.series import PANELS
+
+    _write_page(
+        "network/activity.html", output_filename, seo=seo, project_title=project_title, extra={"panels": PANELS}
+    )
+
+
+def write_activity_xlsx(result: "ActivityExport", output_filename: str, project_title: str = "") -> None:
+    """The activity tables as a workbook, one sheet per CSV (``network.activity_layer.TABLES``)."""
+    from network.activity_layer import TABLES
+
+    wb = _new_workbook(project_title)
+    for stem, sheet in TABLES:
+        headers, rows = result.tables[stem]
+        _table_sheet(wb, sheet, headers, [("", rows)])
     wb.save(output_filename)
 
 

@@ -3761,13 +3761,16 @@ class ParametersDocumentTests(TestCase):
                 "vacancy",
                 "interest",
                 "audience",  # on unless --no-audience
+                "activity",  # on unless --no-activity
             },
         )
         self.assertEqual(
-            active_scopes(self._resolve("--measures", "PAGERANK")), {"graph", "measure:PAGERANK", "audience"}
+            active_scopes(self._resolve("--measures", "PAGERANK")),
+            {"graph", "measure:PAGERANK", "audience", "activity"},
         )
         self.assertEqual(
-            active_scopes(self._resolve("--measures", "PAGERANK", "--no-audience")), {"graph", "measure:PAGERANK"}
+            active_scopes(self._resolve("--measures", "PAGERANK", "--no-audience", "--no-activity")),
+            {"graph", "measure:PAGERANK"},
         )
 
     def test_extra_layouts_are_active_only_with_their_map(self) -> None:
@@ -3808,6 +3811,7 @@ class ParametersDocumentTests(TestCase):
             "robustness",
             "robustness_replay",
             "audience",  # on unless --no-audience
+            "activity",  # on unless --no-activity
         }
         self.assertEqual(active_scopes(opts), expected)
         # No coordination tie survived → the coordination maps were never laid out.

@@ -1,0 +1,43 @@
+{% extends "network/_table_base.html" %}
+
+{% block head_extra %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.1.0/dist/chartjs-plugin-annotation.min.js"></script>
+{% endblock %}
+
+{% block content %}
+<details class="export-method">
+  <summary>How to read this page</summary>
+  <p>Every figure counts the messages of the analysed channels, inside the periods in which each channel belongs to
+  the study and inside the dates of the analysis. Months follow the time zone the analysis was made in.</p>
+  <p><em>Split by</em> redraws every chart with one line per label of a group: the labels with the most active
+  channels, the remaining labels together, and the channels holding no label of that group. A label is read at the
+  date of each post, so a channel that changed label counts under each in turn. A label's median is drawn only for
+  the months in which at least five of its channels have one. The data files give every label its own row.</p>
+  <p>View counts are the ones last read from Telegram: posts keep gaining views for months, so the latest months
+  read low. Reactions come faster than views, so the latest months of a rate read high.</p>
+</details>
+<div class="activity-controls">
+  <label for="activity-split" class="form-label mb-0 small">Split by</label>
+  <select id="activity-split" class="form-select form-select-sm" aria-describedby="activity-split-note"></select>
+  <span id="activity-split-note" class="text-muted small"></span>
+</div>
+<div id="activity-preamble" class="mb-2"></div>
+<nav id="export-toc" class="export-toc" aria-label="On this page"></nav>
+
+<section id="totals" class="activity-section" aria-labelledby="activity-totals-title">
+  <h2 id="activity-totals-title">Totals</h2>
+  <p class="text-muted small">Over the whole range. A channel counts under the label it holds today, a message
+  under the label of its day. Forwards and mentions <em>inside</em> name another analysed channel, <em>outside</em>
+  a stored channel that is not one. Commenters are distinct accounts, so that column does not add up over the labels.</p>
+  <div id="activity-totals" class="table-responsive"></div>
+</section>
+{% for panel in panels %}
+<section id="{{ panel.id }}" class="activity-section" aria-labelledby="activity-{{ panel.id }}-title">
+  <h2 id="activity-{{ panel.id }}-title">{{ panel.title }}</h2>
+  <p class="text-muted small">{{ panel.description }}</p>
+  <div class="activity-charts" data-panel="{{ panel.id }}"></div>
+</section>
+{% endfor %}
+<script type="module" src="js/activity.js"></script>
+{% endblock %}

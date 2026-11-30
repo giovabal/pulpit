@@ -564,6 +564,10 @@
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
                      title="The Audience page's sections over the commenters of the exported channels and dates: participation inequality, breadth, audience overlap, retention, channels as commenters. Writes audience.html with HTML tables, audience.xlsx, audience_<section>.csv. Needs replies stored by Fetch replies; skipped when there are none. See docs/audience.md."></i>
                 </label>
+                <label class="ops-flag"><input type="checkbox" name="activity" {% if ad.SA_ACTIVITY %}checked{% endif %}>Activity over time
+                  <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                     title="The home page's month-by-month charts and totals over the exported channels and dates: messages, active channels, forwards, views, views per post and reactions, for the whole network and by the labels of each label group. Writes activity.html with HTML tables, activity.xlsx, activity_monthly.csv, activity_reactions.csv, activity_totals.csv. See docs/activity.md."></i>
+                </label>
                 <label class="ops-flag"><input type="checkbox" name="interest_structural" {% if ad.SA_INTEREST_STRUCTURAL %}checked{% endif %}>Interesting messages
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
                      title="Rank individual messages by how far they travelled — how many different groups they reached and how influential the channels that picked them up were. Writes data/interesting_messages.json and the Interesting messages page. Each message is also scored on the engagement it drew compared with its channel's usual level (always on, computed at crawl time)."></i>
@@ -2286,6 +2290,7 @@ function showToast(msg, type) {
         setCheck('event_impact', opts.event_impact);
         setCheck('links', opts.links);
         setCheck('audience', opts.audience !== false);
+        setCheck('activity', opts.activity !== false);
         setVal('event_window_weeks', opts.event_window_weeks != null ? opts.event_window_weeks : '');
 
         // Text / number fields

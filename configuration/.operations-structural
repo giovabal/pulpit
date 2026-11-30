@@ -30,6 +30,7 @@ consensus_matrix = false
 draw_dead_leaves = false
 timeline_step = "none"
 audience = true
+activity = true
 
 [edges]
 weight_strategy = "PARTIAL_REFERENCES"

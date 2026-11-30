@@ -39,6 +39,7 @@ parameter only when its scope was active in the run. Scope keys:
 * ``event_impact`` — the interrupted time series around recorded events (``--event-impact``)
 * ``links`` — the outbound-link layer (``--links``)
 * ``audience`` — the Audience page's sections over the export's commenters (``--audience``)
+* ``activity`` — the home page's monthly series and totals over the export's scope (``--activity``)
 """
 
 import datetime
@@ -85,6 +86,7 @@ SCOPES: frozenset[str] = frozenset(
         "event_impact",
         "links",
         "audience",
+        "activity",
     }
 )
 SCOPE_PREFIXES: tuple[str, ...] = ("measure:", "strategy:", "layout:")
@@ -149,6 +151,7 @@ PARAMETER_MODULES: tuple[str, ...] = (
     "network.vacancy_analysis",
     "network.interest_structural",
     "webapp.audience",
+    "network.activity_layer",
 )
 
 # Sections of the "Fixed parameters" part, in document order, and the scope(s) each one lists.
@@ -168,6 +171,7 @@ SECTION_ORDER: tuple[str, ...] = (
     "Event impact",
     "Outbound links",
     "Audience",
+    "Activity over time",
 )
 _SECTION_BY_SCOPE: dict[str, str] = {
     "graph": "Graph & edges",
@@ -193,6 +197,7 @@ _SECTION_BY_SCOPE: dict[str, str] = {
     "event_impact": "Event impact",
     "links": "Outbound links",
     "audience": "Audience",
+    "activity": "Activity over time",
 }
 _SECTION_BY_PREFIX: dict[str, str] = {"measure:": "Measures", "strategy:": "Communities", "layout:": "Layout"}
 
@@ -224,6 +229,7 @@ _SCOPE_LABELS: dict[str, str] = {
     "event_impact": "event impact",
     "links": "outbound links",
     "audience": "audience",
+    "activity": "activity over time",
     "strategy:LABELGROUP": "label-group partitions",
 }
 
@@ -392,6 +398,8 @@ def active_scopes(opts: Any, *, coordination_laid_out: bool = True) -> set[str]:
         scopes.add("links")
     if getattr(opts, "do_audience", False):
         scopes.add("audience")
+    if getattr(opts, "do_activity", False):
+        scopes.add("activity")
     return scopes
 
 
@@ -584,6 +592,7 @@ class RunFacts:
     interest_authority: str = ""
     timeline_periods: list[tuple[str, str]] = field(default_factory=list)
     audience_commenters: int | None = None
+    activity_months: int | None = None
 
 
 _EDGE_WEIGHT_DESCRIPTIONS: dict[str, str] = {
@@ -1348,6 +1357,26 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
         )
     else:
         _off("audience", "--no-audience")
+
+    if getattr(opts, "do_activity", False):
+        months = facts.activity_months
+        topics.append(
+            (
+                "Activity over time",
+                [
+                    (
+                        "Activity series",
+                        f"on — {months} months" if months else "on — skipped, no message in scope",
+                        _code("--activity"),
+                        "The home page's monthly charts and totals over the observed in-target channels, their "
+                        "messages inside their in-target periods and the export's dates; for the whole network "
+                        "and by the labels of each partition label group, read at each post's date.",
+                    ),
+                ],
+            )
+        )
+    else:
+        _off("activity over time", "--no-activity")
 
     if timeline_on(opts):
         exported = facts.timeline_periods

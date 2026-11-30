@@ -34,6 +34,8 @@ exports/
     event_impact.html / .xlsx / .csv  ← event impact (with --event-impact)
     links.html / .xlsx              ← outbound links (with --links)
     links_channel_sites.csv, links_colinking.csv
+    activity.html / .xlsx           ← the home page's monthly charts and totals (on unless --no-activity)
+    activity_monthly.csv, activity_reactions.csv, activity_totals.csv
     audience.html / .xlsx           ← the commenters (on unless --no-audience)
     audience_<section>.csv
     interesting_messages.html       ← posts ranked by structural reach (with --interest-structural)
@@ -56,7 +58,7 @@ exports/
       channels.json, channel_position.json, channel_position_3d.json, communities.json, meta.json,
       network_metrics.json, timeline.json (with --timeline-step), and each analysis' own file:
       structural_equivalence.json, behavioural_equivalence.json, robustness.json, dominance.json, mrqap.json,
-      event_impact.json, links.json, audience.json, interesting_messages.json, vacancy_analysis.json
+      event_impact.json, links.json, activity.json, audience.json, interesting_messages.json, vacancy_analysis.json
       near_copies.csv, image_copies.csv  ← copy audit lists (with --near-copy-edges / --image-copy-edges)
     data_<period>/          ← the same for one period of a timeline: data_2024/, data_2024Q1/, data_2024-03/
     data_2/                 ← the compared analysis' data and its summary.json (compare_analysis)
@@ -485,6 +487,16 @@ Written with `--event-impact` (`data/event_impact.json` always; the page with `-
 ## links.html / links.xlsx / links_channel_sites.csv — outbound links
 
 Written with `--links` (`data/links.json` always, per timeline period too; the page with `--html`). The categories' share of link events, a label × category matrix per partition label group, one row per observed channel (linking posts share, distinct sites, platform diversity, monetisation / mainstream / alternative shares, categorised share, top sites), one row per site (category, messages, channels, first and last link, the labels linking most) and the co-linking pairs (shared sites against the number expected by chance, BH q, the shared sites rarest first). The per-channel measures also join the channel table, `nodes.csv` and GEXF/GraphML. The XLSX has `Channels` / `Sites` (with a `Period` column on a timeline export), `Categories`, `Co-linking`, `Channel sites` and `Matrix <group>` sheets; `links_channel_sites.csv` is the long channel × site table with message counts, `links_colinking.csv` the pairs. See [Outbound links](outbound-links.md).
+
+## activity.html / activity.xlsx / activity_*.csv — activity over time
+
+Written unless `--no-activity`, when the scope holds at least one message (`data/activity.json` always; the page with `--html`). The monthly charts and the totals of the web app's home page, computed on the export's own scope: the observed in-target channels of the graph and their messages inside their in-target periods and `--startdate` / `--enddate`. The page's *Split by* selector switches between the whole network and each partition label group. The whole range only, whatever the timeline.
+
+- `activity_monthly.csv` (sheet *Monthly*) — one row per month, label group and label: messages, active channels, forwards, views, views per post (mean of all posts, median of active channels, and the median channel's own posts and forwards), reactions and reactions per 1,000 views (all own posts together, and the median channel). The rows with an empty `label_group` are the whole network. **Every label has its own rows**, where the page draws the five with the most active channels and the others together.
+- `activity_reactions.csv` (sheet *Reactions*) — reactions per month and emoji over the whole network, every emoji.
+- `activity_totals.csv` (sheet *Totals*) — the home page's cards over the whole range, for the whole network and for each label: channels, subscribers, messages, replies, commenters, media by kind, views, forwards and mentions inside and outside the analysis, first and last message.
+
+Definitions and reading notes: [Activity over time](activity.md).
 
 ## audience.html / audience.xlsx / audience_*.csv — the commenters
 

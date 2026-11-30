@@ -87,4 +87,4 @@ The fixed rules — the site rule, the platform and Telegram hosts, the co-linki
 
 ---
 
-← [Image copies](image-copies.md) · [Audience](audience.md) →
+← [Image copies](image-copies.md) · [Activity over time](activity.md) →

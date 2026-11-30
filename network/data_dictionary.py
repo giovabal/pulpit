@@ -98,6 +98,11 @@ FILES: tuple[tuple[str, str, str], ...] = (
         "Outbound links: channels, sites, categories, co-linking pairs and label matrices.",
     ),
     ("audience.xlsx", SPREADSHEETS_GROUP, "Audience: the summary and the tables of each section."),
+    (
+        "activity.xlsx",
+        SPREADSHEETS_GROUP,
+        "Activity over time: every figure by month and label, the reactions by emoji and the totals by label.",
+    ),
     ("nodes.csv", CSV_GROUP, "One row per channel: the channel table as CSV."),
     (
         SCOPE_FILE,
@@ -112,6 +117,19 @@ FILES: tuple[tuple[str, str, str], ...] = (
     ("event_impact.csv", CSV_GROUP, "Level and slope change of each metric around each event."),
     ("links_channel_sites.csv", CSV_GROUP, "Messages of each channel linking to each site."),
     ("links_colinking.csv", CSV_GROUP, "Pairs of channels linking to the same sites, against chance."),
+    (
+        "activity_monthly.csv",
+        CSV_GROUP,
+        "Per month, for the whole network and for each label of each label group: messages, active channels, "
+        "forwards, views, views per post and reactions.",
+    ),
+    ("activity_reactions.csv", CSV_GROUP, "Reactions of each month by emoji, over the whole network."),
+    (
+        "activity_totals.csv",
+        CSV_GROUP,
+        "Totals over the whole range, for the whole network and for each label: channels, messages, media, views, "
+        "forwards and mentions.",
+    ),
     (
         "audience_participation.csv",
         CSV_GROUP,
@@ -467,6 +485,12 @@ TABLES: tuple[tuple[str, str, str], ...] = (
     ("links.xlsx", "Channel sites", "links_channel_sites"),
     ("links_channel_sites.csv", "", "links_channel_sites"),
     ("links.xlsx", "Matrix*", "links_matrix"),
+    ("activity.xlsx", "Monthly", "activity_monthly"),
+    ("activity_monthly.csv", "", "activity_monthly"),
+    ("activity.xlsx", "Reactions", "activity_reactions"),
+    ("activity_reactions.csv", "", "activity_reactions"),
+    ("activity.xlsx", "Totals", "activity_totals"),
+    ("activity_totals.csv", "", "activity_totals"),
     ("audience.xlsx", "Summary", "audience_summary"),
     ("audience.xlsx", "Participation", "audience_participation"),
     ("audience_participation.csv", "", "audience_participation"),
@@ -804,6 +828,95 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (r"q", "Benjamini–Hochberg q-value: that p corrected for every pair of linking channels."),
     ),
     "links_channel_sites": ((r"messages", "Messages of the channel linking to the site."),),
+    "activity_monthly": (
+        (r"month", "The month, as YYYY-MM, in the installation's time zone."),
+        (
+            r"label_group",
+            "The label group the row's label belongs to; empty on the rows of the whole network.",
+        ),
+        (
+            r"label",
+            "The label the row counts, read at each post's date (a container group through the labels held "
+            "below it); “No … label” for the channels holding none of the group; empty on the rows of the whole "
+            "network.",
+        ),
+        (r"messages", "Messages posted in the month."),
+        (r"active_channels", "Channels that posted at least one message in the month."),
+        (r"forwards", "Messages of the month forwarded from a stored channel."),
+        (r"views", "Sum of the view counts of the month's messages, as last read from Telegram."),
+        (
+            r"views_per_post_mean",
+            "Mean views of the month's posts taken together, so channels posting more weigh more. Empty in a "
+            "month without a post carrying a view count.",
+        ),
+        (
+            r"views_per_post_median",
+            "The median channel's views per post: each active channel counts once, through its own mean. For a "
+            "label, empty in a month in which fewer than five of its channels have one.",
+        ),
+        (
+            r"own_views_per_post_median",
+            "The median channel's views per post over its own posts only (no forward header); the same rule of "
+            "five channels for a label.",
+        ),
+        (
+            r"forwarded_views_per_post_median",
+            "The median channel's views per post over the posts it forwarded; the same rule of five channels "
+            "for a label.",
+        ),
+        (r"reactions", "Reactions to the month's messages, every emoji together."),
+        (
+            r"reactions_per_1000_views",
+            "Reactions per 1,000 views of the month's own posts taken together (forwards left out, an album "
+            "counted as one post). Empty before January 2022, when Telegram had no reactions.",
+        ),
+        (
+            r"reactions_per_1000_views_median",
+            "The median channel's reactions per 1,000 views of its own posts; empty before January 2022, and "
+            "for a label in a month in which fewer than five of its channels have a rate.",
+        ),
+    ),
+    "activity_reactions": (
+        (r"month", "The month, as YYYY-MM, in the installation's time zone."),
+        (
+            r"emoji",
+            "The emoji; “custom” gathers custom-emoji and sticker reactions. Every emoji is listed, not only the "
+            "ones the page's chart stacks.",
+        ),
+        (r"reactions", "Reactions with this emoji to the month's messages, over the whole network."),
+    ),
+    "activity_totals": (
+        (r"label_group", "The label group the row's label belongs to; empty on the row of the whole network."),
+        (
+            r"label",
+            "The label the row counts: a channel under the label it holds today, a message under the label of its "
+            "day. “No … label” for the channels holding none of the group; empty on the row of the whole network.",
+        ),
+        (r"channels", "Channels of the analysis holding the label."),
+        (r"subscribers", "Sum of the channels' subscriber counts: a person following two of them counts twice."),
+        (r"messages", "Messages inside the analysis: alive, in the channels' in-target periods and the run's dates."),
+        (r"replies", "Comments stored under those messages."),
+        (
+            r"commenters",
+            "Distinct accounts commenting under those messages, bots and bulk posters left out. An account "
+            "commenting under several labels counts in each, so this column does not add up to the whole network's.",
+        ),
+        (r"media", "Messages carrying any media."),
+        (r"pictures", "Messages carrying a picture."),
+        (r"videos", "Messages carrying a video."),
+        (r"audio", "Messages carrying an audio file or a voice note."),
+        (r"stickers", "Messages carrying a sticker."),
+        (r"other_media", "Messages carrying another kind of media (a document, a poll, a location…)."),
+        (r"views", "Sum of the messages' view counts."),
+        (r"forwards_inside", "Messages forwarded from another channel of the analysis."),
+        (r"self_forwards", "Messages a channel forwarded from itself."),
+        (r"forwards_outside", "Messages forwarded from a stored channel outside the analysis."),
+        (r"mentions_inside", "Mentions (t.me links and @handles) of another channel of the analysis."),
+        (r"self_mentions", "Mentions a channel made of itself."),
+        (r"mentions_outside", "Mentions of a stored channel outside the analysis."),
+        (r"first_message", "Local day of the first message counted."),
+        (r"last_message", "Local day of the last message counted."),
+    ),
     "audience_summary": (
         (
             r"figure",
@@ -1402,6 +1515,9 @@ SHEETS: dict[tuple[str, str], str] = {
     ("links.xlsx", "Co-linking"): "Pairs of channels linking to the same sites, against chance.",
     ("links.xlsx", "Channel sites"): "One row per channel and site, with the messages linking it.",
     ("links.xlsx", "Matrix"): "Links of each label of a label group to each category of site.",
+    ("activity.xlsx", "Monthly"): "Every figure by month, for the whole network and for each label of each group.",
+    ("activity.xlsx", "Reactions"): "Reactions of each month by emoji, over the whole network.",
+    ("activity.xlsx", "Totals"): "Totals over the whole range, for the whole network and for each label.",
     ("audience.xlsx", "Summary"): "The headline figures of every section.",
     ("audience.xlsx", "Participation"): "Per channel: how unevenly its comments are spread over its commenters.",
     ("audience.xlsx", "Activity"): "Commenting accounts by the number of replies they wrote.",

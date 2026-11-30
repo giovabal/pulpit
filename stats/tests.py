@@ -457,9 +457,24 @@ class SplitChartsTests(TestCase):
             self.post(channel, views=views)
         for channel in self.channels("UK", 4):
             self.post(channel, views=100)
-        data, (lines,) = self.charts("avg-involvement-history-data")
-        self.assertEqual(lines, {"Germany": [30], "UK": [None]})
-        self.assertEqual(data["y_label"], "median channel's views per post")
+        data, (means, medians) = self.charts("avg-involvement-history-data")
+        self.assertEqual(medians, {"Germany": [30], "UK": [None]})
+        # The mean of all posts needs no minimum: it is a total over a total.
+        self.assertEqual(means, {"Germany": [1020.0], "UK": [100.0]})
+        self.assertEqual(data["y_label"], "views per post")
+
+    def test_a_panel_of_two_readings_draws_both_when_split(self):
+        for channel in self.channels("Germany", 5):
+            self.post(channel, views=100, total_reactions=5)
+        for name, titles in (
+            ("avg-involvement-history-data", ["mean of all posts", "median of active channels"]),
+            ("own-forwarded-views-history-data", ["own posts", "forwards"]),
+            ("reaction-rate-history-data", ["all own posts", "median of active channels"]),
+        ):
+            data, _ = self.charts(name)
+            self.assertEqual([chart["title"] for chart in data["charts"]], titles, name)
+        data, _ = self.charts("messages-history-data")
+        self.assertEqual([chart["title"] for chart in data["charts"]], [""])
 
     def test_median_is_over_channels_not_days(self):
         channels = self.channels("Germany", 5)
@@ -467,14 +482,17 @@ class SplitChartsTests(TestCase):
             self.post(channels[0], views=1000, date=f"2024-05-{day:02d}T12:00:00Z")
         for channel in channels[1:]:
             self.post(channel, views=10)
-        self.assertEqual(self.charts("avg-involvement-history-data")[1][0]["Germany"], [10])
+        _, (means, medians) = self.charts("avg-involvement-history-data")
+        self.assertEqual(medians["Germany"], [10])
+        self.assertEqual(means["Germany"], [670.0])  # 8,040 views over 12 posts: the busy channel weighs more
 
     def test_reaction_rate_counts_an_album_once(self):
         for channel in self.channels("Germany", 5):
             for views, reactions in ((480, 20), (500, 0)):
                 self.post(channel, views=views, total_reactions=reactions, grouped_id=77)
-        data, (lines,) = self.charts("reaction-rate-history-data")
-        self.assertEqual(lines, {"Germany": [40]})
+        data, (together, medians) = self.charts("reaction-rate-history-data")
+        self.assertEqual(medians, {"Germany": [40]})
+        self.assertEqual(together, {"Germany": [40.0]})
 
     def test_label_is_read_at_the_posts_date(self):
         (channel,) = self.channels(None, 1)

@@ -48,35 +48,43 @@ def _by_channel(qs: QuerySet, changing: set[int], channel: str, date: str, *dist
         yield from rows(dated, channel, "split_day")
 
 
-def compute_home_split(voice, group: LabelGroup) -> dict[str, dict[str, Any]]:
-    """``{card key: {"columns": [{"label", "title"}], "rows": [{"label", "color", "cells": [{"text", "title"}]}]}}``."""
-    channels = Channel.objects.in_target()
-    if voice is not None:
-        channels = channels.in_label(voice)
-    subscribers = dict(channels.values_list("pk", "participants_count"))
-    in_target_pks = channels.values("pk")
-    in_scope = in_scope_messages(channels).annotate(day=TruncDate("date"))
-    split = LabelSplit(in_scope, group, channel_ids=subscribers)
+def card_figures(
+    subscribers: dict[int, int | None],
+    in_scope_pks: Any,
+    split: Any,
+    messages: QuerySet,
+    mentions: QuerySet,
+    replies: QuerySet,
+) -> tuple[dict[str, dict[Any, int]], dict[Any, Any], dict[Any, Any]]:
+    """The cards' figures added up per line of *split* (a ``LabelSplit``, or a ``WholeScope`` for one line).
 
-    # Totals per line; ``figures[name][line]``.
+    ``subscribers`` — every channel of the scope with its subscriber count; ``in_scope_pks`` — the channels a
+    forward or a mention counts as staying inside the scope when it names one of them; ``messages``,
+    ``mentions`` (rows of ``Message.references.through``) and ``replies`` — what the scope counts. Returns
+    ``(figures[name][line], first message per line, last message per line)``. A channel counts under the label
+    it holds today; a message, a mention and a reply under the label of the post's day.
+    """
     figures: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
     for pk, count in subscribers.items():
         line = split.channel_line(pk)
         figures["channels"][line] += 1
         figures["subscribers"][line] += count or 0
 
-    in_target_forward = Q(forwarded_from__in=in_target_pks) & ~Q(forwarded_from=F("channel"))
+    in_scope_forward = Q(forwarded_from__in=in_scope_pks) & ~Q(forwarded_from=F("channel"))
+    media_known_types = ["photo", "video", "audio", "sticker"]
     message_figures = {
         "messages": Count("id"),
         "media": Count("id", filter=~Q(media_type__in=["", "none"])),
         "pictures": Count("id", filter=Q(media_type="photo")),
         "videos": Count("id", filter=Q(media_type="video")),
+        "audio": Count("id", filter=Q(media_type="audio")),
+        "stickers": Count("id", filter=Q(media_type="sticker")),
+        "other_media": Count("id", filter=~Q(media_type__in=["", "none", *media_known_types])),
         "views": Sum("views"),
-        "fwd_in": Count("id", filter=in_target_forward),
+        "fwd_in": Count("id", filter=in_scope_forward),
         "fwd_self": Count("id", filter=Q(forwarded_from=F("channel"))),
-        "fwd_out": Count("id", filter=Q(forwarded_from__isnull=False) & ~Q(forwarded_from__in=in_target_pks)),
+        "fwd_out": Count("id", filter=Q(forwarded_from__isnull=False) & ~Q(forwarded_from__in=in_scope_pks)),
     }
-    messages = Message.objects.alive().filter(channel__in=in_target_pks)
     first: dict[Any, Any] = {}
     last: dict[Any, Any] = {}
     for channel_id, day, *values in _by_channel(
@@ -91,11 +99,10 @@ def compute_home_split(voice, group: LabelGroup) -> dict[str, dict[str, Any]]:
             last[line] = max(last.get(line, latest), latest)
 
     mention_figures = {
-        "ment_in": Count("id", filter=Q(channel__in=in_target_pks) & ~Q(channel=F("message__channel"))),
+        "ment_in": Count("id", filter=Q(channel__in=in_scope_pks) & ~Q(channel=F("message__channel"))),
         "ment_self": Count("id", filter=Q(channel=F("message__channel"))),
-        "ment_out": Count("id", filter=~Q(channel__in=in_target_pks)),
+        "ment_out": Count("id", filter=~Q(channel__in=in_scope_pks)),
     }
-    mentions = Message.references.through.objects.filter(message__channel__in=in_target_pks, message__is_lost=False)
     for channel_id, day, *values in _by_channel(
         mentions, split.changing, "message__channel_id", "message__date", **mention_figures
     ):
@@ -103,7 +110,6 @@ def compute_home_split(voice, group: LabelGroup) -> dict[str, dict[str, Any]]:
         for name, value in zip(mention_figures, values, strict=True):
             figures[name][line] += value
 
-    replies = MessageReply.objects.filter(parent_message__channel__in=in_target_pks, parent_message__is_lost=False)
     post = ("parent_message__channel_id", "parent_message__date")
     for channel_id, day, count in _by_channel(replies, split.changing, *post, replies=Count("id")):
         figures["replies"][split.line_of(channel_id, day)] += count
@@ -113,6 +119,26 @@ def compute_home_split(voice, group: LabelGroup) -> dict[str, dict[str, Any]]:
         commenters[split.line_of(channel_id, day)].add(sender_id)
     for line, accounts in commenters.items():
         figures["commenters"][line] = len(accounts)
+    return figures, first, last
+
+
+def compute_home_split(voice, group: LabelGroup) -> dict[str, dict[str, Any]]:
+    """``{card key: {"columns": [{"label", "title"}], "rows": [{"label", "color", "cells": [{"text", "title"}]}]}}``."""
+    channels = Channel.objects.in_target()
+    if voice is not None:
+        channels = channels.in_label(voice)
+    subscribers = dict(channels.values_list("pk", "participants_count"))
+    in_target_pks = channels.values("pk")
+    in_scope = in_scope_messages(channels).annotate(day=TruncDate("date"))
+    split = LabelSplit(in_scope, group, channel_ids=subscribers)
+    figures, first, last = card_figures(
+        subscribers,
+        in_target_pks,
+        split,
+        Message.objects.alive().filter(channel__in=in_target_pks),
+        Message.references.through.objects.filter(message__channel__in=in_target_pks, message__is_lost=False),
+        MessageReply.objects.filter(parent_message__channel__in=in_target_pks, parent_message__is_lost=False),
+    )
 
     used = {line for by_line in figures.values() for line, value in by_line.items() if value}
     lines = split.lines(used)

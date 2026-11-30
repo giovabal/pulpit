@@ -1,18 +1,17 @@
 import re
 from collections import Counter
-from collections.abc import Iterable
-from statistics import median
 from typing import Any, ClassVar
 
 from django.db import models
 from django.db.models import Avg, Count, Max, Min, Q, Sum
-from django.db.models.functions import TruncDate, TruncMonth
+from django.db.models.functions import TruncMonth
 from django.http import HttpRequest, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views import View
 
-from stats.queries import channel_month_spine, global_month_spine, in_scope_messages, reindex_to_spine
+from stats import series
+from stats.queries import channel_month_spine, global_month_spine, reindex_to_spine
 from stats.split import LabelSplit
 from webapp.models import Channel, LabelGroup, Message, MessageReaction
 from webapp.utils.emoji import emoji_present
@@ -38,52 +37,85 @@ def _scoped_in_target_channels(request: HttpRequest):
     return qs
 
 
-def _medians_by_month(values: Iterable[tuple[Any, float]], spine: list[str]) -> list[float | None]:
-    """The median of each month's ``(month, value)`` pairs — one per channel, or per post — over *spine*.
+class _PanelView(View):
+    """One panel of the home page (``stats.series.PANELS``, found by ``url_name``) over the in-target messages of
+    the page's scope: month by month for the whole scope, or, with ``?split=<label group id>``
+    (``LabelGroup.from_split_param``), as ``charts`` holding one line per label (:class:`stats.split.LabelSplit`),
+    one chart per reading of the panel."""
 
-    ``None``, not 0, for a month with no value: nothing is typical of it.
-    """
-    by_month: dict[str, list[float]] = {}
-    for month, value in values:
-        by_month.setdefault(month.strftime("%Y-%m"), []).append(value)
-    return [round(median(by_month[month]), 1) if month in by_month else None for month in spine]
+    url_name: ClassVar[str]
 
-
-class _GlobalScopeView(View):
-    """A month-by-month series over the in-target messages of the home page's scope.
-
-    With ``?split=<label group id>`` (``LabelGroup.from_split_param``) the response carries ``charts`` instead:
-    one line per label (:class:`stats.split.LabelSplit`), each chart with its ``title`` (a panel may hold two).
-    """
-
-    y_label: ClassVar[str]
-    #: Axis title when split, where the lines show something else (the median channel).
-    split_y_label: ClassVar[str] = ""
-    #: First month (``YYYY-MM``) the figure can exist for; earlier months are left off the chart.
-    first_month: ClassVar[str] = ""
-
-    def plain_response(self, request: HttpRequest) -> JsonResponse:
-        raise NotImplementedError
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        """The ``{"title", "lines"}`` of each chart, from *messages* carrying their local ``day``."""
-        raise NotImplementedError
+    def plain_payload(self, panel: series.Panel, scope: series.Scope, spine: list[str]) -> dict[str, Any]:
+        """The panel's lines over the whole scope: ``values``, named and joined by ``extra_lines`` when the
+        panel has more than one reading."""
+        if not spine:
+            return {"labels": [], "values": [], "y_label": panel.y_label}
+        messages = series.with_month(scope.messages())
+        first, *others = panel.series
+        payload = {"labels": spine, "values": first.plain(messages, spine), "y_label": panel.y_label}
+        if others:
+            payload["values_label"] = first.label
+            payload["extra_lines"] = [
+                {"label": other.label, "values": other.plain(messages, spine)} for other in others
+            ]
+        return payload
 
     def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> JsonResponse:
+        panel = series.PANELS_BY_URL[self.url_name]
+        scope = series.Scope(_scoped_in_target_channels(request).values("pk"))
+        spine = panel.months(global_month_spine())
         group = LabelGroup.from_split_param(request.GET.get("split"))
         if group is None:
-            return self.plain_response(request)
-        spine = [month for month in global_month_spine() if month >= self.first_month]
-        y_label = self.split_y_label or self.y_label
+            return JsonResponse(self.plain_payload(panel, scope, spine))
+        y_label = panel.split_y_label or panel.y_label
         if not spine:
             return JsonResponse({"labels": [], "values": [], "y_label": y_label})
-        messages = self.get_queryset(request).annotate(day=TruncDate("date"))
-        charts = self.split_charts(messages, LabelSplit(messages, group, spine))
+        messages = series.with_day(scope.messages())
+        charts = series.split_charts(panel, messages, LabelSplit(messages, group, spine))
         return JsonResponse({"labels": spine, "y_label": y_label, "split": group.name, "charts": charts})
 
-    def get_queryset(self, request: HttpRequest) -> models.QuerySet[Message]:
-        """The in-scope messages, with their local ``month``."""
-        return in_scope_messages(_scoped_in_target_channels(request)).annotate(month=TruncMonth("date"))
+
+class MessagesHistoryDataView(_PanelView):
+    url_name = "messages-history-data"
+
+
+class ActiveChannelsHistoryDataView(_PanelView):
+    url_name = "active-channels-history-data"
+
+
+class ForwardsHistoryDataView(_PanelView):
+    url_name = "forwards-history-data"
+
+
+class ViewsHistoryDataView(_PanelView):
+    url_name = "views-history-data"
+
+
+class AvgInvolvementHistoryDataView(_PanelView):
+    """Views per post, read two ways: the mean over all the month's posts, where channels posting a lot weigh
+    more, and the median across the month's active channels of each one's own mean, where each counts once.
+    Split by label, each reading has its own chart."""
+
+    url_name = "avg-involvement-history-data"
+
+
+class OwnForwardedViewsHistoryDataView(_PanelView):
+    url_name = "own-forwarded-views-history-data"
+
+
+class ReactionRateHistoryDataView(_PanelView):
+    url_name = "reaction-rate-history-data"
+
+
+class ReactionsHistoryDataView(_PanelView):
+    """Reactions: stacked by the most used emoji over the whole scope; every reaction, by label, when split."""
+
+    url_name = "reactions-history-data"
+
+    def plain_payload(self, panel: series.Panel, scope: series.Scope, spine: list[str]) -> dict[str, Any]:
+        if not spine:
+            return {"labels": [], "series": [], "y_label": panel.y_label}
+        return {"labels": spine, "series": series.emoji_series(scope, spine), "y_label": panel.y_label}
 
 
 class _TwoLines:
@@ -117,11 +149,6 @@ class _TwoLines:
         )
 
 
-class _GlobalTwoLinesBase(_TwoLines, _GlobalScopeView):
-    def plain_response(self, request: HttpRequest) -> JsonResponse:
-        return self.two_lines_response(self.get_queryset(request), global_month_spine())
-
-
 class _OwnForwardedViews(_TwoLines):
     """Views per post of own posts and of forwards: the median across channels of each one's mean of the kind,
     so for a single channel its own mean.
@@ -139,50 +166,20 @@ class _OwnForwardedViews(_TwoLines):
     ) -> tuple[list[float | None], list[float | None]]:
         from network.near_copies import forward_header_q
 
-        def medians(kind: models.QuerySet[Message]) -> list[float | None]:
-            rows = kind.values("month", "channel_id").annotate(mean_views=Avg("views")).order_by()
-            return _medians_by_month(((row["month"], row["mean_views"]) for row in rows), spine)
-
-        messages = messages.filter(views__isnull=False)
-        return medians(messages.filter(~forward_header_q())), medians(messages.filter(forward_header_q()))
-
-
-def _channel_day_views(messages: models.QuerySet[Message]) -> models.QuerySet:
-    """``(channel, day, total views, posts with a view count)`` rows, what ``LabelSplit.medians`` takes."""
-    rows = messages.filter(views__isnull=False).order_by().values("channel_id", "day")
-    return rows.annotate(total=Sum("views"), posts=Count("id")).values_list("channel_id", "day", "total", "posts")
-
-
-def _own_posts(messages: models.QuerySet[Message], when: str) -> dict[tuple, list[int]]:
-    """``{(when, channel, post): [views, reactions]}`` of the own posts with views, an album being one post.
-
-    Telegram puts an album's reactions on a single message while every message carries views, so counting
-    messages would read an album of five at a fifth of its rate. Its views are its best-seen message's.
-    """
-    from network.near_copies import forward_header_q
-
-    rows = (
-        messages.filter(~forward_header_q(), views__gt=0)
-        .values_list(when, "channel_id", "grouped_id", "pk", "views", "total_reactions")
-        .order_by()
-    )
-    posts: dict[tuple, list[int]] = {}
-    for moment, channel_id, grouped_id, pk, views, reactions in rows:
-        album = ("album", grouped_id) if grouped_id is not None else ("post", pk)
-        post = posts.setdefault((moment, channel_id, album), [0, 0])
-        post[0] = max(post[0], views)
-        post[1] += reactions
-    return posts
+        return (
+            series.channel_mean_medians(messages.filter(~forward_header_q()), spine),
+            series.channel_mean_medians(messages.filter(forward_header_q()), spine),
+        )
 
 
 class _ReactionRate(_TwoLines):
     """Reactions per 1,000 views of own posts: of all of them together, and of the typical channel or post.
 
-    An album is one post (``_own_posts``). Forwards are left out, and posts with no view count cannot have
-    a rate.
+    An album is one post (``series.own_posts``). Forwards are left out, and posts with no view count cannot
+    have a rate.
     """
 
-    first_month = "2022-01"  # Telegram added reactions on 30 December 2021: before, 0 would mean nothing
+    first_month = series.REACTIONS_FIRST_MONTH
     y_label = "reactions per 1,000 views"
     values_label = "all own posts"
 
@@ -194,160 +191,7 @@ class _ReactionRate(_TwoLines):
     def get_lines(
         self, messages: models.QuerySet[Message], spine: list[str]
     ) -> tuple[list[float | None], list[float | None]]:
-        posts = _own_posts(messages, "month")
-        by_unit: dict[tuple, list[int]] = {}
-        by_month: dict[str, list[int]] = {}
-        for key, (views, reactions) in posts.items():
-            month = key[0]
-            for totals in (
-                by_unit.setdefault((month, self.typical_unit(key)), [0, 0]),
-                by_month.setdefault(month.strftime("%Y-%m"), [0, 0]),
-            ):
-                totals[0] += views
-                totals[1] += reactions
-        overall = [
-            round(1000 * by_month[month][1] / by_month[month][0], 1) if month in by_month else None for month in spine
-        ]
-        rates = ((month, 1000 * reactions / views) for (month, _unit), (views, reactions) in by_unit.items())
-        return overall, _medians_by_month(rates, spine)
-
-
-class _GlobalTimeSeriesBase(_GlobalScopeView):
-    annotate_field: ClassVar[str]
-
-    def get_annotation(self) -> Count | Sum | Avg:
-        raise NotImplementedError
-
-    def extra_payload(self, request: HttpRequest, spine: list[str]) -> dict[str, Any]:
-        """Further keys of the response (more series on the same axis)."""
-        return {}
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        """The series is a total: it adds up over the labels."""
-        rows = messages.order_by().values("channel_id", "day").annotate(value=self.get_annotation())
-        return [{"title": "", "lines": split.sums(rows.values_list("channel_id", "day", "value"))}]
-
-    def plain_response(self, request: HttpRequest) -> JsonResponse:
-        spine = global_month_spine()
-        if not spine:
-            return JsonResponse({"labels": [], "values": [], "y_label": self.y_label})
-
-        monthly_data = (
-            self.get_queryset(request)
-            .values("month")
-            .annotate(**{self.annotate_field: self.get_annotation()})
-            .order_by("month")
-        )
-        df = pd.DataFrame(
-            [{"month": e["month"].strftime("%Y-%m"), self.annotate_field: e[self.annotate_field]} for e in monthly_data]
-        )
-        df = (
-            reindex_to_spine(df, spine)
-            if not df.empty
-            else pd.DataFrame({"month": spine, self.annotate_field: [0] * len(spine)})
-        )
-        return JsonResponse(
-            {
-                "labels": list(df["month"]),
-                "values": list(df[self.annotate_field]),
-                "y_label": self.y_label,
-                **self.extra_payload(request, spine),
-            }
-        )
-
-
-class MessagesHistoryDataView(_GlobalTimeSeriesBase):
-    annotate_field = "total_messages"
-    y_label = "messages"
-
-    def get_annotation(self) -> Count:
-        return Count("id")
-
-
-class ActiveChannelsHistoryDataView(_GlobalTimeSeriesBase):
-    annotate_field = "total_active_channels"
-    y_label = "active channels"
-
-    def get_annotation(self) -> Count:
-        return Count("channel", distinct=True)
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        rows = messages.order_by().values_list("channel_id", "day").distinct()
-        return [{"title": "", "lines": split.channel_counts(rows)}]
-
-
-class ForwardsHistoryDataView(_GlobalTimeSeriesBase):
-    annotate_field = "total_forwards"
-    y_label = "forwards"
-
-    def get_annotation(self) -> Count:
-        return Count("id", filter=models.Q(forwarded_from__isnull=False))
-
-
-class ViewsHistoryDataView(_GlobalTimeSeriesBase):
-    annotate_field = "total_views"
-    y_label = "views"
-
-    def get_annotation(self) -> Sum:
-        return Sum("views", default=0)
-
-
-class AvgInvolvementHistoryDataView(_GlobalTimeSeriesBase):
-    """Views per post, read two ways: the mean over all the month's posts, where channels posting a lot weigh
-    more, and the median across the month's active channels of each one's own mean, where each counts once."""
-
-    annotate_field = "avg_involvement"
-    y_label = "avg views"
-
-    def get_annotation(self) -> Avg:
-        return Avg("views", default=0)
-
-    def extra_payload(self, request: HttpRequest, spine: list[str]) -> dict[str, Any]:
-        by_channel = (
-            self.get_queryset(request)
-            .filter(views__isnull=False)
-            .values("month", "channel_id")
-            .annotate(mean_views=Avg("views"))
-            .order_by()
-        )
-        medians = _medians_by_month(((row["month"], row["mean_views"]) for row in by_channel), spine)
-        return {
-            "values_label": "mean of all posts",
-            "extra_lines": [{"label": "median of active channels", "values": medians}],
-        }
-
-    split_y_label = "median channel's views per post"
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        return [{"title": "", "lines": split.medians(_channel_day_views(messages))}]
-
-
-class OwnForwardedViewsHistoryDataView(_OwnForwardedViews, _GlobalTwoLinesBase):
-    split_y_label = "median channel's views per post"
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        from network.near_copies import forward_header_q
-
-        return [
-            {"title": title, "lines": split.medians(_channel_day_views(messages.filter(kind)))}
-            for title, kind in ((self.values_label, ~forward_header_q()), (self.extra_label, forward_header_q()))
-        ]
-
-
-class ReactionRateHistoryDataView(_ReactionRate, _GlobalTwoLinesBase):
-    extra_label = "median of active channels"
-    split_y_label = "median channel's reactions per 1,000 views"
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        rows = (
-            (channel_id, day, 1000 * reactions, views)
-            for (day, channel_id, _post), (views, reactions) in _own_posts(messages, "day").items()
-        )
-        return [{"title": "", "lines": split.medians(rows)}]
-
-    @staticmethod
-    def typical_unit(post: tuple) -> Any:
-        return post[1]
+        return series.reaction_rates(messages, spine, self.typical_unit)
 
 
 class _ChannelTimeSeriesBase(View):
@@ -518,7 +362,7 @@ class ChannelAvgInvolvementHistoryView(_ChannelTimeSeriesBase):
         )
         return {
             "values_label": "mean of all posts",
-            "extra_lines": [{"label": "median post", "values": _medians_by_month(views, spine)}],
+            "extra_lines": [{"label": "median post", "values": series.medians_by_month(views, spine)}],
         }
 
 
@@ -596,66 +440,6 @@ class ChannelCrossRefsView(_ChannelTimeSeriesBase):
             ]
 
         return JsonResponse({"mentioned": serialize(mentioned), "mentioning": serialize(mentioning)})
-
-
-class ReactionsHistoryDataView(_GlobalScopeView):
-    y_label = "reactions"
-
-    def split_charts(self, messages: models.QuerySet[Message], split: LabelSplit) -> list[dict[str, Any]]:
-        """Every reaction, not only the eight most used emoji the unsplit chart stacks."""
-        rows = messages.order_by().values("channel_id", "day").annotate(value=Sum("total_reactions"))
-        return [{"title": "", "lines": split.sums(rows.values_list("channel_id", "day", "value"))}]
-
-    def plain_response(self, request: HttpRequest) -> JsonResponse:
-        spine = global_month_spine()
-        if not spine:
-            return JsonResponse({"labels": [], "series": [], "y_label": "reactions"})
-
-        from network.utils import channel_cutoff_q
-
-        in_target_pks = _scoped_in_target_channels(request).values("pk")
-        cutoff_q = channel_cutoff_q(channel_field="message__channel", date_field="message__date")
-
-        top_emojis_qs = (
-            MessageReaction.objects.filter(
-                message__channel__in=in_target_pks, message__date__isnull=False, message__is_lost=False
-            )
-            .filter(cutoff_q)
-            .values("emoji")
-            .annotate(total=Sum("count"))
-            .order_by("-total")[:8]
-        )
-        top_emojis = [r["emoji"] for r in top_emojis_qs]
-        if not top_emojis:
-            return JsonResponse({"labels": spine, "series": [], "y_label": "reactions"})
-
-        monthly = (
-            MessageReaction.objects.filter(
-                message__channel__in=in_target_pks,
-                message__date__isnull=False,
-                message__is_lost=False,
-                emoji__in=top_emojis,
-            )
-            .filter(cutoff_q)
-            .annotate(month=TruncMonth("message__date"))
-            .values("month", "emoji")
-            .annotate(total=Sum("count"))
-            .order_by("month", "emoji")
-        )
-        rows = [{"month": r["month"].strftime("%Y-%m"), "emoji": r["emoji"], "total": r["total"]} for r in monthly]
-        df = pd.DataFrame(rows)
-        if not df.empty:
-            pivot = df.pivot_table(index="month", columns="emoji", values="total", aggfunc="sum", fill_value=0)
-            pivot = pivot.reindex(spine, fill_value=0)
-            pivot = pivot.reindex(columns=top_emojis, fill_value=0)
-        else:
-            pivot = pd.DataFrame(0, index=spine, columns=top_emojis)
-            pivot.index.name = "month"
-
-        series = [
-            {"emoji": emoji_present(emoji), "values": [int(v) for v in pivot[emoji].tolist()]} for emoji in top_emojis
-        ]
-        return JsonResponse({"labels": spine, "series": series, "y_label": "reactions"})
 
 
 class ChannelReactionsHistoryView(View):

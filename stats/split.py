@@ -2,7 +2,8 @@
 (``stats.views``) and its summary cards (``webapp.home_split``).
 
 One line per label: the ``SPLIT_MAX_LABELS`` with the most active channels over the charts' whole span, the
-remaining labels together, and the posts of channels holding no label of the group. The lines are the same on
+remaining labels together, and the posts of channels holding no label of the group (an export's files give
+every label its own line: ``max_labels=None``). The lines are the same on
 every chart and card of the page, so a label keeps its colour. A label is read at each post's local date
 (:class:`network.event_impact.LabelMembership`; a container group through its child labels).
 """
@@ -25,8 +26,26 @@ SPLIT_MAX_LABELS = 5
 SPLIT_MIN_CHANNELS = 5
 
 _OTHER = "other"
+#: The one line of a scope taken whole (:class:`WholeScope`).
+ALL = "all"
 
 Line = dict[str, Any]
+
+
+class WholeScope:
+    """A scope taken as one line, read the way a :class:`LabelSplit` is: what the cards' figures are added up
+    under when no label group splits them (``webapp.home_split.card_figures``)."""
+
+    changing: frozenset[int] = frozenset()
+
+    def line_of(self, channel_id: int, day: datetime.date | None) -> str:
+        return ALL
+
+    def channel_line(self, channel_id: int) -> str:
+        return ALL
+
+    def lines(self, used: Iterable[Any] = ()) -> list[tuple[Any, str, str]]:
+        return [(ALL, "All channels", ALL)]
 
 
 class LabelSplit:
@@ -43,6 +62,7 @@ class LabelSplit:
         group: LabelGroup,
         spine: Sequence[str] = (),
         channel_ids: Iterable[int] | None = None,
+        max_labels: int | None = SPLIT_MAX_LABELS,
     ) -> None:
         self.spine = spine
         self._group = group
@@ -65,10 +85,14 @@ class LabelSplit:
                 channels[self._label(channel_id, day)].add(channel_id)
         names = dict(group.labels.values_list("pk", "name"))
         ranked = sorted((pk for pk in channels if pk is not None), key=lambda pk: (-len(channels[pk]), names[pk]))
-        self._shown = set(ranked[:SPLIT_MAX_LABELS])
-        self._lines: list[tuple[Any, str, str]] = [(pk, names[pk], "label") for pk in ranked[:SPLIT_MAX_LABELS]]
-        if len(ranked) > SPLIT_MAX_LABELS:
-            self._lines.append((_OTHER, f"Other ({len(ranked) - SPLIT_MAX_LABELS})", "other"))
+        shown = ranked if max_labels is None else ranked[:max_labels]
+        #: Every label has its own line (``max_labels=None``), also one no posting channel holds.
+        self._every_label = max_labels is None
+        self._names = names
+        self._shown = set(shown)
+        self._lines: list[tuple[Any, str, str]] = [(pk, names[pk], "label") for pk in shown]
+        if len(ranked) > len(shown):
+            self._lines.append((_OTHER, f"Other ({len(ranked) - len(shown)})", "other"))
         if None in channels:
             self._lines.append((None, f"No {group.name} label", "none"))
 
@@ -82,7 +106,7 @@ class LabelSplit:
         return self._labels[key]
 
     def _line_for(self, label: int | None) -> Any:
-        return label if label is None or label in self._shown else _OTHER
+        return label if label is None or self._every_label or label in self._shown else _OTHER
 
     def line_of(self, channel_id: int, day: datetime.date | None) -> Any:
         """The line of a channel's post of *day* (``None`` will do for a channel not in ``changing``)."""
@@ -105,6 +129,10 @@ class LabelSplit:
     def lines(self, used: Iterable[Any] = ()) -> list[tuple[Any, str, str]]:
         """The ``(line, name, kind)`` in order, with the *used* lines no in-scope post called for."""
         lines, known, used = list(self._lines), {key for key, _name, _kind in self._lines}, set(used)
+        # Labels held only by channels that never posted (they have no chart line, but the cards count them).
+        extra = sorted((key for key in used - known if key in self._names), key=lambda key: self._names[key])
+        at = len(lines) - sum(1 for key in (_OTHER, None) if key in known)
+        lines[at:at] = [(key, self._names[key], "label") for key in extra]
         if _OTHER in used - known:
             at = len(lines) - (None in known)
             lines.insert(at, (_OTHER, "Other", "other"))
@@ -131,6 +159,20 @@ class LabelSplit:
         for channel_id, day in rows:
             active[(self.line_of(channel_id, day), day.strftime("%Y-%m"))].add(channel_id)
         return self._render({key: len(channels) for key, channels in active.items()}, 0)
+
+    def ratios(self, rows: Iterable[tuple[int, datetime.date, float, float]]) -> list[Line]:
+        """Lines of the monthly ratio of everything a label posted together (the sum of the numerators over the
+        sum of the denominators), from ``(channel, day, numerator, denominator)`` rows: a mean over all posts,
+        where channels posting more weigh more. ``None`` in a month without a denominator."""
+        totals: dict[tuple[Any, str], list[float]] = defaultdict(lambda: [0, 0])
+        for channel_id, day, numerator, denominator in rows:
+            total = totals[(self.line_of(channel_id, day), day.strftime("%Y-%m"))]
+            total[0] += numerator or 0
+            total[1] += denominator or 0
+        return self._render(
+            {key: round(numerator / denominator, 1) for key, (numerator, denominator) in totals.items() if denominator},
+            None,
+        )
 
     def medians(self, rows: Iterable[tuple[int, datetime.date, float, float]]) -> list[Line]:
         """Lines of the median channel's monthly ratio, from ``(channel, day, numerator, denominator)`` rows.

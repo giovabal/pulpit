@@ -16,6 +16,7 @@ from django.db.models import Max, Min
 from django.utils import timezone
 
 from network import (
+    activity_layer,
     audience_layer,
     community,
     community_stats,
@@ -463,6 +464,9 @@ class ResolvedOptions:
     do_links: bool = False
     # The Audience page's sections over the export's scope (network.audience_layer) — on unless --no-audience.
     do_audience: bool = True
+    # The home page's monthly charts and totals over the export's scope (network.activity_layer) — on unless
+    # --no-activity.
+    do_activity: bool = True
 
     timeline_window: int | None = None
 
@@ -548,6 +552,7 @@ class ResolvedOptions:
             "event_window_weeks": self.event_window_weeks,
             "links": self.do_links,
             "audience": self.do_audience,
+            "activity": self.do_activity,
             "interest_structural": self.do_interest_structural,
             "interest_window_days": self.interest_window_days,
             "interest_include_mentions": self.interest_include_mentions,
@@ -1381,6 +1386,20 @@ class Command(BaseCommand):
                 "inside --startdate/--enddate. On by default; --no-audience skips it. Writes data/audience.json; "
                 "audience.html with --html, audience.xlsx with --xlsx, audience_<section>.csv with --csv. Needs "
                 "replies stored by crawl_channels --fetch-replies. See docs/audience.md."
+            ),
+        )
+        parser.add_argument(
+            "--activity",
+            dest="activity",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help=(
+                "The home page's month-by-month charts and totals — messages, active channels, forwards, views, "
+                "views per post, reactions — over the export's observed in-target channels and its dates, for the "
+                "whole network and by the labels of each partition label group. On by default; --no-activity "
+                "skips it. Writes data/activity.json; activity.html with --html, activity.xlsx with --xlsx, "
+                "activity_monthly.csv, activity_reactions.csv and activity_totals.csv with --csv. See "
+                "docs/activity.md."
             ),
         )
         # ── Interest structural analysis (per-message C + D) ─────────────────
@@ -2868,6 +2887,7 @@ class Command(BaseCommand):
             do_event_impact=_o("event_impact", False),
             do_links=_o("links", False),
             do_audience=_o("audience", True),
+            do_activity=_o("activity", True),
             event_window_weeks=max(
                 int(_o("event_window_weeks", event_impact.EVENT_WINDOW_WEEKS_DEFAULT) or 0),
                 event_impact.MIN_WEEKS_PER_SIDE,
@@ -3165,6 +3185,22 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING("skipped (no reply in scope — crawl with --fetch-replies)"))
                 audience_result = None
 
+        # The home page's monthly charts and totals over the same scope.
+        activity_result: activity_layer.ActivityExport | None = None
+        if opts.do_activity:
+            self.stdout.write("- activity over time … ", ending="")
+            self.stdout.flush()
+            activity_result = activity_layer.compute_activity(graph, opts.start_date, opts.end_date)
+            if activity_result.has_data:
+                run_facts.activity_months = len(activity_result.payload["months"])
+                self.stdout.write(
+                    f"{run_facts.activity_months} months, {len(activity_result.payload['views']) - 1} label groups"
+                )
+            else:
+                run_facts.activity_months = 0
+                self.stdout.write(self.style.WARNING("skipped (no message in scope)"))
+                activity_result = None
+
         _final_target = str(Path(settings.BASE_DIR) / "exports" / opts.export_name)
         # All writes go to the staging directory; it is renamed to _final_target only after
         # write_summary_json completes, making every live export atomically consistent.
@@ -3377,6 +3413,18 @@ class Command(BaseCommand):
                 )
             if opts.do_csv:
                 exporter.write_audience_csv(audience_result, root_target)
+
+        if activity_result is not None:
+            self.stdout.write("- activity (json" + (" + html" if opts.do_html else "") + ")")
+            exporter.write_activity_json(activity_result.payload, root_target)
+            if opts.do_html:
+                tables.write_activity_html(
+                    output_filename=os.path.join(root_target, "activity.html"),
+                    seo=opts.seo,
+                    project_title=project_title,
+                )
+            if opts.do_csv:
+                exporter.write_activity_csv(activity_result, root_target)
 
         if opts.do_graph or opts.do_3dgraph or opts.do_coordination:
             self.stdout.write("- media")
@@ -3831,6 +3879,13 @@ class Command(BaseCommand):
                     output_filename=os.path.join(root_target, "audience.xlsx"),
                     project_title=project_title,
                     year_data=audience_periods,
+                )
+            if activity_result is not None:
+                self.stdout.write("- activity (xlsx)")
+                tables.write_activity_xlsx(
+                    activity_result,
+                    output_filename=os.path.join(root_target, "activity.xlsx"),
+                    project_title=project_title,
                 )
 
         near_copy_count: int | None = None

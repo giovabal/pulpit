@@ -35,6 +35,7 @@ import networkx as nx
 from networkx.readwrite.gexf import GEXFWriter
 
 if TYPE_CHECKING:
+    from network.activity_layer import ActivityExport
     from network.audience_layer import AudienceExport
     from network.coordination import CoordinationResult
 
@@ -1109,6 +1110,7 @@ def write_summary_json(
         "event_window_weeks",
         "links",
         "audience",
+        "activity",
     )
     opts: dict = {}
     for key in _OPTION_KEYS:
@@ -1280,6 +1282,28 @@ def write_audience_csv(result: "AudienceExport", output_dir: str) -> None:
         with open(os.path.join(output_dir, filename), "w", newline="", encoding="utf-8") as fh:
             writer = csv_writer(fh)
             writer.writerow(columns)
+            writer.writerows(rows)
+
+
+def write_activity_json(payload: dict, graph_dir: str) -> None:
+    """Write data/activity.json from :func:`network.activity_layer.compute_activity`."""
+    data_dir = os.path.join(graph_dir, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "activity.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(_sanitize_nan_inf(payload), allow_nan=False, ensure_ascii=False))
+
+
+def write_activity_csv(result: "ActivityExport", output_dir: str) -> None:
+    """Write ``activity_monthly.csv``, ``activity_reactions.csv`` and ``activity_totals.csv``: the home page's
+    charts and cards over the export's scope, every label on a row of its own."""
+    from network.activity_layer import TABLES
+
+    os.makedirs(output_dir, exist_ok=True)
+    for stem, _sheet in TABLES:
+        headers, rows = result.tables[stem]
+        with open(os.path.join(output_dir, f"activity_{stem}.csv"), "w", newline="", encoding="utf-8") as fh:
+            writer = csv_writer(fh)
+            writer.writerow(csv_header(headers))
             writer.writerows(rows)
 
 

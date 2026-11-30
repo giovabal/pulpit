@@ -629,6 +629,11 @@ class RunTaskViewTests(TestCase):
         # An unchecked box must beat the on-by-default option.
         self.assertIn("--no-audience", _build_args("structural_analysis", FakePost()))
 
+    def test_structural_activity_flag(self):
+        self.assertIn("--activity", _build_args("structural_analysis", FakePost({"activity": "on"})))
+        # An unchecked box must beat the on-by-default option.
+        self.assertIn("--no-activity", _build_args("structural_analysis", FakePost()))
+
     def test_run_rejects_structural_environment_level_deeper_than_crawled(self):
         from webapp.models import Channel
 
