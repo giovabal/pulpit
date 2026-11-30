@@ -189,6 +189,20 @@
         return title ? title.textContent.replace(/\s+/g, ' ').trim() : '';
       }
 
+      // A figure as a tooltip or a tick shows it: a fraction as a percentage where the endpoint says so
+      // (stats.series.Panel.percent).
+      function pulpitChartValue(value, percent) {
+        if (value == null) return "";
+        if (percent) return (100 * value).toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%";
+        return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+      }
+
+      function pulpitPercentTicks(percent, ticks) {
+        if (percent) ticks.callback = function (value) { return pulpitChartValue(value, true); };
+        return ticks;
+      }
+
+      // Stacked bars: the reactions by emoji, or the parts of a whole (stats.series.Panel.stacked).
       function renderReactionsChart(canvas, data, events) {
         var PALETTE = [
           '#4338ca','#0891b2','#16a34a','#d97706',
@@ -199,7 +213,7 @@
         var chartLabel = css.getPropertyValue('--chart-label').trim();
         var datasets = (data.series || []).map(function (s, i) {
           return {
-            label: s.emoji,
+            label: s.label || s.emoji,
             data: s.values,
             backgroundColor: PALETTE[i % PALETTE.length],
             borderWidth: 0,
@@ -210,7 +224,7 @@
           var name = _pulpitChartLabel(canvas) || (data.y_label || 'Reactions') + ' per period';
           PulpitA11y.accessibleChart(canvas, {
             label: name,
-            summary: (data.labels || []).length + ' periods, ' + datasets.length + ' reaction types',
+            summary: (data.labels || []).length + ' periods: ' + datasets.map(function (d) { return d.label; }).join(', '),
           });
         }
         new Chart(canvas, {
@@ -224,19 +238,19 @@
               legend: { display: true, position: 'bottom', labels: { font: { size: 11 }, color: chartLabel, boxWidth: 14 } },
               tooltip: {
                 callbacks: {
-                  label: function (ctx) { return ctx.dataset.label + ': ' + ctx.raw.toLocaleString(); },
+                  label: function (ctx) { return ctx.dataset.label + ': ' + pulpitChartValue(ctx.raw, data.percent); },
                 },
               },
               annotation: { annotations: buildEventAnnotations(data.labels, events) },
             },
             scales: {
               x: { stacked: true, grid: { display: false }, ticks: { font: { size: 11 }, color: chartLabel } },
-              y: {
+              y: Object.assign({
                 stacked: true,
                 title: { display: true, text: data.y_label, font: { size: 11 }, color: chartLabel },
                 grid: { color: chartGrid },
-                ticks: { font: { size: 11 }, color: chartLabel },
-              },
+                ticks: pulpitPercentTicks(data.percent, { font: { size: 11 }, color: chartLabel }),
+              }, data.percent ? { max: 1 } : {}),
             },
           },
         });
@@ -310,7 +324,7 @@
               tooltip: {
                 itemSort: function (a, b) { return a.datasetIndex - b.datasetIndex; },
                 callbacks: {
-                  label: function (ctx) { return ctx.dataset.label + ": " + ctx.raw.toLocaleString(undefined, { maximumFractionDigits: 1 }); },
+                  label: function (ctx) { return ctx.dataset.label + ": " + pulpitChartValue(ctx.raw, data.percent); },
                 },
               },
               annotation: {
@@ -322,7 +336,7 @@
               y: {
                 title: { display: true, text: data.y_label, font: { size: 11 }, color: chartLabel },
                 grid: { color: chartGrid },
-                ticks: { font: { size: 11 }, color: chartLabel },
+                ticks: pulpitPercentTicks(data.percent, { font: { size: 11 }, color: chartLabel }),
               },
             },
           },

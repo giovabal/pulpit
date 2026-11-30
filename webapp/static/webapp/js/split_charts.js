@@ -63,8 +63,7 @@
                         itemSort: function(a, b) { return b.raw - a.raw; },
                         callbacks: {
                             label: function(ctx) {
-                                return ctx.dataset.label + ": " +
-                                    ctx.raw.toLocaleString(undefined, { maximumFractionDigits: 1 });
+                                return ctx.dataset.label + ": " + global.pulpitChartValue(ctx.raw, data.percent);
                             }
                         }
                     },
@@ -76,7 +75,7 @@
                         beginAtZero: true,
                         title: { display: true, text: data.y_label, font: tickFont, color: textColor },
                         grid: { color: gridColor },
-                        ticks: { font: tickFont, color: textColor }
+                        ticks: global.pulpitPercentTicks(data.percent, { font: tickFont, color: textColor })
                     }
                 }
             }

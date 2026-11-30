@@ -29,8 +29,6 @@ import networkx as nx
 
 #: ``label_group`` / ``label`` of the whole-scope rows in the files, and the name of that view on the page.
 WHOLE_NAME = "Whole network"
-#: Decimals of a mean, a median and a rate in the files and the page's data.
-DECIMALS = 1
 
 Table = tuple[list[str], list[list[Any]]]
 
@@ -68,6 +66,30 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "an earlier rate of 0 would mean nothing.",
         source="stats/series.py: REACTIONS_FIRST_MONTH",
     ),
+    FixedParameter(
+        name="Months of silence",
+        value=series.SILENT_MONTHS,
+        scope="activity",
+        affects="A channel has gone silent in the month of its last post when it posts nothing in this many "
+        "months after it; the same number of months at the end of the range cannot tell yet and are empty.",
+        source="stats/series.py: SILENT_MONTHS",
+    ),
+    FixedParameter(
+        name="Concentration of views: part of the channels",
+        value=series.TOP_CHANNELS_SHARE,
+        scope="activity",
+        affects="The concentration of a month's views is the part of them held by this part of the channels "
+        "with views, the most viewed ones (at least one channel).",
+        source="stats/series.py: TOP_CHANNELS_SHARE",
+    ),
+    FixedParameter(
+        name="Concentration of views: channels needed",
+        value=series.CONCENTRATION_MIN_CHANNELS,
+        scope="activity",
+        affects="The concentration is given only for the months, and the labels, with at least this many "
+        "channels with views: with fewer, one channel is a tenth of them or more.",
+        source="stats/series.py: CONCENTRATION_MIN_CHANNELS",
+    ),
 )
 
 #: The cards' figures in the totals table: ``(header, figure of card_figures)``.
@@ -95,15 +117,25 @@ TOTAL_COLUMNS: tuple[tuple[str, str], ...] = (
 SERIES_HEADERS: dict[str, str] = {
     "messages": "Messages",
     "active_channels": "Active channels",
+    "new_channels": "New channels",
+    "silent_channels": "Silent channels",
+    "messages_per_channel_median": "Messages per channel median",
     "forwards": "Forwards",
+    "own_posts_share": "Own posts share",
+    "forwards_inside_share": "Forwards inside share",
+    "forwards_outside_share": "Forwards outside share",
+    "forwards_unplaced_share": "Forwards unplaced share",
     "views": "Views",
     "views_per_post_mean": "Views per post mean",
     "views_per_post_median": "Views per post median",
     "own_views_per_post_median": "Own views per post median",
     "forwarded_views_per_post_median": "Forwarded views per post median",
+    "top_channels_views_share": "Top channels views share",
     "reactions": "Reactions",
     "reactions_per_1000_views": "Reactions per 1000 views",
     "reactions_per_1000_views_median": "Reactions per 1000 views median",
+    "shares_per_1000_views": "Shares per 1000 views",
+    "shares_per_1000_views_median": "Shares per 1000 views median",
 }
 MONTHLY_HEADERS: list[str] = ["Month", "Label group", "Label", *SERIES_HEADERS.values()]
 REACTION_HEADERS: list[str] = ["Month", "Emoji", "Reactions"]
@@ -128,48 +160,53 @@ class ActivityExport:
     has_data: bool = False
 
 
-def _number(value: Any) -> Any:
-    """A figure as the files hold it: a whole number as an int, anything else to ``DECIMALS``."""
-    if value is None or isinstance(value, bool):
-        return None if value is None else int(value)
-    if isinstance(value, int):
-        return value
+def _number(value: Any, decimals: int) -> Any:
+    """A figure as the files hold it: a whole number as an int, anything else to its series' decimals."""
+    if value is None:
+        return None
+    if isinstance(value, bool | int):
+        return int(value)
     value = float(value)
-    return int(value) if value.is_integer() else round(value, DECIMALS)
+    return int(value) if value.is_integer() and decimals <= 1 else round(value, decimals)
 
 
 def _all_series() -> list[tuple[series.Series, series.Panel]]:
     return [(one, panel) for panel in series.PANELS for one in panel.series]
 
 
-def _blank_before(values: list[Any], spine: list[str], first_month: str) -> list[Any]:
-    return [None if month < first_month else _number(value) for month, value in zip(spine, values, strict=True)]
+#: How a series is made when it is not a count: empty, not 0, in a month without a message.
+_NOT_COUNTS = frozenset({"ratios", "medians", "sum_medians", "top_shares"})
 
 
-def _whole_series(scope: series.Scope, spine: list[str]) -> dict[str, list[Any]]:
-    """Every series over the whole scope, on the full *spine*. A mean, a median and a rate are empty in a month
-    without a message, where the home page's unsplit mean reads 0."""
-    messages = series.with_month(scope.messages())
-    counts = series.MESSAGES.plain(messages, spine)
+def _blank_before(values: list[Any], spine: list[str], first_month: str, decimals: int) -> list[Any]:
+    return [
+        None if month < first_month else _number(value, decimals) for month, value in zip(spine, values, strict=True)
+    ]
+
+
+def _whole_series(facts: series.Facts, spine: list[str]) -> dict[str, list[Any]]:
+    """Every series over the whole scope, on the full *spine*. A mean, a median, a rate and a share are empty in
+    a month without a message, where the home page's unsplit mean reads 0."""
+    counts = series.MESSAGES.whole(facts, spine)
     whole: dict[str, list[Any]] = {}
     for one, panel in _all_series():
         months = panel.months(spine)
-        by_month = dict(zip(months, one.plain(messages, months), strict=True))
+        by_month = dict(zip(months, one.whole(facts, months), strict=True))
         values = [by_month.get(month) for month in spine]
-        if one.combine in ("ratios", "medians"):
+        if one.combine in _NOT_COUNTS:
             values = [value if count else None for value, count in zip(values, counts, strict=True)]
-        whole[one.key] = _blank_before(values, spine, panel.first_month)
+        whole[one.key] = _blank_before(values, spine, panel.first_month, one.decimals)
     return whole
 
 
-def _split_series(split: LabelSplit, messages: Any, spine: list[str], cache: dict[str, list[tuple]]) -> dict[str, Any]:
+def _split_series(split: LabelSplit, facts: series.Facts, spine: list[str]) -> dict[str, Any]:
     """``{"lines": [{"label", "kind"}], "series": {key: [values per line]}}`` of one split."""
     lines: list[dict[str, str]] = []
     by_series: dict[str, list[list[Any]]] = {}
     for one, panel in _all_series():
-        drawn = one.lines(series.day_rows(one.source, messages, cache), split)
+        drawn = one.lines(facts, split)
         lines = [{"label": line["label"], "kind": line["kind"]} for line in drawn]
-        by_series[one.key] = [_blank_before(line["values"], spine, panel.first_month) for line in drawn]
+        by_series[one.key] = [_blank_before(line["values"], spine, panel.first_month, one.decimals) for line in drawn]
     return {"lines": lines, "series": by_series}
 
 
@@ -232,7 +269,8 @@ def compute_activity(
     if not spine:
         return ActivityExport()
 
-    whole = _whole_series(scope, spine)
+    facts = series.Facts(scope)
+    whole = _whole_series(facts, spine)
     whole_totals = _totals(scope, channel_ids, WholeScope())
     views: list[dict[str, Any]] = [
         {
@@ -249,12 +287,10 @@ def compute_activity(
     ]
     total_rows = [["", "", *row[1:]] for row in whole_totals]
 
-    messages = series.with_day(scope.messages())
-    cache: dict[str, list[tuple]] = {}
     for group in LabelGroup.splittable():
-        drawn = _split_series(LabelSplit(messages, group, spine), messages, spine, cache)
-        every_label = LabelSplit(messages, group, spine, channel_ids=channel_ids, max_labels=None)
-        full = _split_series(every_label, messages, spine, cache)
+        drawn = _split_series(LabelSplit(facts.by_day, group, spine), facts, spine)
+        every_label = LabelSplit(facts.by_day, group, spine, channel_ids=channel_ids, max_labels=None)
+        full = _split_series(every_label, facts, spine)
         totals = _totals(scope, channel_ids, every_label)
         views.append(
             {
@@ -297,6 +333,8 @@ def compute_activity(
                 "description": panel.description,
                 "y_label": panel.y_label,
                 "split_y_label": panel.split_y_label or panel.y_label,
+                "percent": panel.percent,
+                "stacked": panel.stacked,
                 "series": [{"key": one.key, "label": one.label} for one in panel.series],
             }
             for panel in series.PANELS

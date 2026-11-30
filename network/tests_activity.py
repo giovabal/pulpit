@@ -17,6 +17,7 @@ from django.urls import reverse
 from network import activity_layer, data_dictionary, pages
 from network.graph_builder import build_graph
 from network.management.commands.structural_analysis import Command
+from stats.series import PANELS
 from stats.split import ALL, LabelSplit, WholeScope
 from webapp.models import LabelGroup, Message, MessageReaction
 from webapp.test_helpers import attribute, make_channel, make_label
@@ -162,6 +163,62 @@ class ActivitySeriesTests(ActivityFixture):
         self.assertEqual(result.tables, {})
 
 
+class ActivityNewSeriesTests(ActivityFixture):
+    """Channels joining and going silent, what the posts are, messages per channel, shares and concentration."""
+
+    def test_every_series_of_the_home_page_has_its_column(self) -> None:
+        keys = [one.key for panel in PANELS for one in panel.series]
+        self.assertEqual(list(activity_layer.SERIES_HEADERS), keys)
+        for key, header in activity_layer.SERIES_HEADERS.items():
+            self.assertEqual(data_dictionary.column_key(header), key)
+            self.assertTrue(data_dictionary.describe_column(header, "activity_monthly.csv", ""), key)
+
+    def test_the_kinds_of_post_add_up_to_every_post(self) -> None:
+        rows = self._rows(self._activity(), "monthly")
+        kinds = ("own_posts_share", "forwards_inside_share", "forwards_outside_share", "forwards_unplaced_share")
+        for row in rows:
+            if row["messages"]:
+                self.assertAlmostEqual(sum(row[kind] for kind in kinds), 1.0, places=3, msg=str(row))
+            else:
+                self.assertEqual([row[kind] for kind in kinds], [None] * 4)
+        may = next(row for row in rows if not row["label_group"] and row["month"] == "2024-05")
+        self.assertEqual((may["own_posts_share"], may["forwards_inside_share"]), (0.875, 0.125))
+
+    def test_channels_join_once_and_the_last_months_cannot_tell_silence(self) -> None:
+        whole = [row for row in self._rows(self._activity(), "monthly") if not row["label_group"]]
+        self.assertEqual([row["new_channels"] for row in whole], [7, 0, 0])
+        self.assertEqual([row["silent_channels"] for row in whole], [None, None, None])
+        self.assertEqual([row["messages_per_channel_median"] for row in whole], [1, None, 1])
+
+    def test_a_channel_that_posted_before_the_window_is_not_new_in_it(self) -> None:
+        self._post(self.germans[0], "2024-09-10")
+        self._post(self._channel("Latecomer", self.germany), "2024-09-12")
+        result = self._activity(start_date=datetime.date(2024, 9, 1))
+        whole = [row for row in self._rows(result, "monthly") if not row["label_group"]]
+        self.assertEqual([(row["month"], row["messages"], row["new_channels"]) for row in whole], [("2024-09", 2, 1)])
+
+    def test_a_channel_posting_after_the_window_has_not_gone_silent(self) -> None:
+        for month in ("2024-08", "2024-09", "2024-10", "2024-11", "2024-12"):
+            self._post(self.germans[0], f"{month}-10")
+        # Every channel but the first stops in July; the window ends in November, the first posts in December.
+        result = self._activity(end_date=datetime.date(2024, 11, 30))
+        whole = {
+            row["month"]: row["silent_channels"] for row in self._rows(result, "monthly") if not row["label_group"]
+        }
+        self.assertEqual(whole["2024-07"], 6)
+        self.assertEqual([whole[month] for month in ("2024-09", "2024-10", "2024-11")], [None, None, None])
+        self.assertEqual(sum(value or 0 for value in whole.values()), 6)
+
+    def test_the_page_is_told_what_is_a_share_and_what_is_stacked(self) -> None:
+        panels = {panel["id"]: panel for panel in self._activity().payload["panels"]}
+        self.assertEqual(
+            (panels["post-kinds-history"]["percent"], panels["post-kinds-history"]["stacked"]), (True, True)
+        )
+        self.assertEqual(
+            (panels["views-concentration-history"]["percent"], panels["messages-history"]["percent"]), (True, False)
+        )
+
+
 class ActivityTotalsTests(ActivityFixture):
     def test_totals_by_label(self) -> None:
         rows = self._rows(self._activity(), "totals")
@@ -245,7 +302,7 @@ class ActivityExportTests(ActivityFixture):
         with open(os.path.join(root, "data", "activity.json"), encoding="utf-8") as f:
             payload = json.load(f)
         self.assertEqual([view["name"] for view in payload["views"]], ["Whole network", "Organization", "Nation"])
-        self.assertEqual(len(payload["panels"]), 8)
+        self.assertEqual(len(payload["panels"]), len(PANELS))
         with open(os.path.join(root, "activity_monthly.csv"), encoding="utf-8", newline="") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual(rows[0]["month"], "2024-05")

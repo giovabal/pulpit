@@ -530,6 +530,128 @@ class SplitChartsTests(TestCase):
         self.assertEqual((data["labels"], data["values"]), ([], []))
 
 
+class ActivityPanelsTests(TestCase):
+    """The home page's later panels: channels joining and going silent, messages per active channel, what the
+    posts are, the concentration of views and the shares per 1,000 views."""
+
+    def setUp(self):
+        self.org = make_label(name="Org", is_in_target=True)
+        self.nation = LabelGroup.objects.create(name="Nation", is_partition=True)
+        self.germany = make_label(name="Germany", group=self.nation, is_in_target=False)
+        self.next_id = 0
+
+    def channel(self, nation=None, **fields):
+        self.next_id += 1
+        channel = make_channel(telegram_id=self.next_id, title=f"C{self.next_id}", label=self.org, **fields)
+        if nation is not None:
+            attribute(channel, nation)
+        return channel
+
+    def post(self, channel, month, day=10, **fields):
+        self.next_id += 1
+        date = f"2024-{month:02d}-{day:02d}T12:00:00Z"
+        return Message.objects.create(telegram_id=self.next_id, channel=channel, date=date, **fields)
+
+    def get(self, name, **params):
+        return json.loads(self.client.get(reverse(name), params).content)
+
+    def test_channels_joining_and_going_silent(self):
+        lasting, brief, late = self.channel(), self.channel(), self.channel()
+        for month in (1, 8):
+            self.post(lasting, month)
+        for month in (1, 2):
+            self.post(brief, month)
+        for month in (3, 8):
+            self.post(late, month)
+        data = self.get("channel-turnover-history-data")
+        self.assertEqual(data["labels"][0], "2024-01")
+        self.assertEqual((data["values_label"], data["values"]), ("new channels", [2, 0, 1, 0, 0, 0, 0, 0]))
+        (silent,) = data["extra_lines"]
+        # Brief stops in February. The last three months cannot tell yet who has gone silent.
+        self.assertEqual((silent["label"], silent["values"]), ("gone silent", [0, 1, 0, 0, 0, None, None, None]))
+
+    def test_turnover_by_label_adds_up(self):
+        for _ in range(2):
+            channel = self.channel(self.germany)
+            self.post(channel, 1)
+            self.post(channel, 6)
+        self.post(self.channel(), 2)
+        data = self.get("channel-turnover-history-data", split=self.nation.pk)
+        new, silent = ({line["label"]: line["values"] for line in chart["lines"]} for chart in data["charts"])
+        self.assertEqual(new, {"Germany": [2, 0, 0, 0, 0, 0], "No Nation label": [0, 1, 0, 0, 0, 0]})
+        self.assertEqual(silent["No Nation label"], [0, 1, 0, None, None, None])
+
+    def test_messages_per_active_channel_is_the_median_channels(self):
+        busy, quiet = self.channel(), self.channel()
+        for day in (1, 2, 3):
+            self.post(busy, 5, day)
+        self.post(quiet, 5)
+        self.post(quiet, 7)
+        data = self.get("messages-per-channel-history-data")
+        self.assertEqual(data["values"], [2.0, None, 1])
+
+    def test_what_the_posts_are(self):
+        writer, relay = self.channel(), self.channel()
+        outside = make_channel(telegram_id=900, title="Outside")
+        self.post(writer, 5)
+        self.post(relay, 5, forwarded_from=writer)
+        self.post(relay, 5, forwarded_from=outside)
+        self.post(relay, 5, fwd_from_from_name="A hidden account")
+        data = self.get("post-kinds-history-data")
+        self.assertIs(data["percent"], True)
+        shares = {part["label"]: part["values"] for part in data["series"]}
+        self.assertEqual(
+            shares,
+            {
+                "own posts": [0.25],
+                "forwards from the network": [0.25],
+                "forwards from outside": [0.25],
+                "forwards from a source not stored": [0.25],
+            },
+        )
+
+    def test_the_four_kinds_of_post_add_up_by_label(self):
+        writer, relay = self.channel(self.germany), self.channel(self.germany)
+        self.post(writer, 5)
+        self.post(relay, 5, forwarded_from=writer)
+        data = self.get("post-kinds-history-data", split=self.nation.pk)
+        self.assertEqual(len(data["charts"]), 4)
+        self.assertEqual(sum(chart["lines"][0]["values"][0] for chart in data["charts"]), 1.0)
+
+    def test_concentration_needs_ten_channels_with_views(self):
+        for views in (910, *([10] * 9)):
+            self.post(self.channel(), 5, views=views)
+        for views in (500, *([10] * 8)):
+            self.post(self.channel(), 6, views=views)
+        data = self.get("views-concentration-history-data")
+        # May: the most viewed of ten channels holds 910 of 1,000 views. June has nine channels with views.
+        self.assertEqual((data["values"], data["percent"]), ([0.91, None], True))
+
+    def test_shares_per_1000_views_count_an_album_once(self):
+        channels = [self.channel(self.germany) for _ in range(5)]
+        for channel in channels:
+            self.post(channel, 5, views=1000, forwards=5)
+            for views in (500, 480):
+                self.post(channel, 5, day=11, views=views, forwards=2, grouped_id=70 + channel.pk)
+        self.post(channels[0], 5, views=1000, forwards=900, forwarded_from=channels[1])  # a forward: left out
+        data = self.get("share-rate-history-data")
+        # 5 + 2 shares over 1,000 + 500 views: the album is one post, with its best-seen message's views.
+        self.assertEqual((data["values"], data["extra_lines"][0]["values"]), ([4.7], [4.7]))
+        split = self.get("share-rate-history-data", split=self.nation.pk)
+        self.assertEqual([chart["title"] for chart in split["charts"]], ["all own posts", "median of active channels"])
+        self.assertEqual([chart["lines"][0]["values"] for chart in split["charts"]], [[4.7], [4.7]])
+
+    def test_every_panel_answers_with_and_without_a_split(self):
+        from stats.series import PANELS
+
+        self.post(self.channel(self.germany), 5, views=10)
+        for panel in PANELS:
+            with self.subTest(panel=panel.id):
+                self.assertEqual(self.get(panel.url_name)["labels"], panel.months(["2024-05"]))
+                split = self.get(panel.url_name, split=self.nation.pk)
+                self.assertEqual(len(split.get("charts", [])), len(panel.series) if panel.months(["2024-05"]) else 0)
+
+
 class _ChannelTwoLinesChartMixin(_TwoLinesChartMixin):
     def url(self):
         return reverse(self.url_name, kwargs={"pk": self.channel.pk})

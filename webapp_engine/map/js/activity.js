@@ -111,8 +111,17 @@ function _draw(holder, title, config, summary) {
     _charts.push(new Chart(canvas, config));
 }
 
-function _config(type, months, datasets, yTitle, annotations, stacked) {
+// A fraction as a percentage, where the panel says its series are shares.
+function _value(value, percent) {
+    if (value == null) return MISSING;
+    if (percent) return (100 * value).toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%";
+    return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
+function _config(type, months, datasets, yTitle, annotations, stacked, percent) {
     var theme = pulpitTheme();
+    var ticks = { color: theme.text };
+    if (percent) ticks.callback = function(value) { return _value(value, true); };
     return {
         type: type,
         data: { labels: months, datasets: datasets },
@@ -127,6 +136,11 @@ function _config(type, months, datasets, yTitle, annotations, stacked) {
                     position: "bottom",
                     labels: { color: theme.text, usePointStyle: type === "line", boxHeight: 7 },
                 },
+                tooltip: {
+                    callbacks: {
+                        label: function(ctx) { return ctx.dataset.label + ": " + _value(ctx.raw, percent); },
+                    },
+                },
                 annotation: { annotations: annotations },
             },
             scales: {
@@ -134,8 +148,9 @@ function _config(type, months, datasets, yTitle, annotations, stacked) {
                 y: {
                     stacked: !!stacked,
                     beginAtZero: true,
+                    max: stacked && percent ? 1 : undefined,
                     title: { display: true, text: yTitle, color: theme.text },
-                    ticks: { color: theme.text },
+                    ticks: ticks,
                     grid: { color: theme.grid },
                 },
             },
@@ -167,20 +182,32 @@ function _panel(panel, view) {
                 _summary(panel, view, _data.emoji.map(function(entry) { return entry.emoji; })));
             return;
         }
+        var names = panel.series.map(function(one) { return one.label; });
+        if (panel.stacked) {
+            // The parts of a whole, stacked.
+            var parts = panel.series.map(function(one, index) {
+                var color = theme.series[index % theme.series.length];
+                return { label: one.label, data: view.series[one.key][0], backgroundColor: color, borderColor: color };
+            });
+            _draw(holder, "", _config("bar", _data.months, parts, panel.y_label, annotations, true, panel.percent),
+                _summary(panel, view, names));
+            return;
+        }
         var lines = panel.series.map(function(one, index) {
             return _line(one.label, view.series[one.key][0], theme.series[index % theme.series.length], {
                 pointStyle: SHAPES[index % SHAPES.length],
             });
         });
-        _draw(holder, "", _config("line", _data.months, lines, panel.y_label, annotations),
-            _summary(panel, view, panel.series.map(function(one) { return one.label; })));
+        _draw(holder, "", _config("line", _data.months, lines, panel.y_label, annotations, false, panel.percent),
+            _summary(panel, view, names));
         return;
     }
     // Split by label: one chart per reading, each with the split's lines.
     holder.classList.toggle("activity-charts--pair", panel.series.length > 1);
     panel.series.forEach(function(one) {
         _draw(holder, panel.series.length > 1 ? one.label : "",
-            _config("line", _data.months, _splitDatasets(view, view.series[one.key], theme), panel.split_y_label, annotations),
+            _config("line", _data.months, _splitDatasets(view, view.series[one.key], theme), panel.split_y_label,
+                annotations, false, panel.percent),
             _summary(panel, view, view.lines.map(function(line) { return line.label; })));
     });
 }

@@ -30,6 +30,31 @@ urlpatterns = [
         name="channel-forwards-received-history",
     ),
     path("data/forwards_history/", views.ForwardsHistoryDataView.as_view(), name="forwards-history-data"),
+    path(
+        "data/channel_turnover_history/",
+        views.PanelView.as_view(url_name="channel-turnover-history-data"),
+        name="channel-turnover-history-data",
+    ),
+    path(
+        "data/messages_per_channel_history/",
+        views.PanelView.as_view(url_name="messages-per-channel-history-data"),
+        name="messages-per-channel-history-data",
+    ),
+    path(
+        "data/post_kinds_history/",
+        views.PanelView.as_view(url_name="post-kinds-history-data"),
+        name="post-kinds-history-data",
+    ),
+    path(
+        "data/views_concentration_history/",
+        views.PanelView.as_view(url_name="views-concentration-history-data"),
+        name="views-concentration-history-data",
+    ),
+    path(
+        "data/share_rate_history/",
+        views.PanelView.as_view(url_name="share-rate-history-data"),
+        name="share-rate-history-data",
+    ),
     path("data/views_history/", views.ViewsHistoryDataView.as_view(), name="views-history-data"),
     path("data/reactions_history/", views.ReactionsHistoryDataView.as_view(), name="reactions-history-data"),
     path(

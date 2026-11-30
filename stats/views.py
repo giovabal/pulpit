@@ -37,42 +37,46 @@ def _scoped_in_target_channels(request: HttpRequest):
     return qs
 
 
-class _PanelView(View):
+class PanelView(View):
     """One panel of the home page (``stats.series.PANELS``, found by ``url_name``) over the in-target messages of
     the page's scope: month by month for the whole scope, or, with ``?split=<label group id>``
     (``LabelGroup.from_split_param``), as ``charts`` holding one line per label (:class:`stats.split.LabelSplit`),
     one chart per reading of the panel."""
 
-    url_name: ClassVar[str]
+    url_name: ClassVar[str] = ""
 
-    def plain_payload(self, panel: series.Panel, scope: series.Scope, spine: list[str]) -> dict[str, Any]:
+    def plain_payload(self, panel: series.Panel, facts: series.Facts, spine: list[str]) -> dict[str, Any]:
         """The panel's lines over the whole scope: ``values``, named and joined by ``extra_lines`` when the
-        panel has more than one reading."""
+        panel has more than one reading; the parts of a whole as stacked ``series``."""
+        flags = {"percent": True} if panel.percent else {}
         if not spine:
             return {"labels": [], "values": [], "y_label": panel.y_label}
-        messages = series.with_month(scope.messages())
+        if panel.stacked:
+            stack = [{"label": one.label, "values": one.whole(facts, spine)} for one in panel.series]
+            return {"labels": spine, "series": stack, "y_label": panel.y_label, **flags}
         first, *others = panel.series
-        payload = {"labels": spine, "values": first.plain(messages, spine), "y_label": panel.y_label}
+        payload = {"labels": spine, "values": first.whole(facts, spine), "y_label": panel.y_label, **flags}
         if others:
             payload["values_label"] = first.label
-            payload["extra_lines"] = [
-                {"label": other.label, "values": other.plain(messages, spine)} for other in others
-            ]
+            payload["extra_lines"] = [{"label": other.label, "values": other.whole(facts, spine)} for other in others]
         return payload
 
     def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> JsonResponse:
         panel = series.PANELS_BY_URL[self.url_name]
-        scope = series.Scope(_scoped_in_target_channels(request).values("pk"))
+        facts = series.Facts(series.Scope(_scoped_in_target_channels(request).values("pk")))
         spine = panel.months(global_month_spine())
         group = LabelGroup.from_split_param(request.GET.get("split"))
         if group is None:
-            return JsonResponse(self.plain_payload(panel, scope, spine))
+            return JsonResponse(self.plain_payload(panel, facts, spine))
         y_label = panel.split_y_label or panel.y_label
         if not spine:
             return JsonResponse({"labels": [], "values": [], "y_label": y_label})
-        messages = series.with_day(scope.messages())
-        charts = series.split_charts(panel, messages, LabelSplit(messages, group, spine))
-        return JsonResponse({"labels": spine, "y_label": y_label, "split": group.name, "charts": charts})
+        charts = series.split_charts(panel, facts, LabelSplit(facts.by_day, group, spine))
+        payload = {"labels": spine, "y_label": y_label, "split": group.name, "charts": charts}
+        return JsonResponse({**payload, "percent": True} if panel.percent else payload)
+
+
+_PanelView = PanelView
 
 
 class MessagesHistoryDataView(_PanelView):
@@ -112,10 +116,10 @@ class ReactionsHistoryDataView(_PanelView):
 
     url_name = "reactions-history-data"
 
-    def plain_payload(self, panel: series.Panel, scope: series.Scope, spine: list[str]) -> dict[str, Any]:
+    def plain_payload(self, panel: series.Panel, facts: series.Facts, spine: list[str]) -> dict[str, Any]:
         if not spine:
             return {"labels": [], "series": [], "y_label": panel.y_label}
-        return {"labels": spine, "series": series.emoji_series(scope, spine), "y_label": panel.y_label}
+        return {"labels": spine, "series": series.emoji_series(facts.scope, spine), "y_label": panel.y_label}
 
 
 class _TwoLines:

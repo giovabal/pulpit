@@ -160,7 +160,7 @@ class LabelSplit:
             active[(self.line_of(channel_id, day), day.strftime("%Y-%m"))].add(channel_id)
         return self._render({key: len(channels) for key, channels in active.items()}, 0)
 
-    def ratios(self, rows: Iterable[tuple[int, datetime.date, float, float]]) -> list[Line]:
+    def ratios(self, rows: Iterable[tuple[int, datetime.date, float, float]], decimals: int = 1) -> list[Line]:
         """Lines of the monthly ratio of everything a label posted together (the sum of the numerators over the
         sum of the denominators), from ``(channel, day, numerator, denominator)`` rows: a mean over all posts,
         where channels posting more weigh more. ``None`` in a month without a denominator."""
@@ -170,11 +170,15 @@ class LabelSplit:
             total[0] += numerator or 0
             total[1] += denominator or 0
         return self._render(
-            {key: round(numerator / denominator, 1) for key, (numerator, denominator) in totals.items() if denominator},
+            {
+                key: round(numerator / denominator, decimals)
+                for key, (numerator, denominator) in totals.items()
+                if denominator
+            },
             None,
         )
 
-    def medians(self, rows: Iterable[tuple[int, datetime.date, float, float]]) -> list[Line]:
+    def medians(self, rows: Iterable[tuple[int, datetime.date, float, float]], decimals: int = 1) -> list[Line]:
         """Lines of the median channel's monthly ratio, from ``(channel, day, numerator, denominator)`` rows.
 
         ``None`` where fewer than ``SPLIT_MIN_CHANNELS`` channels have one.
@@ -189,6 +193,63 @@ class LabelSplit:
             if denominator:
                 ratios[(line, month)].append(numerator / denominator)
         return self._render(
-            {key: round(median(values), 1) for key, values in ratios.items() if len(values) >= SPLIT_MIN_CHANNELS},
+            {
+                key: round(median(values), decimals)
+                for key, values in ratios.items()
+                if len(values) >= SPLIT_MIN_CHANNELS
+            },
             None,
         )
+
+    def _channel_sums(
+        self, rows: Iterable[tuple[int, datetime.date, float | None]]
+    ) -> dict[tuple[Any, str], list[float]]:
+        """``{(line, month): [each channel's monthly total]}`` from ``(channel, day, value)`` rows."""
+        totals: dict[tuple[Any, str, int], float] = defaultdict(float)
+        for channel_id, day, value in rows:
+            totals[(self.line_of(channel_id, day), day.strftime("%Y-%m"), channel_id)] += value or 0
+        by_line: dict[tuple[Any, str], list[float]] = defaultdict(list)
+        for (line, month, _channel), total in totals.items():
+            by_line[(line, month)].append(total)
+        return by_line
+
+    def sum_medians(self, rows: Iterable[tuple[int, datetime.date, float | None]], decimals: int = 1) -> list[Line]:
+        """Lines of the median channel's monthly total, from ``(channel, day, value)`` rows: each channel with a
+        row that month counts once. ``None`` where fewer than ``SPLIT_MIN_CHANNELS`` channels have one."""
+        return self._render(
+            {
+                key: round(median(values), decimals)
+                for key, values in self._channel_sums(rows).items()
+                if len(values) >= SPLIT_MIN_CHANNELS
+            },
+            None,
+        )
+
+    def top_shares(
+        self,
+        rows: Iterable[tuple[int, datetime.date, float | None]],
+        share: float,
+        min_channels: int,
+        decimals: int = 4,
+    ) -> list[Line]:
+        """Lines of the part of a month's total held by the top *share* of a label's channels, from
+        ``(channel, day, value)`` rows. ``None`` where fewer than *min_channels* channels have a value."""
+        return self._render(
+            {
+                key: held
+                for key, values in self._channel_sums(rows).items()
+                if (held := top_share(values, share, min_channels, decimals)) is not None
+            },
+            None,
+        )
+
+
+def top_share(values: Iterable[float], share: float, min_channels: int, decimals: int = 4) -> float | None:
+    """The part of the total of *values* held by its largest *share* (at least one value): how concentrated a
+    month's views are. ``None`` with fewer than *min_channels* positive values, where one channel would be
+    a tenth of them or more."""
+    positive = sorted((value for value in values if value and value > 0), reverse=True)
+    if len(positive) < min_channels:
+        return None
+    top = max(1, round(share * len(positive)))
+    return round(sum(positive[:top]) / sum(positive), decimals)

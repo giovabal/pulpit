@@ -4,7 +4,7 @@ How much the channels post, and how much their posts are seen and reacted to, mo
 
 ## Where it lives
 
-- **Web app** — the home page (`/`): summary cards and eight monthly charts, for every in-target channel or for the channels of one label (*Scope*), and optionally one line per label of a group (*Split by*).
+- **Web app** — the home page (`/`): summary cards and thirteen monthly charts, for every in-target channel or for the channels of one label (*Scope*), and optionally one line per label of a group (*Split by*).
 - **Exports** — `activity.html`, with `activity.xlsx`, `activity_monthly.csv`, `activity_reactions.csv` and `activity_totals.csv` beside it. Written by every `structural_analysis` run unless `--no-activity` (panel: **Outputs → Activity over time**). See [Export formats](export-formats.md#activityhtml--activityxlsx--activity_csv--activity-over-time).
 
 The two share one definition of every figure. They differ only in what they count: the home page takes every in-target channel and all its in-target history, an export takes its own channels and dates (see [What an export counts](#what-an-export-counts)).
@@ -17,14 +17,22 @@ Every figure counts messages that still exist on Telegram, inside the periods in
 | :-- | :-- |
 | **Messages** | Messages posted in the month. |
 | **Active channels** | Channels that posted at least one message in the month. |
+| **Channels joining and going silent** | The two flows behind the active channels: channels posting for the **first time** in the month, and channels posting for the **last time**. A channel has gone silent when nothing follows for three months, so the last three months of the chart cannot tell yet and are left empty. A channel that leaves the study (its in-target period ends) goes silent too. |
+| **Messages per active channel** | The median channel's messages in the month, among the channels that posted. With *Messages* and *Active channels* it tells whether more messages come from more channels or from each one posting more. |
 | **Forwards** | Messages forwarded from a stored channel. |
+| **What the posts are** | Each month's posts by where they come from, as parts of 100%: the channels' **own posts** (no forward header), **forwards from the network** (another channel of the scope, or the channel itself), **forwards from outside** (a stored channel that is not in the scope), and **forwards from a source not stored** (a private channel, a hidden account, a channel never crawled). Whether the network writes or relays, and whether it relays itself or others. |
 | **Views** | Sum of the messages' view counts, as last read from Telegram. |
 | **Views per post: mean and median** | Two readings of the same thing. The **mean of all posts** takes the month's posts together, so channels posting a lot weigh more. The **median of active channels** counts each channel once, through its own mean. When the two part, a few large or busy channels carry the mean. |
 | **Views per post: own posts and forwards** | The median channel's views per post, its own posts apart from the posts it forwards. Forwards usually get far fewer. |
+| **Concentration of views** | The part of the month's views held by the most viewed tenth of the channels: whether attention is carried by a few channels or spread. Given only for the months with at least ten channels with views; with fewer, one channel is already a tenth of them or more. |
 | **Reactions** | Reactions to the month's messages. For the whole network the chart stacks the eight most used emoji; split by label, it counts every reaction. |
 | **Reactions per 1,000 views** | How often a view turns into a reaction, on own posts only (forwards left out). **All own posts** takes them together; the **median of active channels** counts each channel once. An album is one post: Telegram puts its reactions on one message and views on all of them. Empty before January 2022, when Telegram had no reactions. |
 
-**Read the latest months with care.** Posts keep gaining views for months, so the latest months of the views charts read low. Reactions come faster than views, so the latest months of the reaction rate read high.
+| **Shares per 1,000 views** | How often a view turns into a share, on own posts only. A share is Telegram's own count of how many times a post was forwarded: to channels, groups and private chats alike, monitored or not. It is the one figure here that reaches beyond the monitored channels, where *Forwards* counts only what they forward themselves. **All own posts** together, and the **median of active channels**; an album is one post. |
+
+**Read the latest months with care.** Posts keep gaining views for months, so the latest months of the views charts read low. Reactions come faster than views, so the latest months of the reaction rate read high. Shares, like views, keep growing after a post is published.
+
+**With a date window**, a channel that posted before the window is not new in it, and one that posts after it has not gone silent: both are read from the channel's whole in-target history.
 
 ## Split by label
 
@@ -38,7 +46,7 @@ A label is read **at the date of each post**, so a channel that changed label co
 
 Totals add up over the lines: the messages, views, forwards and reactions of the labels sum to the whole network's. A mean or a median does not add up, and each is computed for the label itself.
 
-A chart with two readings draws **one chart per reading** when split: the mean of all posts and the median of active channels, or all own posts and the median channel. A label's **median is drawn only for the months in which at least five of its channels have one**: the median of two channels says little. Its mean has no such minimum, since it is a total over a total.
+A chart with several readings draws **one chart per reading** when split: the mean of all posts and the median of active channels, all own posts and the median channel, new channels and channels gone silent, or each of the four kinds of post. A label's **median is drawn only for the months in which at least five of its channels have one**: the median of two channels says little. Its mean has no such minimum, since it is a total over a total. The concentration of views needs ten channels with views, for a label as for the whole network.
 
 ## What an export counts
 

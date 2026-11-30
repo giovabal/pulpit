@@ -842,7 +842,40 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ),
         (r"messages", "Messages posted in the month."),
         (r"active_channels", "Channels that posted at least one message in the month."),
+        (
+            r"new_channels",
+            "Channels whose first post falls in the month. With a start date, a channel that posted before it is "
+            "not new.",
+        ),
+        (
+            r"silent_channels",
+            "Channels whose last post falls in the month, with none in the three months after it; a channel "
+            "leaving the study counts too. Empty in the last three months, which cannot tell yet.",
+        ),
+        (
+            r"messages_per_channel_median",
+            "The median channel's messages of the month, among the channels that posted. For a label, empty in a "
+            "month in which fewer than five of its channels posted.",
+        ),
         (r"forwards", "Messages of the month forwarded from a stored channel."),
+        (
+            r"own_posts_share",
+            "Fraction of the month's messages that are the channels' own posts (no forward header). The four "
+            "shares of a row add up to 1.",
+        ),
+        (
+            r"forwards_inside_share",
+            "Fraction of the month's messages forwarded from a channel of the analysis, the channel itself included.",
+        ),
+        (
+            r"forwards_outside_share",
+            "Fraction of the month's messages forwarded from a stored channel that is not in the analysis.",
+        ),
+        (
+            r"forwards_unplaced_share",
+            "Fraction of the month's messages forwarded from a source that is not stored: a private channel, a "
+            "hidden account, a channel never crawled.",
+        ),
         (r"views", "Sum of the view counts of the month's messages, as last read from Telegram."),
         (
             r"views_per_post_mean",
@@ -864,6 +897,11 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "The median channel's views per post over the posts it forwarded; the same rule of five channels "
             "for a label.",
         ),
+        (
+            r"top_channels_views_share",
+            "Fraction of the month's views held by the most viewed tenth of the channels: how concentrated "
+            "attention is. Empty in a month, or for a label, with fewer than ten channels with views.",
+        ),
         (r"reactions", "Reactions to the month's messages, every emoji together."),
         (
             r"reactions_per_1000_views",
@@ -874,6 +912,16 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             r"reactions_per_1000_views_median",
             "The median channel's reactions per 1,000 views of its own posts; empty before January 2022, and "
             "for a label in a month in which fewer than five of its channels have a rate.",
+        ),
+        (
+            r"shares_per_1000_views",
+            "Shares per 1,000 views of the month's own posts taken together: Telegram's own count of how often a "
+            "post was forwarded, to channels, groups and private chats alike. An album counts as one post.",
+        ),
+        (
+            r"shares_per_1000_views_median",
+            "The median channel's shares per 1,000 views of its own posts; for a label, empty in a month in which "
+            "fewer than five of its channels have a rate.",
         ),
     ),
     "activity_reactions": (

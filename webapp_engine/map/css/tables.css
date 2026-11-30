@@ -904,9 +904,10 @@ th.col-group-start {
   margin-bottom: var(--space-5);
 }
 
+/* The several charts of one panel split by label: one under the other, each at the page's full width. */
 .activity-charts--pair {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  grid-template-columns: 1fr;
   gap: var(--space-4);
 }
 
