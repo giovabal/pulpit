@@ -15,8 +15,11 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from network.community import (
+    ASSIGNMENT_STABILITY_BASE_KEY,
     CUSTOM_LABEL_SUFFIX,
     SBM_CONFIDENCE_BASE_KEY,
+    assignment_stability_display_label,
+    assignment_stability_key,
     canonical_strategy_key,
     labelgroup_id,
     sbm_confidence_display_label,
@@ -78,11 +81,11 @@ def build_graph_data(
         # assembled without it.
         if "environment_depth" in node_data["data"]:
             node_info["environment_depth"] = node_data["data"]["environment_depth"]
-        # SBM(refine=MCMC) assignment-confidence companions — written onto the node data by
-        # community detection (which runs before this serialisation), one parameter-suffixed
-        # key per refined SBM instance.
+        # Companions of the community columns — written onto the node data by community detection (which
+        # runs before this serialisation): the assignment stability of every best-of-N strategy, one key per
+        # partition, and the SBM(refine=MCMC) assignment confidence, one per refined SBM instance.
         for key, value in node_data["data"].items():
-            if key.startswith(SBM_CONFIDENCE_BASE_KEY):
+            if key.startswith(_COMPANION_BASE_KEYS):
                 node_info[key] = value
         graph_data["nodes"].append(node_info)
 
@@ -299,6 +302,8 @@ def apply_robots_to_graph_html(
 
 
 _EXPORT_SKIP = frozenset({"id", "x", "y", "color", "pic", "activity_period"})
+#: Prefixes of the node-data keys community detection writes beside a community column.
+_COMPANION_BASE_KEYS = (ASSIGNMENT_STABILITY_BASE_KEY, SBM_CONFIDENCE_BASE_KEY)
 
 
 def _prepare_export_graph(graph: nx.DiGraph, graph_data: GraphData) -> nx.DiGraph:
@@ -392,6 +397,22 @@ def _role_companion_groups(measures_labels: list[tuple[str, str]]) -> list[tuple
     return groups
 
 
+def assignment_stability_columns(graph_data: GraphData, strategies: list[str]) -> list[tuple[str, str]]:
+    """(node_key, header) pairs of the assignment-stability companion columns.
+
+    One per strategy in ``strategies`` whose nodes carry the ``assignment_stability_<partition key>``
+    attribute — every best-of-N strategy that ran more than one fit; never a label group or KCORE. Shared by
+    the CSV and XLSX channel-table writers (the browser table derives the same columns client-side in
+    channel_table.js).
+    """
+    cols: list[tuple[str, str]] = []
+    for s in strategies:
+        key = assignment_stability_key(s)
+        if any(key in n for n in graph_data["nodes"]):
+            cols.append((key, assignment_stability_display_label(s)))
+    return cols
+
+
 def sbm_confidence_columns(graph_data: GraphData, strategies: list[str]) -> list[tuple[str, str]]:
     """(node_key, header) pairs of the SBM assignment-confidence companion columns.
 
@@ -446,7 +467,7 @@ def channel_table(
     pagerank_col = next(((k, lbl) for k, lbl in extra if k == "pagerank"), None)
     other_extra = [(k, lbl) for k, lbl in extra if k != "pagerank"]
     role_groups = _role_companion_groups(measures_labels)
-    conf_cols = sbm_confidence_columns(graph_data, strategies)
+    conf_cols = assignment_stability_columns(graph_data, strategies) + sbm_confidence_columns(graph_data, strategies)
 
     headers = [
         "Channel ID",
@@ -923,8 +944,9 @@ def write_graph_files(
         if comp:
             node_keys.add(comp["role_key"])
             node_keys.update(comp["count_keys"])
-    # SBM(refine=MCMC) assignment-confidence companions, present on nodes when a refined SBM ran.
-    node_keys |= {k for n in graph_data["nodes"] for k in n if k.startswith(SBM_CONFIDENCE_BASE_KEY)}
+    # The community columns' companions, present on nodes when their strategy ran: assignment stability
+    # (best-of-N strategies) and SBM(refine=MCMC) assignment confidence.
+    node_keys |= {k for n in graph_data["nodes"] for k in n if k.startswith(_COMPANION_BASE_KEYS)}
     channels_payload: dict[str, Any] = {
         "nodes": [
             {**{k: n[k] for k in node_keys if k in n}, "communities": n.get("communities", {})}

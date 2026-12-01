@@ -601,6 +601,7 @@ def write_community_table_xlsx(
         "Mean path length",
         "Diameter",
         "Modularity contribution",
+        "Stability",
         "Members",
     ]
 
@@ -628,6 +629,7 @@ def write_community_table_xlsx(
                         metrics["avg_path_length"],
                         metrics["diameter"],
                         metrics.get("modularity_contribution"),
+                        metrics.get("stability"),
                         ", ".join(c["label"] for c in entry.get("channels", [])),
                     ]
                 )
@@ -682,6 +684,8 @@ def write_community_metrics_json(
             strategy_entry["modularity"] = round(mod, 6) if mod is not None else None
             strategy_entry["modularity_z"] = entry.get("modularity_z")
             strategy_entry["modularity_p"] = entry.get("modularity_p")
+            if entry.get("fit"):
+                strategy_entry["fit"] = entry["fit"]
             icr = entry.get("inter_community_edge_ratio")
             strategy_entry["inter_community_edge_ratio"] = round(icr, 6) if icr is not None else None
             mei = entry.get("mean_ei_index")

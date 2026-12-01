@@ -245,6 +245,24 @@ def _resolve_community_basis(
     return next((b for b in available_bases if community.is_metadata_strategy(b)), None)
 
 
+def _fit_summary_text(fit: dict[str, Any], *, unit: str = "channels") -> str:
+    """One stochastic partition's fit summary for the run log: ``best of N fits, stability s; k of n channels
+    settled; split-half a (b on the settled)``. Empty for a deterministic strategy; ``unit`` names what the fits
+    are compared on."""
+    if not fit.get("runs"):
+        return ""
+    text = f"best of {fit['runs']} fits"
+    if fit.get("stability") is not None:
+        text += f", stability {fit['stability']:.2f}"
+    if fit.get("settled") is not None:
+        text += f"; {fit['settled']} of {fit['compared']} {unit} settled"
+    if fit.get("split_half") is not None:
+        text += f"; split-half {fit['split_half']:.2f}"
+        if fit.get("split_half_settled") is not None:
+            text += f" ({fit['split_half_settled']:.2f} on the settled)"
+    return text
+
+
 def _date_window_filter(start_date: datetime.date | None, end_date: datetime.date | None) -> dict[str, Any]:
     """Build ORM filter kwargs for ``Message.date`` from the export window.
 
@@ -1698,9 +1716,14 @@ class Command(BaseCommand):
         per-period pass. The caller writes it to ``summary.json`` / the ``timeline.json`` entry.
 
         ``fits_out``, when given, receives each stochastic partition's fit summary, keyed by partition key
-        (:func:`community.detect`'s ``diagnostics_out``: seeded fits run, best / worst objective, and the
-        fits' mean agreement with the reported partition). LEIDEN_TEMPORAL's comes from the precompute and
-        also carries the absolute identity-link weight its relative ω resolved to.
+        (:func:`community.detect`'s ``diagnostics_out``: seeded fits run, best / worst objective, the
+        fits' mean agreement with the reported partition, the settled channels and the split-half check).
+        LEIDEN_TEMPORAL's comes from the precompute and also carries the absolute identity-link weight its
+        relative ω resolved to.
+
+        Where the fits agree is attached to ``graph`` (:func:`community.write_assignment_stability`): each
+        channel's assignment stability on its node data, each community's stability for the community table.
+        LEIDEN_TEMPORAL has them per period only: its full-range column is a summary of the periods.
         """
         strategy_results: dict[str, tuple] = {}
         detection_graph: "nx.DiGraph | None" = None
@@ -1733,17 +1756,14 @@ class Command(BaseCommand):
         consensus_instances = [inst for inst in communities_strategy if inst.name == "CONSENSUS"]
 
         def _fit_note(fit: dict[str, Any]) -> str:
-            """``best of N, stability s`` for a stochastic detector's progress line."""
-            if not fit.get("runs"):
-                return ""
-            stability = fit.get("stability")
-            agreement = f", stability {stability:.2f}" if stability is not None else ""
-            return f"; best of {fit['runs']} fits{agreement}"
+            """``best of N, stability s; k of n channels settled`` for a stochastic detector's progress line."""
+            return f"; {note}" if (note := _fit_summary_text(fit)) else ""
 
         for instance in direct:
             self.stdout.write(f"- {instance.label} … ", ending="")
             self.stdout.flush()
             fit: dict[str, Any] = {}
+            stability = community.AssignmentStability()
             try:
                 # The parameterised strategy (LEIDEN_CPM γ) reads its tunable value
                 # from the instance; the global flags only seed bare-token defaults at parse time.
@@ -1754,11 +1774,13 @@ class Command(BaseCommand):
                     channel_dict,
                     reverse=options["community_palette_reversed"],
                     diagnostics_out=fit,
+                    stability_out=stability,
                 )
             except ValueError as e:
                 raise CommandError(str(e)) from e
             if fit and fits_out is not None:
                 fits_out[instance.key] = fit
+            community.write_assignment_stability(graph, channel_dict, instance.key, stability, fit)
             community.apply_to_graph(graph, channel_dict, community_map, community_palette, instance)
             strategy_results[instance.key] = (community_map, community_palette)
             n_communities = len(set(community_map.values()))
@@ -1783,9 +1805,17 @@ class Command(BaseCommand):
                 # so a missing entry means the precompute was skipped upstream.
                 self.stdout.write(self.style.WARNING("skipped (no temporal precompute available)"))
                 continue
-            per_period_maps, plurality_map, community_palette, slice_resolutions, temporal_fit = entry
+            per_period_maps, plurality_map, community_palette, slice_resolutions, temporal_fit, temporal_stability = (
+                entry
+            )
             if temporal_fit and fits_out is not None:
                 fits_out[instance.key] = temporal_fit
+            if period_key is not None:
+                # Without the fit summary: it counts channel-period pairs over the whole timeline, which the
+                # community table of one period would misstate as that period's channels.
+                community.write_assignment_stability(
+                    graph, channel_dict, instance.key, temporal_stability.get(period_key)
+                )
             if period_key is None:
                 community_map = plurality_map
                 note = f" (plurality across {len(per_period_maps)} slices)"
@@ -1815,6 +1845,7 @@ class Command(BaseCommand):
             self.stdout.write(f"- {instance.label} … ", ending="")
             self.stdout.flush()
             fit = {}
+            stability = community.AssignmentStability()
             try:
                 community_map, community_palette = community.detect_consensus(
                     detect_on,
@@ -1823,11 +1854,13 @@ class Command(BaseCommand):
                     float(instance.params_dict.get("threshold", community.CONSENSUS_DEFAULT_THRESHOLD)),
                     reverse=options["community_palette_reversed"],
                     diagnostics_out=fit,
+                    stability_out=stability,
                 )
             except ValueError as e:
                 raise CommandError(str(e)) from e
             if fit and fits_out is not None:
                 fits_out[instance.key] = fit
+            community.write_assignment_stability(graph, channel_dict, instance.key, stability, fit)
             community.apply_to_graph(graph, channel_dict, community_map, community_palette, instance)
             strategy_results[instance.key] = (community_map, community_palette)
             n_communities = len(set(community_map.values()))
@@ -2148,12 +2181,13 @@ class Command(BaseCommand):
         use (so slices and period exports always agree), applies the ``--community-backbone-alpha``
         filter when set (matching what per-period detection would see), and runs
         :func:`community.detect_leiden_temporal` per instance, slices in period order. Returns
-        ``{instance.key: (per_period_maps, plurality_map, palette, slice_resolutions, fit)}`` for
+        ``{instance.key: (per_period_maps, plurality_map, palette, slice_resolutions, fit, stability)}`` for
         ``_compute_communities`` to apply by lookup — ``slice_resolutions`` being ``{period key: γ}``, the
         CPM resolution each slice ran with (the explicit γ, or that slice's own network density when
-        the token omits it), and ``fit`` the multislice fit summary (best of the seeded runs, their
+        the token omits it), ``fit`` the multislice fit summary (best of the seeded runs, their
         agreement, and the absolute identity-link weight ``interslice_weight`` the relative ω resolved
-        to). Raises ``CommandError`` when fewer than two periods yield a non-empty graph — the coupling
+        to) and ``stability`` ``{period key: community.AssignmentStability}``, where the runs agree in
+        each period. Raises ``CommandError`` when fewer than two periods yield a non-empty graph — the coupling
         needs at least two slices.
         """
         timeline = _timeline_periods(opts.timeline_step, opts.timeline_window, opts.start_date, opts.end_date)
@@ -2174,6 +2208,7 @@ class Command(BaseCommand):
             params = instance.params_dict
             resolution = community.instance_resolution(instance)
             fit: dict[str, Any] = {}
+            stability: dict[str, community.AssignmentStability] = {}
             try:
                 per_period, plurality, palette = community.detect_leiden_temporal(
                     period_graphs,
@@ -2182,12 +2217,13 @@ class Command(BaseCommand):
                     float(params.get("interslice", community.TEMPORAL_DEFAULT_INTERSLICE)),
                     reverse=opts.community_palette_reversed,
                     diagnostics_out=fit,
+                    stability_out=stability,
                 )
             except ValueError as e:
                 raise CommandError(str(e)) from e
             # The γ each slice ran with — the same helper detect_leiden_temporal resolves them with.
             slice_resolutions = community.temporal_slice_resolutions(period_graphs, resolution)
-            temporal_results[instance.key] = (per_period, plurality, palette, slice_resolutions, fit)
+            temporal_results[instance.key] = (per_period, plurality, palette, slice_resolutions, fit, stability)
             n_communities = len({cid for cmap in per_period.values() for cid in cmap.values()})
             if resolution is None:
                 gammas = ", ".join(f"{k} {g:.4g}" for k, g in sorted(slice_resolutions.items()))
@@ -2196,8 +2232,8 @@ class Command(BaseCommand):
                 note = f"γ={resolution:.4g}"
             if "interslice_weight" in fit:
                 note += f"; identity-link weight {fit['interslice_weight']:.4g}"
-            if fit.get("stability") is not None:
-                note += f"; best of {fit['runs']} fits, stability {fit['stability']:.2f}"
+            if summary := _fit_summary_text(fit, unit="channel-period pairs"):
+                note += f"; {summary}"
             self.stdout.write(f"{n_communities} communities across {len(per_period)} slices ({note})")
             self.stdout.flush()
         return temporal_results

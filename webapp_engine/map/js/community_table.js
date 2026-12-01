@@ -328,6 +328,21 @@ function _build_strategy_sankey_section(stratKeys) {
     redraw();
 }
 
+// What the seeded fits of a method say about the partition it reports (communities.json "fit",
+// the summary.json community_fits entry): how many channels the fits settle, and whether two halves
+// of the fits would have reported the same partition.
+function _fitNote(fit) {
+    if (!fit || !fit.runs || isNil(fit.settled)) return "";
+    var text = " Reported: the best of " + fmtInt(fit.runs) + " seeded fits; " + fmtInt(fit.settled) + " of " +
+        fmtInt(fit.compared) + " channels with a tie are settled (at least " + fmtShare(fit.settled_at, 0) +
+        " of the other fits put them in the same community).";
+    if (!isNil(fit.split_half)) {
+        text += " Two halves of the fits agree on the best partition at ARI " + fmtFixed(fit.split_half, 2) +
+            (isNil(fit.split_half_settled) ? "" : " (" + fmtFixed(fit.split_half_settled, 2) + " over the settled channels)") + ".";
+    }
+    return text;
+}
+
 // ── Render ─────────────────────────────────────────────────────────────────────
 function _render(d) {
     var data = d.data,
@@ -357,7 +372,7 @@ function _render(d) {
         });
 
         var hmKeys = ["node_count", "internal_edges", "external_edges", "ei_index", "_ext_frac", "density",
-            "reciprocity", "avg_clustering", "avg_path_length", "diameter", "modularity_contribution"
+            "reciprocity", "avg_clustering", "avg_path_length", "diameter", "modularity_contribution", "stability"
         ];
         var hmRanges = {};
         hmKeys.forEach(function(key) {
@@ -405,6 +420,20 @@ function _render(d) {
             });
         }
 
+        // Present for the methods that report the best of several seeded fits.
+        var hasStability = rows.some(function(r) {
+            return r.metrics && r.metrics.stability !== null && r.metrics.stability !== undefined;
+        });
+        if (hasStability) {
+            COL_DEFS.push({
+                key: "stability",
+                label: "Stability (0–1)",
+                cls: "number",
+                fmt: "sig3",
+                tip: "How far the method's other seeded fits reproduce this community: its mean Jaccard similarity with the most similar community of each fit. 1 = every fit found it whole; no value for the channels without a tie",
+            });
+        }
+
         var h2 = document.createElement("h2");
         h2.id = "strategy-" + strategyKey;
         h2.textContent = _strat_label(strategyKey);
@@ -419,6 +448,7 @@ function _render(d) {
                 " (z = " + sigFig(stratData.modularity_z, 3) + " against random networks with the same degrees" +
                 (isNil(stratData.modularity_p) ? "" : ", " + pText(stratData.modularity_p)) + ")" : "") + "." : "";
         stratNote.textContent = fmtInt(nComm) + " " + (nComm === 1 ? "community" : "communities") + "." + modStr +
+            _fitNote(stratData.fit) +
             " Mean path length and diameter are computed on each community's largest weakly connected component (undirected).";
         container.appendChild(stratNote);
 

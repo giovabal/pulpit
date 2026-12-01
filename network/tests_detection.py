@@ -1,5 +1,5 @@
 """Measures and community detection at the edges of their definitions: channels without a tie, how the fits of
-a detector are compared, the random graphs of the modularity test, module roles where the participation is
+a detector are compared and where they agree, the random graphs of the modularity test, module roles where the participation is
 undefined or on a threshold, a copied album, and the option checks."""
 
 import datetime
@@ -10,10 +10,10 @@ from unittest import mock
 from django.core.management.base import CommandError
 from django.test import TestCase
 
-from network import community, community_stats, exporter
+from network import community, community_stats, data_dictionary, exporter, parameters
 from network.community import parse_strategies
 from network.graph_builder import build_graph
-from network.management.commands.structural_analysis import Command, _resolve_community_basis
+from network.management.commands.structural_analysis import Command, _fit_summary_text, _resolve_community_basis
 from network.measures import parse_measures
 from network.measures._base import compute_neighbour_community_participation
 from network.measures._centrality import apply_in_degree_centrality, apply_module_role, apply_out_degree_centrality
@@ -124,13 +124,18 @@ class FitAgreementTests(TestCase):
 
     def test_a_posterior_partition_is_compared_with_every_point_fit(self) -> None:
         # Both point fits found one block; the partition reported after sampling has two.
-        diagnostics = {"runs": 2, "stability": 1.0, "identical_share": 1.0}
-        community._record_posterior_agreement(
-            diagnostics, {"a": 0, "b": 0, "c": 1, "d": 1}, list("abcd"), [[0, 0, 0, 0], [0, 0, 0, 0]], None
+        diagnostics = {"runs": 2, "stability": 1.0, "identical_share": 1.0, "settled": 4}
+        fits = [(10.0, [0, 0, 0, 0]), (11.0, [0, 0, 0, 0])]
+        agreement = community._record_posterior_agreement(
+            diagnostics, {"a": 0, "b": 0, "c": 1, "d": 1}, list("abcd"), fits, None
         )
         self.assertEqual(diagnostics["reported"], community.SBM_MCMC_REPORTED)
         self.assertEqual(diagnostics["identical_share"], 0.0)
         self.assertLess(diagnostics["stability"], 1.0)
+        # The one block of the fits is matched to one of the two reported: the other two channels are unsettled.
+        self.assertEqual(sorted(agreement.channel), [0.0, 0.0, 1.0, 1.0])
+        self.assertEqual(diagnostics["settled"], 2)
+        self.assertIsNone(community._record_posterior_agreement(diagnostics, {}, [], [], None))
 
     def test_sampling_names_what_it_reports_and_rates_only_placed_channels(self) -> None:
         if not HAS_GRAPH_TOOL:
@@ -149,6 +154,192 @@ class FitAgreementTests(TestCase):
     def test_a_block_model_of_no_channel_is_empty(self) -> None:
         self.assertEqual(community.detect_sbm(nx.DiGraph(), "viridis", "NESTED"), ({}, {}, None))
         self.assertEqual(community.detect_sbm_assortative(nx.DiGraph(), "viridis"), ({}, {}, None))
+
+
+class AssignmentStabilityTests(TestCase):
+    """Where the seeded fits agree with the reported partition: channel by channel, community by community."""
+
+    REPORTED = [0, 0, 0, 1, 1, 1]
+    MOVED = [0, 0, 0, 1, 1, 0]  # the last channel in the other community
+
+    def test_a_channel_is_rated_by_the_fits_that_keep_it_in_its_community(self) -> None:
+        # One fit moves the third channel to the other community; the other repeats the partition.
+        channel, community_stability = community._assignment_stability(
+            self.REPORTED, [[0, 0, 1, 1, 1, 1], self.REPORTED]
+        )
+        self.assertEqual(channel, [1.0, 1.0, 0.5, 1.0, 1.0, 1.0])
+        # Jaccard with the most similar community of each fit: 2/3 and 1 for the first, 3/4 and 1 for the second.
+        self.assertAlmostEqual(community_stability[0], (2 / 3 + 1) / 2)
+        self.assertAlmostEqual(community_stability[5], (3 / 4 + 1) / 2)
+        self.assertEqual(community_stability[0], community_stability[2])  # one figure per community
+
+    def test_community_ids_mean_nothing_across_fits(self) -> None:
+        channel, community_stability = community._assignment_stability(self.REPORTED, [[7, 7, 7, 3, 3, 3]])
+        self.assertEqual((channel, community_stability), ([1.0] * 6, [1.0] * 6))
+
+    def test_a_community_the_fits_split_keeps_the_larger_part(self) -> None:
+        channel, community_stability = community._assignment_stability([0, 0, 0, 0, 0], [[4, 4, 4, 9, 9]])
+        self.assertEqual(channel, [1.0, 1.0, 1.0, 0.0, 0.0])
+        self.assertEqual(community_stability, [0.6] * 5)
+
+    def test_nothing_to_rate_without_another_fit(self) -> None:
+        self.assertEqual(community._assignment_stability(self.REPORTED, []), ([], []))
+        diagnostics: dict = {}
+        community._select_best_run([(1.0, self.REPORTED)], objective="quality", diagnostics_out=diagnostics)
+        self.assertEqual(
+            {key: diagnostics[key] for key in ("compared", "settled", "split_half", "split_half_settled")},
+            {"compared": 6, "settled": None, "split_half": None, "split_half_settled": None},
+        )
+
+    def test_two_halves_of_the_fits_can_disagree_only_where_channels_are_unsettled(self) -> None:
+        # The even-numbered fits found the reported partition, the odd-numbered ones move its last channel.
+        runs = [(1.0, self.REPORTED), (0.9, self.MOVED), (0.5, self.REPORTED), (0.4, self.MOVED), (0.3, self.REPORTED)]
+        diagnostics: dict = {}
+        agreements: list = []
+        best = community._select_best_run(
+            runs, objective="quality", diagnostics_out=diagnostics, agreement_out=agreements
+        )
+        self.assertEqual(best, 0)
+        self.assertEqual(agreements[0].channel, [1.0, 1.0, 1.0, 1.0, 1.0, 0.5])
+        self.assertEqual((diagnostics["compared"], diagnostics["settled"]), (6, 5))
+        self.assertEqual(diagnostics["settled_at"], community.SETTLED_STABILITY)
+        self.assertLess(diagnostics["split_half"], 1.0)
+        self.assertEqual(diagnostics["split_half_settled"], 1.0)
+
+    def test_the_halves_keep_their_lowest_description_length(self) -> None:
+        # Even-numbered fits: 1.0 and 9.0; odd-numbered: 2.0 and 8.0. Only the 9.0 holds another partition.
+        runs = [(1.0, self.MOVED), (2.0, self.MOVED), (9.0, self.REPORTED), (8.0, self.MOVED)]
+        diagnostics: dict = {}
+        community._select_best_run(runs, objective="nats", minimise=True, diagnostics_out=diagnostics)
+        self.assertEqual(diagnostics["split_half"], 1.0)  # lowest of each half: 1.0 and 2.0
+        diagnostics = {}
+        community._select_best_run(runs, objective="quality", diagnostics_out=diagnostics)
+        self.assertLess(diagnostics["split_half"], 1.0)  # highest of each half: 9.0 and 8.0
+
+    def test_every_best_of_n_detector_rates_the_channels_with_a_tie(self) -> None:
+        tokens = ["LEIDEN", "LEIDEN_DIRECTED", "LOUVAIN", "LEIDEN_CPM(resolution=0.5)"]
+        if HAS_GRAPH_TOOL:
+            tokens += ["SBM(mode=FLAT)", "SBM_ASSORTATIVE", "SBM_ASSORTATIVE(refine=MCMC)"]
+        for token in tokens:
+            graph = two_blocs_and_leftovers()
+            (instance,) = parse_strategies([token])
+            stability = community.AssignmentStability()
+            with self.subTest(token):
+                community_map, _palette = community.detect(
+                    instance, "viridis", graph, {n: {"data": {}} for n in graph}, stability_out=stability
+                )
+                self.assertEqual(sorted(stability.channels), list("abcdef"))
+                self.assertTrue(all(0.0 <= value <= 1.0 for value in stability.channels.values()))
+                # One figure per community holding a channel with a tie; none for the residual one.
+                self.assertEqual(set(stability.communities), {community_map[node] for node in "abcdef"})
+
+    def test_a_deterministic_strategy_rates_nothing(self) -> None:
+        graph = two_blocs_and_leftovers()
+        stability = community.AssignmentStability()
+        community.detect("KCORE", "viridis", graph, {n: {"data": {}} for n in graph}, stability_out=stability)
+        self.assertEqual((stability.channels, stability.communities), ({}, {}))
+
+    def test_a_single_fit_rates_nothing(self) -> None:
+        graph = two_blocs_and_leftovers()
+        stability = community.AssignmentStability()
+        with mock.patch.object(community, "LEIDEN_RUNS", 1):
+            community.detect_leiden(graph, "viridis", stability_out=stability)
+        self.assertEqual(stability.channels, {})
+
+    def test_the_temporal_detector_rates_each_period(self) -> None:
+        periods = {"2023": two_blocs_and_leftovers(), "2024": two_blocs_and_leftovers()}
+        periods["2024"].remove_node("lone2")
+        stability: dict = {}
+        with mock.patch.object(community, "LEIDEN_RUNS", 4):
+            per_period, _plurality, _palette = community.detect_leiden_temporal(
+                periods, "viridis", 0.5, 1.0, stability_out=stability
+            )
+        self.assertEqual(sorted(stability), ["2023", "2024"])
+        for key, graph in periods.items():
+            self.assertEqual(set(stability[key].channels), set(graph), key)
+            self.assertLessEqual(set(stability[key].communities), set(per_period[key].values()), key)
+
+    def test_it_reaches_the_channels_and_the_community_table(self) -> None:
+        graph = two_blocs_and_leftovers()
+        channel_dict = {node: {"data": {}} for node in graph}
+        stability = community.AssignmentStability(
+            channels=dict.fromkeys("abc", 1.0) | dict.fromkeys("def", 0.5), communities={1: 0.9, 2: 0.4}
+        )
+        fit = {"runs": 100, "settled": 3, "compared": 6}
+        community.write_assignment_stability(graph, channel_dict, "leiden", stability, fit)
+        key = community.assignment_stability_key("leiden")
+        self.assertEqual(key, "assignment_stability_leiden")
+        self.assertEqual(channel_dict["d"]["data"][key], 0.5)
+        self.assertNotIn(key, channel_dict["lone1"]["data"])
+
+        labels = (
+            dict.fromkeys("abc", "1-leiden") | dict.fromkeys("def", "2-leiden") | dict.fromkeys(TIE_LESS, "3-leiden")
+        )
+        nodes = [{"id": n, "label": n, "communities": {"leiden": labels[n]}, **channel_dict[n]["data"]} for n in graph]
+        groups = {
+            "leiden": {
+                "groups": [
+                    ("1", 3, "1-leiden", "#ff0000"),
+                    ("2", 3, "2-leiden", "#00ff00"),
+                    ("3", 3, "3-leiden", "#0000ff"),
+                ]
+            }
+        }
+        graph_data = {"nodes": nodes, "edges": []}
+        with mock.patch.object(community_stats, "_modularity_significance", return_value={}):
+            entry = community_stats.compute_community_metrics(graph_data, groups, graph, ["leiden"])["strategies"][
+                "leiden"
+            ]
+        self.assertEqual([row["metrics"]["stability"] for row in entry["rows"]], [0.9, 0.4, None])
+        self.assertEqual(entry["fit"], fit)
+
+        headers, rows = exporter.channel_table(graph_data, [], ["leiden"])
+        column = headers.index("Assignment stability: Leiden")
+        by_channel = {row[headers.index("Channel")]: row[column] for row in rows}
+        self.assertEqual((by_channel["a"], by_channel["d"], by_channel["lone1"]), (1.0, 0.5, None))
+
+    def test_nothing_is_written_without_a_rated_channel(self) -> None:
+        graph = two_blocs_and_leftovers()
+        channel_dict = {node: {"data": {}} for node in graph}
+        community.write_assignment_stability(graph, channel_dict, "kcore", community.AssignmentStability())
+        community.write_assignment_stability(graph, channel_dict, "kcore", None)
+        self.assertNotIn(community.COMMUNITY_STABILITY_KEY, graph.graph)
+        self.assertEqual(channel_dict["a"]["data"], {})
+        nodes = [{"id": n, "label": n, "communities": {"kcore": "1-kcore"}} for n in graph]
+        groups = {"kcore": {"groups": [("1", len(nodes), "1-kcore", "#ff0000")]}}
+        entry = community_stats.compute_community_metrics({"nodes": nodes, "edges": []}, groups, graph, ["kcore"])
+        self.assertNotIn("stability", entry["strategies"]["kcore"]["rows"][0]["metrics"])
+        self.assertNotIn("fit", entry["strategies"]["kcore"])
+
+    def test_the_run_log_and_the_parameters_page_say_how_settled_the_partition_is(self) -> None:
+        fit = {
+            "runs": 100,
+            "stability": 0.853,
+            "compared": 377,
+            "settled": 340,
+            "settled_at": 0.75,
+            "split_half": 0.9321,
+            "split_half_settled": 1.0,
+        }
+        self.assertEqual(
+            _fit_summary_text(fit),
+            "best of 100 fits, stability 0.85; 340 of 377 channels settled; split-half 0.93 (1.00 on the settled)",
+        )
+        self.assertEqual(_fit_summary_text({}), "")
+        self.assertEqual(_fit_summary_text({"runs": 1, "stability": None, "settled": None}), "best of 1 fits")
+        text = parameters._settled_text(fit, unit="channels")
+        self.assertIn("340 of 377 channels settled (at least 0.75 of the other fits", text)
+        self.assertIn("split-half = 0.9321", text)
+        self.assertIn("1 over the settled channels", text)
+        self.assertEqual(parameters._settled_text({"runs": 1}, unit="channels"), "")
+
+    def test_the_new_columns_are_described(self) -> None:
+        described = data_dictionary.describe_column(
+            data_dictionary.column_key(community.assignment_stability_display_label("leiden_directed")),
+            "nodes.csv",
+        )
+        self.assertIn("seeded fits", described)
+        self.assertIn("Jaccard", data_dictionary.describe_column("stability", "community_table.xlsx", "Communities"))
 
 
 class ModularityNullTests(TestCase):

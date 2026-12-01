@@ -723,8 +723,30 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
                 f"; stability = {format_value(fit['stability'])} (mean Adjusted Rand Index of the other fits to the "
                 "reported partition, over the channels with a tie — 1 = every fit found it)"
             )
+        fit_text += _settled_text(fit, unit="channel-period pairs" if inst.name == "LEIDEN_TEMPORAL" else "channels")
         parts.append(fit_text)
     return "; ".join(parts) or "—"
+
+
+def _settled_text(fit: dict[str, Any], *, unit: str) -> str:
+    """The settled channels and the split-half check of one fit summary (``community.detect``'s
+    ``diagnostics_out``), as a continuation of its PARAMETERS.md sentence; empty when the summary has neither."""
+    text = ""
+    if isinstance(fit.get("settled"), numbers.Real):
+        level = format_value(fit.get("settled_at"))
+        text += (
+            f"; {format_value(fit['settled'])} of {format_value(fit.get('compared'))} {unit} settled (at least "
+            f"{level} of the other fits put them in the community reported for them)"
+        )
+    if isinstance(fit.get("split_half"), numbers.Real):
+        text += (
+            f"; split-half = {format_value(fit['split_half'])} (Adjusted Rand Index between the best fit of the "
+            "even-numbered fits and of the odd-numbered ones — 1 = half the fits, with other seeds, report the "
+            "same partition)"
+        )
+        if isinstance(fit.get("split_half_settled"), numbers.Real):
+            text += f", {format_value(fit['split_half_settled'])} over the settled {unit}"
+    return text
 
 
 def _community_rows(opts: Any, facts: RunFacts) -> list[Row]:

@@ -8,6 +8,7 @@ from typing import Any
 from django.db.models import Count, F, Q, QuerySet
 
 from network.community import (
+    COMMUNITY_STABILITY_KEY,
     MODULARITY_RESOLUTION,
     UNDIRECTED_BASIS_STRATEGIES,
     best_louvain_modularity,
@@ -1163,6 +1164,11 @@ def _compute_strategy_entry(
 
     The modularity is also tested against random graphs with the same degrees and strengths
     (:func:`_modularity_significance`; ``null_cache`` shares the random graphs across strategies).
+
+    A best-of-N strategy also carries what its seeded fits left on ``graph.graph[COMMUNITY_STABILITY_KEY]``
+    (:func:`network.community.write_assignment_stability`): each community's ``stability`` among its row
+    metrics — its mean Jaccard similarity with the most similar community of each other fit — and the fit
+    summary as ``fit`` on the entry. Absent for a deterministic strategy.
     """
     label_to_nodes: dict[str, set[str]] = defaultdict(set)
     for node in graph_data["nodes"]:
@@ -1180,10 +1186,12 @@ def _compute_strategy_entry(
     undirected_basis = canonical_strategy_key(strategy_key) in UNDIRECTED_BASIS_STRATEGIES
     mod_graph: "nx.DiGraph | nx.Graph" = to_undirected_sum(det_graph) if undirected_basis else det_graph
     dead_leaves = dead_leaf_ids(graph)
+    fit_stability = (graph.graph.get(COMMUNITY_STABILITY_KEY) or {}).get(strategy_key) or {}
+    community_stability = fit_stability.get("communities") or {}
 
     rows = []
     for group in strategy_data["groups"]:
-        _community_id, _count, label, _hex_color = group
+        community_id, _count, label, _hex_color = group
         nodes_set = label_to_nodes.get(str(label), set())
         metrics = (
             _subgraph_metrics(nodes_set, graph, mod_graph, dead_leaves)
@@ -1216,6 +1224,9 @@ def _compute_strategy_entry(
             ),
             key=lambda c: c["label"].lower(),
         )
+        if fit_stability:
+            # None for the residual community of the channels without a tie: the fits are not compared on them.
+            metrics["stability"] = community_stability.get(int(community_id)) if str(community_id).isdigit() else None
         rows.append({"group": group, "node_count": len(nodes_set), "metrics": metrics, "channels": channels})
 
     modularity = None
@@ -1266,6 +1277,8 @@ def _compute_strategy_entry(
         "mean_ei_index": mean_ei_index,
         "rows": rows,
     }
+    if fit_stability.get("fit"):
+        entry["fit"] = fit_stability["fit"]
     if modularity is not None and canonical_strategy_key(strategy_key) in MODULARITY_SIGNIFICANCE_STRATEGIES:
         with _swallow_metric(f"modularity significance (strategy {strategy_key})", ValueError):
             entry.update(

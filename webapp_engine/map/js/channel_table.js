@@ -40,6 +40,7 @@ var COL_TOOLTIPS = {
     "alternative_share": "Alternative link share: share of the channel's links pointing to alternative platforms; a lower bound while sites stay uncategorised",
     "diffusion_lag": "Diffusion lag (median hours): typical delay between original post and this channel's forward — median, not mean, because forwarding lags are heavy-tailed. Low → early adopter, high → late amplifier; no value for channels with no dated forwards.",
     "sbm_confidence": "Assignment confidence (0–1): share of the block model's sampled fits that put the channel in the reported block; low → the channel's structural role is ambiguous",
+    "assignment_stability": "Assignment stability (0–1): share of the method's other seeded fits that put the channel in the community reported for it; 1 → every fit agrees, below 0.75 → the method does not settle where the channel belongs. No value for a channel without a tie",
     "environment_depth": "Environment depth: citation steps from the studied channels — 0 for a studied channel, k for a channel of their environment reached k steps out, 1 for a channel that is only cited",
 };
 
@@ -47,10 +48,10 @@ var COL_TOOLTIPS = {
 // column key (e.g. "diffusion_lag_window_60", "within_module_z_basis_leiden_directed").
 // canonicalKey strips that suffix back to the base so column grouping and tooltips still match;
 // it mirrors network.measures._registry.canonical_measure_key. (Longest-first so the most specific
-// base wins; these are the numeric measure keys that can carry a suffix. "sbm_confidence" is not a
-// measure — it is the SBM(refine=MCMC) companion column — but its suffixed keys canonicalise the
-// same way for tooltip lookup.)
-var PARAM_BASE_KEYS = ["within_module_z", "participation_weighted", "participation", "diffusion_lag", "sbm_confidence"]
+// base wins; these are the numeric measure keys that can carry a suffix. "sbm_confidence" and
+// "assignment_stability" are not measures — they are companion columns of a community column — but
+// their suffixed keys canonicalise the same way for tooltip lookup.)
+var PARAM_BASE_KEYS = ["within_module_z", "participation_weighted", "participation", "diffusion_lag", "sbm_confidence", "assignment_stability"]
     .sort(function(a, b) { return b.length - a.length; });
 
 function canonicalKey(key) {
@@ -197,6 +198,15 @@ function _render(d) {
     // assortative SBM): one numeric column per instance whose nodes actually carry the suffixed
     // sbm_confidence_* attribute. Mirrors sbm_confidence_key / sbm_confidence_display_label in
     // network/community.py.
+    // Assignment-stability companions: one numeric column per strategy whose nodes carry the
+    // assignment_stability_<partition key> attribute (every best-of-N method). Mirrors
+    // assignment_stability_key / assignment_stability_display_label in network/community.py.
+    var stabilityCols = [];
+    Object.keys(communities.strategies).forEach(function(s) {
+        var key = "assignment_stability_" + s;
+        if (!nodes.some(function(n) { return n[key] !== null && n[key] !== undefined; })) return;
+        stabilityCols.push({ key: key, label: "Assignment stability: " + strategy_label(s) });
+    });
     var confCols = [];
     Object.keys(communities.strategies).forEach(function(s) {
         var canon = canonical_strategy_key(s);
@@ -234,6 +244,7 @@ function _render(d) {
     contentCols.forEach(function(m) { cols.push({ key: m[0], label: m[1], group: "content", isBase: false }); });
     linkCols.forEach(function(m) { cols.push({ key: m[0], label: m[1], group: "links", isBase: false }); });
     otherCols.forEach(function(m) { cols.push({ key: m[0], label: m[1], group: "other", isBase: false }); });
+    stabilityCols.forEach(function(c) { cols.push({ key: c.key, label: c.label, group: "assignment_stability", isBase: false }); });
     confCols.forEach(function(c) { cols.push({ key: c.key, label: c.label, group: "sbm_confidence", isBase: false }); });
 
     // Heatmap ranges

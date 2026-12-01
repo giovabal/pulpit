@@ -733,6 +733,12 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "communities": (
         (r"channels", "Number of channels in the community."),
         (
+            r"stability",
+            "How far the method's other seeded fits reproduce the community: its mean Jaccard similarity with the "
+            "most similar community of each fit (1 when every fit found it whole). Empty for a label group, the "
+            "k-core shells and the community of the channels without a tie.",
+        ),
+        (
             r"reciprocity",
             "Share of the ties inside the community that are returned (channels that are only cited left out).",
         ),
@@ -1493,6 +1499,12 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
         "The channel's role in its community, from its z-score and participation (Guimerà & Amaral 2005).",
     ),
     (r".*confidence.*", "Share of the SBM posterior samples that put the channel in the community reported for it."),
+    (
+        r"assignment_stability_.+",
+        "Share of the method's other seeded fits that put the channel in the community reported for it, each fit's "
+        "communities first matched to the reported ones by largest overlap: 1 when every fit agrees; under 0.75 "
+        "the method does not settle where the channel belongs. Empty for a channel without a tie.",
+    ),
     (r"z_vs_.+", "z-score of the statistic against the baseline the column is named after."),
     (r"p_vs_.+", "p-value of the statistic against the baseline the column is named after."),
     (r"top_?10(_pct)?_share", "Share of the replies written by the most active 10% of the commenting accounts."),

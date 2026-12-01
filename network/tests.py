@@ -2608,7 +2608,9 @@ class DetectDispatcherTests(TestCase):
 
         mock_detect.return_value = ({}, {})
         detect("LEIDEN", "palette", self.graph, self.channel_dict)
-        mock_detect.assert_called_once_with(self.graph, "palette", reverse=False, diagnostics_out=None)
+        mock_detect.assert_called_once_with(
+            self.graph, "palette", reverse=False, diagnostics_out=None, stability_out=None
+        )
 
     @patch("network.community.detect_louvain")
     def test_louvain_strategy_calls_detect_louvain(self, mock_detect: MagicMock) -> None:
@@ -2616,7 +2618,9 @@ class DetectDispatcherTests(TestCase):
 
         mock_detect.return_value = ({}, {})
         detect("LOUVAIN", "palette", self.graph, self.channel_dict)
-        mock_detect.assert_called_once_with(self.graph, "palette", reverse=False, diagnostics_out=None)
+        mock_detect.assert_called_once_with(
+            self.graph, "palette", reverse=False, diagnostics_out=None, stability_out=None
+        )
 
     @patch("network.community.detect_labelgroup")
     def test_labelgroup_strategy_dispatches_to_detect_labelgroup(self, mock_detect: MagicMock) -> None:
@@ -2752,8 +2756,10 @@ class TemporalPrecomputeTests(TestCase):
 
         (key,) = [inst.key for inst in temporal_instances]
         self.assertEqual(key, "leiden_temporal_interslice_1_0")  # bare token: γ auto, not in the key
-        per_year, plurality, palette, slice_resolutions, fit = results[key]
+        per_year, plurality, palette, slice_resolutions, fit, stability = results[key]
         self.assertEqual(set(per_year), {"2023", "2024"})  # period keys
+        # Where the runs agree, period by period: every channel of a slice is rated.
+        self.assertEqual({k: set(v.channels) for k, v in stability.items()}, {k: set(v) for k, v in per_year.items()})
         # The multislice fit summary: best of LEIDEN_RUNS runs, plus the absolute identity-link weight.
         self.assertEqual(fit["runs"], LEIDEN_RUNS)
         self.assertGreater(fit["interslice_weight"], 0.0)
@@ -2872,6 +2878,7 @@ class CpmResolutionCommandTests(TestCase):
                 {1: (255, 0, 0)},
                 {"2023": 0.11, "2024": 0.22},
                 {"runs": 3, "stability": 0.9, "interslice_weight": 0.05},
+                {},
             )
         }
         options = {"community_palette": "P", "community_palette_reversed": False, "community_backbone_alpha": 0.0}
