@@ -9145,16 +9145,16 @@ class ModularitySignificanceTests(TestCase):
         graph = self._ring_of_cliques()
         cache: dict = {}
         with patch.object(cs, "_null_modularities", wraps=cs._null_modularities) as spy:
-            cs._modularity_significance(0.5, graph, directed=False, cache=cache)
-            cs._modularity_significance(0.4, graph, directed=False, cache=cache)
-            cs._modularity_significance(0.4, graph, directed=True, cache=cache)
+            cs._modularity_significance(graph, directed=False, cache=cache)
+            cs._modularity_significance(graph, directed=False, cache=cache)
+            cs._modularity_significance(graph, directed=True, cache=cache)
         self.assertEqual(spy.call_count, 2)  # one null per (graph, objective)
 
     def test_too_small_a_graph_has_no_test(self) -> None:
-        from network.community_stats import _modularity_significance
+        from network.community_stats import MODULARITY_SIGNIFICANCE_KEYS, _modularity_significance
 
-        result = _modularity_significance(0.5, nx.DiGraph([("a", "b")]), directed=True, cache={})
-        self.assertEqual(result, {"modularity_z": None, "modularity_p": None, "modularity_null_mean": None})
+        result = _modularity_significance(nx.DiGraph([("a", "b")]), directed=True, cache={})
+        self.assertEqual(result, dict.fromkeys(MODULARITY_SIGNIFICANCE_KEYS))
 
 
 class PartitionComparisonIsolatesTests(TestCase):

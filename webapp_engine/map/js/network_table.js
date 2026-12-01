@@ -189,8 +189,10 @@ function _significance_cell(test) {
 
 var STRATEGY_COL_TOOLTIPS = {
     "Modularity": "Newman & Girvan (2004): share of the ties that fall within communities minus the share expected at random. Range −0.5–1. A high value alone is not evidence of communities — sparse random networks reach 0.3–0.8 too (Guimerà et al. 2004); read it with the z column.",
-    "Modularity z": "How many standard deviations this modularity lies above the best modularity Leiden reaches on random networks with the same in/out-degrees and strengths but no community structure. Large and positive → real community structure; near 0 or negative → no more modular than chance. Shown for the modularity-maximising methods (Leiden, Leiden directed, Louvain) only.",
-    "p (random)": "One-sided Monte-Carlo p-value of the modularity against those random networks: (number of random networks at least as modular + 1) / (random networks + 1). Its floor is set by the number of random networks.",
+    "Random networks": "Best modularity the method's optimiser reaches on random networks, mean ± standard deviation. Each keeps every channel's in- and out-degree, its mutual and one-way ties and its weights, dealt as the channel deals them among more and less cited channels; only who is tied to whom is redrawn. Shown for the modularity-maximising methods (Leiden, Leiden directed, Louvain) only.",
+    "Excess": "Best modularity the optimiser reaches on this network minus the random networks' mean, both with the same number of runs: how much more modular the network is than chance makes it. The steadiest reading of the test. The partition reported in the Modularity column is the best of many more runs, so its value can be a little higher.",
+    "Modularity z": "The excess in standard deviations of the random networks, ± its standard error (the deviation is itself estimated from a limited number of networks, so a large z is known to about a tenth of itself). Large and positive → real community structure; near 0 or negative → no more modular than chance.",
+    "p (random)": "One-sided Monte-Carlo p-value: (number of random networks at least as modular as this one + 1) / (random networks + 1). Its floor is set by the number of random networks.",
     "Inter-community ratio": "Share of all directed ties whose two channels belong to different communities. 0 = every tie internal; 1 = every tie crosses a community boundary. High values indicate a fragmented, competitive structure.",
     "Mean E-I index": "Weighted mean of community E-I indices (Krackhardt & Stern 1988): (external − internal) / (external + internal) per community, aggregated by connection volume. Range −1 (fully cohesive) to +1 (fully competitive).",
 };
@@ -309,7 +311,7 @@ function _render_modularity(data) {
     table.className = "table table-sm table-hover table-fit sortable";
     var thead = document.createElement("thead");
     var htr = document.createElement("tr");
-    ["Method", "Modularity", "Modularity z", "p (random)", "Inter-community ratio", "Mean E-I index"].forEach(function(lbl, i) {
+    ["Method", "Modularity", "Random networks", "Excess", "Modularity z", "p (random)", "Inter-community ratio", "Mean E-I index"].forEach(function(lbl, i) {
         var th = document.createElement("th");
         th.scope = "col";
         if (i > 0) th.className = "number";
@@ -340,9 +342,17 @@ function _render_modularity(data) {
             td2.appendChild(inner);
             td2.setAttribute("data-sort-value", row.modularity);
         } else { td2.textContent = row.modularity; }
+        var tdNull = document.createElement("td");
+        tdNull.className = "number";
+        tdNull.textContent = row.modularity_null || MISSING;
+        var tdExcess = document.createElement("td");
+        tdExcess.className = "number";
+        tdExcess.textContent = row.modularity_excess || MISSING;
+        if (!isNil(row.modularity_excess_value)) tdExcess.setAttribute("data-sort-value", row.modularity_excess_value);
         var tdZ = document.createElement("td");
         tdZ.className = "number";
         tdZ.textContent = row.modularity_z || MISSING;
+        if (!isNil(row.modularity_z_value)) tdZ.setAttribute("data-sort-value", row.modularity_z_value);
         var tdP = document.createElement("td");
         tdP.className = "number";
         tdP.textContent = row.modularity_p || MISSING;
@@ -354,6 +364,8 @@ function _render_modularity(data) {
         td4.textContent = row.mean_ei || MISSING;
         tr.appendChild(td1);
         tr.appendChild(td2);
+        tr.appendChild(tdNull);
+        tr.appendChild(tdExcess);
         tr.appendChild(tdZ);
         tr.appendChild(tdP);
         tr.appendChild(td3);

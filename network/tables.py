@@ -10,7 +10,12 @@ from django.template.loader import render_to_string
 
 from network import label_mixing, mrqap, pages
 from network.community import labelgroup_display_labels, strategy_display_label
-from network.community_stats import PARTITION_COMPARISON_METRICS, SIGNIFICANCE_COLUMNS, network_summary_rows
+from network.community_stats import (
+    MODULARITY_SIGNIFICANCE_KEYS,
+    PARTITION_COMPARISON_METRICS,
+    SIGNIFICANCE_COLUMNS,
+    network_summary_rows,
+)
 from network.exporter import channel_table, community_value
 from network.parameters import PARAMETERS_FILENAME
 from network.publication import robots_content
@@ -273,13 +278,26 @@ def write_network_metrics_json(
         icr = entry.get("inter_community_edge_ratio") if entry else None
         mei = entry.get("mean_ei_index") if entry else None
         mod_z = entry.get("modularity_z") if entry else None
+        mod_z_se = entry.get("modularity_z_se") if entry else None
         mod_p = entry.get("modularity_p") if entry else None
+        null_mean = entry.get("modularity_null_mean") if entry else None
+        null_sd = entry.get("modularity_null_sd") if entry else None
+        excess = entry.get("modularity_excess") if entry else None
         modularity_rows.append(
             {
                 "strategy": strategy_key,
                 "modularity": _fmt(mod) if mod is not None else "—",
-                "modularity_z": _fmt(mod_z, 1) if mod_z is not None else "—",
-                "modularity_p": _fmt(mod_p, 3) if mod_p is not None else "—",
+                # The random graphs' best modularity, mean ± sd, and how far the data's best lies above it.
+                "modularity_null": f"{_fmt(null_mean)} ± {_fmt(null_sd)}" if null_mean is not None else "—",
+                "modularity_excess": _fmt(excess) if excess is not None else "—",
+                "modularity_excess_value": excess,
+                "modularity_z": (
+                    (_fmt(mod_z, 1) + (f" ± {_fmt(mod_z_se, 1)}" if mod_z_se is not None else ""))
+                    if mod_z is not None
+                    else "—"
+                ),
+                "modularity_z_value": mod_z,
+                "modularity_p": _fmt(mod_p, 4) if mod_p is not None else "—",
                 "inter_community_ratio": _fmt(icr) if icr is not None else "—",
                 "mean_ei": _fmt(mei) if mei is not None else "—",
             }
@@ -313,6 +331,22 @@ def write_network_table_html(
         seo=seo,
         project_title=project_title,
     )
+
+
+#: Columns of the network workbook's ``Modularity`` sheet.
+MODULARITY_SHEET_HEADERS = [
+    "Method",
+    "Modularity",
+    "Tested modularity",
+    "Random-graph modularity",
+    "Random-graph SD",
+    "Excess modularity",
+    "Modularity z",
+    "z standard error",
+    "p (vs random graphs)",
+    "Inter-community ratio",
+    "Mean E-I index",
+]
 
 
 def write_network_table_xlsx(
@@ -366,7 +400,12 @@ def write_network_table_xlsx(
                 [
                     strategy_display_label(strategy_key),
                     entry.get("modularity"),
+                    entry.get("modularity_tested"),
+                    entry.get("modularity_null_mean"),
+                    entry.get("modularity_null_sd"),
+                    entry.get("modularity_excess"),
                     entry.get("modularity_z"),
+                    entry.get("modularity_z_se"),
                     entry.get("modularity_p"),
                     entry.get("inter_community_edge_ratio"),
                     entry.get("mean_ei_index"),
@@ -377,7 +416,7 @@ def write_network_table_xlsx(
     _table_sheet(
         wb,
         "Modularity",
-        ["Method", "Modularity", "Modularity z", "p (vs random graphs)", "Inter-community ratio", "Mean E-I index"],
+        MODULARITY_SHEET_HEADERS,
         [(period, _modularity_rows(ctd)) for period, ctd in periods],
     )
 
@@ -682,8 +721,8 @@ def write_community_metrics_json(
             strategy_entry["rows"] = rows_out
             mod = entry.get("modularity")
             strategy_entry["modularity"] = round(mod, 6) if mod is not None else None
-            strategy_entry["modularity_z"] = entry.get("modularity_z")
-            strategy_entry["modularity_p"] = entry.get("modularity_p")
+            for key in MODULARITY_SIGNIFICANCE_KEYS:
+                strategy_entry[key] = entry.get(key)
             if entry.get("fit"):
                 strategy_entry["fit"] = entry["fit"]
             icr = entry.get("inter_community_edge_ratio")

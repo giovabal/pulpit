@@ -445,7 +445,10 @@ function _render(d) {
         var modStr = (stratData.modularity !== null && stratData.modularity !== undefined) ?
             " Network modularity Q = " + sigFig(stratData.modularity, 3) +
             ((stratData.modularity_z !== null && stratData.modularity_z !== undefined) ?
-                " (z = " + sigFig(stratData.modularity_z, 3) + " against random networks with the same degrees" +
+                " (" + (isNil(stratData.modularity_excess) ? "" : sigFig(stratData.modularity_excess, 3) +
+                    " above random networks with the same degrees, reciprocity and weights: ") +
+                "z = " + sigFig(stratData.modularity_z, 3) +
+                (isNil(stratData.modularity_z_se) ? "" : " ± " + sigFig(stratData.modularity_z_se, 2)) +
                 (isNil(stratData.modularity_p) ? "" : ", " + pText(stratData.modularity_p)) + ")" : "") + "." : "";
         stratNote.textContent = fmtInt(nComm) + " " + (nComm === 1 ? "community" : "communities") + "." + modStr +
             _fitNote(stratData.fit) +

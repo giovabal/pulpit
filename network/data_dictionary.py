@@ -640,13 +640,36 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "channels' strengths give by chance.",
         ),
         (
+            r"tested_modularity",
+            "The best modularity the method's optimiser finds on the graph with the few runs the significance test "
+            "gives the data and each random graph alike; a little under the reported partition's, the best of many "
+            "more. Given, like the next five columns, for the methods that maximise modularity (Leiden, Leiden "
+            "directed, Louvain).",
+        ),
+        (
+            r"random_graph_modularity",
+            "Mean of the best modularity found on the random graphs of the test, which keep every channel's "
+            "degrees, its mutual and one-way ties and its weights and redraw only who is tied to whom.",
+        ),
+        (r"random_graph_sd", "Standard deviation of the best modularity over those random graphs."),
+        (
+            r"excess_modularity",
+            "Tested modularity minus the random graphs' mean: how much more modular the network is than chance "
+            "makes it, in modularity units. The steadiest reading of the test.",
+        ),
+        (
             r"modularity_z",
-            "z-score of Q against the best modularity found on random graphs keeping every channel's in- and "
-            "out-strength; given for the methods that maximise modularity (Leiden, Leiden directed, Louvain).",
+            "The excess in random-graph standard deviations. Read it with its standard error: a large z is known "
+            "to about a tenth of itself.",
+        ),
+        (
+            r"z_standard_error",
+            "Standard error of the z-score, which comes from estimating the standard deviation on a limited "
+            "number of random graphs: √(1/K + z² / (2(K − 1))).",
         ),
         (
             r"p_vs_random_graphs",
-            "Share of those random graphs whose best modularity reaches the observed Q (one-sided, add-one corrected).",
+            "Share of those random graphs whose best modularity reaches the tested one (one-sided, add-one corrected).",
         ),
         (r"inter_community_ratio", "Share of the ties that join channels of two different communities."),
         (
@@ -1267,7 +1290,7 @@ COLUMNS: dict[str, str] = {
     "method_b": "The second of the two grouping methods compared.",
     "index": "The partition-comparison index of the row: ARI, AMI, NMI or VI.",
     "modularity": "Modularity of the method's partition: how much more the ties stay inside communities than chance.",
-    "modularity_z": "z-score of the modularity against the best modularity of random graphs with the same tie strengths.",
+    "modularity_z": "z-score of the graph's best modularity against that of random graphs with the same degrees, reciprocity and weights.",
     "p_vs_random_graphs": "Share of those random graphs whose best modularity reaches the observed one.",
     "inter_community_ratio": "Share of the ties that join channels of two different communities.",
     "mean_e_i_index": "Mean E-I index of the communities, weighted by their ties: −1 closed, +1 open.",

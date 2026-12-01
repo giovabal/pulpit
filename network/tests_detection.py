@@ -17,7 +17,11 @@ from network.management.commands.structural_analysis import Command, _fit_summar
 from network.measures import parse_measures
 from network.measures._base import compute_neighbour_community_participation
 from network.measures._centrality import apply_in_degree_centrality, apply_module_role, apply_out_degree_centrality
-from network.robustness.null_model import rewire_strength_preserving
+from network.robustness.null_model import (
+    MUTUAL_WEIGHT_CLASSES,
+    rewire_profile_preserving,
+    rewire_reciprocity_preserving,
+)
 from network.utils import has_tie
 from webapp.models import Message, MessagePicture, MessageVideo
 from webapp.test_helpers import make_channel, make_label
@@ -342,48 +346,186 @@ class AssignmentStabilityTests(TestCase):
         self.assertIn("Jaccard", data_dictionary.describe_column("stability", "community_table.xlsx", "Communities"))
 
 
-class ModularityNullTests(TestCase):
-    """The random graphs of the modularity test keep the data's weights, and Louvain is tested against Louvain."""
+def with_returned_ties(graph: nx.DiGraph, share: float, seed: int, factor: float = 3.0) -> nx.DiGraph:
+    """``graph`` with that share of its one-way ties returned, and both ties of such a pair made heavier: the
+    tie ``factor`` times its weight, the return ``factor`` times one of the returning channel's own weights (so
+    every weight differs a little from the others and a channel's weights stay on its own scale)."""
+    rng = np.random.default_rng(seed)
+    out = graph.copy()
+    for source, target, data in list(graph.edges(data=True)):
+        if not graph.has_edge(target, source) and rng.random() < share:
+            own = [d["weight"] for _, _, d in graph.out_edges(target, data=True)] or [data["weight"]]
+            out.edges[source, target]["weight"] = factor * data["weight"] * (1 + 0.01 * rng.random())
+            out.add_edge(target, source, weight=factor * float(rng.choice(own)) * (1 + 0.01 * rng.random()))
+    return out
 
-    def test_random_graphs_keep_every_weight_and_each_citing_channels_strength(self) -> None:
-        graph = structureless(1)
-        random_graph = rewire_strength_preserving(
-            graph, weight="weight", rng=np.random.default_rng(1), fit_strengths=False
-        )
-        weights = sorted(data["weight"] for _, _, data in graph.edges(data=True))
-        self.assertEqual(sorted(data["weight"] for _, _, data in random_graph.edges(data=True)), weights)
+
+def mutual_ties(graph: nx.DiGraph, node: str) -> int:
+    return sum(1 for target in graph.successors(node) if target != node and graph.has_edge(target, node))
+
+
+def weights_by_kind(graph: nx.DiGraph, node: str, mutual: bool) -> list[float]:
+    return sorted(
+        data["weight"]
+        for _, target, data in graph.out_edges(node, data=True)
+        if target != node and graph.has_edge(target, node) == mutual
+    )
+
+
+class ProfilePreservingRewiringTests(TestCase):
+    """The random graphs of the modularity test: who is tied to whom is redrawn, every channel's habits are kept."""
+
+    def setUp(self) -> None:
+        self.graph = with_returned_ties(structureless(1), 0.3, seed=1)
+        self.graph.add_edge("0", "0", weight=0.7)
+        self.random_graph = rewire_profile_preserving(self.graph, rng=np.random.default_rng(1))
+
+    def test_degrees_reciprocity_and_each_channels_weights_are_kept(self) -> None:
+        graph, random_graph = self.graph, self.random_graph
         self.assertEqual(dict(random_graph.in_degree()), dict(graph.in_degree()))
         self.assertEqual(dict(random_graph.out_degree()), dict(graph.out_degree()))
-        for node, strength in graph.out_degree(weight="weight"):
-            self.assertAlmostEqual(random_graph.out_degree(node, weight="weight"), strength)
+        for node in graph:
+            self.assertEqual(mutual_ties(random_graph, node), mutual_ties(graph, node), node)
+            for mutual in (True, False):
+                np.testing.assert_allclose(
+                    weights_by_kind(random_graph, node, mutual), weights_by_kind(graph, node, mutual), err_msg=node
+                )
+        self.assertEqual(random_graph.edges["0", "0"]["weight"], 0.7)  # a self-loop stays where it is
         self.assertNotEqual(set(random_graph.edges()), set(graph.edges()))
+
+    def test_the_data_are_left_alone_and_a_seed_repeats_the_draw(self) -> None:
+        before = {(u, v): data["weight"] for u, v, data in self.graph.edges(data=True)}
+        again = rewire_profile_preserving(self.graph, rng=np.random.default_rng(1))
+        self.assertEqual({(u, v): data["weight"] for u, v, data in self.graph.edges(data=True)}, before)
+        self.assertEqual(
+            {(u, v): data["weight"] for u, v, data in again.edges(data=True)},
+            {(u, v): data["weight"] for u, v, data in self.random_graph.edges(data=True)},
+        )
+
+    def test_a_channel_keeps_giving_its_heavier_ties_to_the_more_cited(self) -> None:
+        # Every tie weighs its target's in-degree, so each channel's weights rise with its targets' in-degree.
+        # Its new targets are other channels, but among its one-way ties the more cited must still get the more.
+        graph = structureless(2)
+        in_degree = dict(graph.in_degree())
+        for _source, target, data in graph.edges(data=True):
+            data["weight"] = float(in_degree[target])
+        random_graph = rewire_profile_preserving(graph, rng=np.random.default_rng(2))
+        self.assertNotEqual(set(random_graph.edges()), set(graph.edges()))
+        compared = 0
+        for node in random_graph:
+            one_way = sorted(
+                (in_degree[target], data["weight"])
+                for _, target, data in random_graph.out_edges(node, data=True)
+                if not random_graph.has_edge(target, node)
+            )
+            for (degree, weight), (next_degree, next_weight) in zip(one_way, one_way[1:], strict=False):
+                if degree < next_degree:
+                    compared += 1
+                    self.assertLessEqual(weight, next_weight, node)
+        self.assertGreater(compared, 50)
+
+    def test_a_mutual_pair_keeps_how_heavy_it_is_for_each_member(self) -> None:
+        # Weight classes of the mutual ties, as the rewiring sorts them: every weight differs, so no ties.
+        def classes(graph: nx.DiGraph) -> dict:
+            out = {}
+            for node in graph:
+                ties = sorted(
+                    (data["weight"], target)
+                    for _, target, data in graph.out_edges(node, data=True)
+                    if target != node and graph.has_edge(target, node)
+                )
+                for rank, (_weight, target) in enumerate(ties):
+                    out[node, target] = int((rank + 0.5) * MUTUAL_WEIGHT_CLASSES / len(ties))
+            return out
+
+        def pair_classes(graph: nx.DiGraph) -> list:
+            held = classes(graph)
+            return sorted(tuple(sorted((held[a, b], held[b, a]))) for a, b in held if a < b)
+
+        self.assertEqual(pair_classes(self.random_graph), pair_classes(self.graph))
+        self.assertGreater(len(set(pair_classes(self.graph))), 5)  # the pairs do spread over the classes
+
+    def test_mutual_pairs_are_re_paired_every_way_equally(self) -> None:
+        # Four channels in two mutual pairs can be paired three ways, each as likely as the others. The swaps
+        # used to propose only one of the two re-pairings, so the pairing they started from never came back.
+        for rewire in (rewire_profile_preserving, rewire_reciprocity_preserving):
+            pairings: dict = {}
+            for seed in range(600):
+                graph = nx.DiGraph()
+                for source, target in (("1", "2"), ("2", "1"), ("3", "4"), ("4", "3")):
+                    graph.add_edge(source, target, weight=1.0)
+                random_graph = rewire(graph, rng=np.random.default_rng(seed))
+                pairing = tuple(sorted(tuple(sorted(tie)) for tie in random_graph.to_undirected().edges()))
+                pairings[pairing] = pairings.get(pairing, 0) + 1
+            with self.subTest(rewire.__name__):
+                self.assertEqual(len(pairings), 3)
+                self.assertGreater(min(pairings.values()), 150)
+
+    def test_a_graph_of_one_tie_is_returned_as_it_is(self) -> None:
+        graph = nx.DiGraph([("a", "b")])
+        graph.edges["a", "b"]["weight"] = 2.0
+        random_graph = rewire_profile_preserving(graph)
+        self.assertEqual(list(random_graph.edges(data="weight")), [("a", "b", 2.0)])
+
+
+class ModularityNullTests(TestCase):
+    """The modularity test: like-for-like best modularity on the data and on random graphs that keep its habits."""
 
     def test_the_weights_are_not_refitted(self) -> None:
         with mock.patch("network.robustness.null_model._ipf_rescale") as refit:
             community_stats._null_modularities(structureless(1), directed=True)
         refit.assert_not_called()
 
-    def test_a_graph_without_communities_is_not_less_modular_than_its_random_versions(self) -> None:
-        # With the weights refitted to the in-strengths, these graphs read four to five standard deviations
-        # below their own random versions.
-        for seed in (0, 2):
-            graph = structureless(seed)
-            modularity = community.best_modularity(graph, directed=True, runs=community_stats.MODULARITY_NULL_RUNS)
-            z = community_stats._modularity_significance(modularity, graph, directed=True, cache={})["modularity_z"]
-            self.assertGreater(z, -2.0, seed)
+    def test_the_data_get_the_same_optimiser_runs_as_the_random_graphs(self) -> None:
+        graph = structureless(1)
+        samples, runs = community_stats.MODULARITY_NULL_SAMPLES, community_stats.MODULARITY_NULL_RUNS
+        with mock.patch.object(community_stats, "best_modularity", return_value=0.3) as best:
+            tested, null = community_stats._null_modularities(graph, directed=True)
+        self.assertEqual((tested, len(null)), (0.3, samples))
+        self.assertEqual(best.call_count, samples + 1)
+        self.assertEqual({call.kwargs["runs"] for call in best.call_args_list}, {runs})
+        # The first call is the data's: the same ties and weights.
+        tested_graph = best.call_args_list[0].args[0]
+        self.assertEqual(set(tested_graph.edges()), set(graph.edges()))
+
+    def test_a_graph_without_communities_reads_as_its_random_versions(self) -> None:
+        # Group-less graphs: plain, and with a third of the ties returned and heavier. Random graphs that only
+        # carried the weights read the second kind 2 to 4 standard deviations too high.
+        for name, graph in (
+            ("plain", structureless(0)),
+            ("plain", structureless(2)),
+            ("mutual ties heavier", with_returned_ties(structureless(0), 0.3, seed=0)),
+            ("mutual ties heavier", with_returned_ties(structureless(2), 0.3, seed=2)),
+        ):
+            with self.subTest(name):
+                result = community_stats._modularity_significance(graph, directed=True, cache={})
+                self.assertLess(abs(result["modularity_z"]), 3.0, result)
+                self.assertGreater(result["modularity_p"], 0.01, result)
+
+    def test_the_figures_of_the_test_hang_together(self) -> None:
+        graph = structureless(1)
+        result = community_stats._modularity_significance(graph, directed=True, cache={})
+        self.assertEqual(set(result), set(community_stats.MODULARITY_SIGNIFICANCE_KEYS))
+        self.assertAlmostEqual(
+            result["modularity_excess"], result["modularity_tested"] - result["modularity_null_mean"], places=5
+        )
+        self.assertAlmostEqual(result["modularity_z"], result["modularity_excess"] / result["modularity_null_sd"], 1)
+        samples = community_stats.MODULARITY_NULL_SAMPLES
+        expected = np.sqrt(1 / samples + result["modularity_z"] ** 2 / (2 * (samples - 1)))
+        self.assertAlmostEqual(result["modularity_z_se"], expected, places=2)
 
     def test_louvain_is_compared_with_louvain(self) -> None:
         graph = structureless(1)
         cache: dict = {}
-        samples = community_stats.MODULARITY_NULL_SAMPLES
+        fits = community_stats.MODULARITY_NULL_SAMPLES + 1  # the random graphs and the data
         with (
             mock.patch.object(community_stats, "best_louvain_modularity", return_value=0.3) as louvain,
             mock.patch.object(community_stats, "best_modularity", return_value=0.3) as leiden,
         ):
-            community_stats._modularity_significance(0.3, graph, directed=False, cache=cache, optimiser="louvain")
-            self.assertEqual((louvain.call_count, leiden.call_count), (samples, 0))
-            community_stats._modularity_significance(0.3, graph, directed=False, cache=cache)
-            self.assertEqual((louvain.call_count, leiden.call_count), (samples, samples))
+            community_stats._modularity_significance(graph, directed=False, cache=cache, optimiser="louvain")
+            self.assertEqual((louvain.call_count, leiden.call_count), (fits, 0))
+            community_stats._modularity_significance(graph, directed=False, cache=cache)
+            self.assertEqual((louvain.call_count, leiden.call_count), (fits, fits))
         self.assertEqual(len(cache), 2)
 
     def test_best_louvain_modularity_is_the_best_of_its_seeded_runs(self) -> None:
