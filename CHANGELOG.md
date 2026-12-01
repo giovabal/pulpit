@@ -1,6 +1,10 @@
 # Changelog
 ## [0.31] - To be announced
 
+### Improvements
+- **Dependencies refreshed.** Telethon 1.45.0 → 1.46.0 (Telegram API layer 229 → 233), ruff 0.17.3 → 0.17.6, and the lint tooling: ESLint 9 → 10 and html-validate 9 → 11, which need Node 22.22 or newer. pandas and umap-learn stay where they are: pandas 3.1 and umap-learn 0.6 need numpy 2, which would shadow the numpy 1 that Ubuntu 24.04's graph-tool is built against.
+- **Browser libraries refreshed.** Bootstrap 5.3.9, Bootstrap Icons 1.13.2, Chart.js 4.6.2, chartjs-plugin-zoom 3.0.2, three.js 0.187, lottie-web 5.13.0, graphology 0.26.0 and sigma 4.0.6. Sigma 4 draws nodes and edges from a new declaration, so the 2D map was ported to it and tuned to look as it did. The zoom plugin no longer needs Hammer.js, so dragging now pans the channel scatter plot, and its wheel zoom is even on the plot's log scales.
+
 ## [0.30] - 2026-11-30
 *Audience analysis. Pausing operations. Structural and cosmetic rework for exports. More metrics for Activity over time.*
 

@@ -211,7 +211,7 @@ export function readableTextOn(css) {
 var THEME_STORAGE_KEY = 'pulpit_theme';
 
 export function initialMapTheme() {
-    var pref = null;
+    var pref;
     try { pref = localStorage.getItem(THEME_STORAGE_KEY); } catch (e) { pref = null; }
     if (pref === 'light') return 'light';
     if (pref === 'auto') return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';

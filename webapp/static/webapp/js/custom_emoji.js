@@ -14,7 +14,7 @@
 (function() {
     "use strict";
 
-    var LOTTIE_SRC = "https://cdn.jsdelivr.net/npm/lottie-web@5.12.2/build/player/lottie_light.min.js";
+    var LOTTIE_SRC = "https://cdn.jsdelivr.net/npm/lottie-web@5.13.0/build/player/lottie_light.min.js";
     var HOVER_TARGET = ".post-reaction, .reaction-pill, .custom-emoji-cell, .emoji-pack-preview, .bo-emoji-preview";
     var reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     var lottiePromise = null;

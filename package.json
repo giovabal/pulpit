@@ -3,15 +3,18 @@
   "version": "0.0.0",
   "private": true,
   "description": "Dev tooling for Pulpit. Currently: html-validate for the static export bundle and any rendered exports/.",
+  "engines": {
+    "node": "^22.22.0 || >=24.8.0"
+  },
   "scripts": {
     "lint:js": "eslint .",
     "lint:html": "html-validate --config .htmlvalidate.json 'webapp_engine/map/*.html'",
     "lint": "npm run lint:js && npm run lint:html"
   },
   "devDependencies": {
-    "@eslint/js": "^9.0.0",
-    "eslint": "^9.0.0",
-    "globals": "^17.0.0",
-    "html-validate": "^9.0.0"
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.14.0",
+    "html-validate": "^11.24.0"
   }
 }

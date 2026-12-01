@@ -1,8 +1,7 @@
-import { Sigma } from 'sigma';
+import { DEFAULT_STYLES, Sigma } from 'sigma';
 import Graph from 'graphology';
-import EdgeCurveProgram, { EdgeCurvedArrowProgram } from '@sigma/edge-curve';
-import { NodeBorderProgram } from '@sigma/node-border';
-import { drawDiscNodeLabel, EdgeArrowProgram, EdgeRectangleProgram } from 'sigma/rendering';
+import { layerBorder } from '@sigma/node-border';
+import { extremityArrow, pathCurved, pathLine, sdfCircle } from 'sigma/rendering';
 import { measure_label, strategy_label, layout_label, layout_long_label, LABELS_MODE_LABELS, THEME_LABELS } from './labels.js';
 import { ENV_DEPTH_KEY, envDepthLabel, groupLabelOf, initialMapTheme, isCompareDataDir, mergeColorings, periodDataDir, readTimeline, rememberMapTheme } from './utils.js';
 import { escHtml, fetchJson, fetchJsonOrNull, buildCommunityColorMaps, avgColor, makeEdgeWidthScale, arrMin, arrMax } from './utils.js';
@@ -57,7 +56,7 @@ var show_edge_arrows = false; // off by default; draws an arrowhead at each edge
 var edge_opacity = 0.25; // live edge alpha; re-syncs to the style's value on style change, overridable by the opacity slider
 
 // Sigma edge `size` units for the weighted-edge view. Sigma floors rendered
-// thickness at its own minEdgeThickness, so the thinnest edges still read; the
+// thickness at MIN_EDGE_THICKNESS, so the thinnest edges still read; the
 // max stays well below node sizes (1.5–15) so heavy edges are obvious without
 // swamping the graph. EDGE_WEIGHT_BASE_SIZE is the fallback when a graph has no
 // weight spread (e.g. the unweighted edge-weight strategy).
@@ -65,17 +64,40 @@ var EDGE_WEIGHT_MIN_SIZE = 0.5;
 var EDGE_WEIGHT_MAX_SIZE = 7.0;
 var EDGE_WEIGHT_BASE_SIZE = 2.5;
 
-// Curvature applied to every edge in the curved styles (see apply_edge_styles).
-// The curve program offsets the control point perpendicular to source→target, so
+// Curvature of every edge in the curved styles (see apply_edge_styles).
+// The curved path offsets the control point perpendicular to source→target, so
 // the same value lands a two-way tie's A→B and B→A on opposite arcs — they bow
 // apart and each direction reads as its own edge — while a one-way edge is a single
 // arc. The straight styles ignore this and superpose a two-way tie's two edges.
 var EDGE_CURVATURE = 0.25;
 
+// Share of a node's radius taken by its border ring, in the theme's border colour. The border layer
+// cannot draw a ring thinner than about a pixel (it tints the whole node instead), so a node
+// smaller than NODE_BORDER_MIN_SIZE carries none: below it sigma 3's ring was too thin to see.
+var NODE_BORDER_SHARE = 0.1;
+var NODE_BORDER_MIN_SIZE = 5;
+
+// The thinnest an edge is drawn, in pixels. Sigma 4 draws a thin edge as an unbroken line where
+// sigma 3 left gaps along its curves, so its own default (1.7) covers more of the canvas: 1.5 keeps
+// the map as dense as it was.
+var MIN_EDGE_THICKNESS = 1.5;
+
+// An edge at the minimum thickness is drawn at this share of its colour's brightness, a thicker one
+// nearer its true colour (shaded_edge_color). Sigma 3 drew the soft rim of a translucent edge darker
+// than its core — on a thin edge the rim is all of it — and the styles' colours and opacities were
+// tuned on that look, which also keeps pale edges visible on the light canvases. Sigma 4 draws an
+// edge in its true colour throughout, so the shade is applied here, as the edges are drawn.
+var THIN_EDGE_SHADE = 0.65;
+
+// The box drawn behind a hovered node and its label, in the theme's hover colour.
+var HOVER_PADDING = 2;
+var HOVER_SHADOW_BLUR = 8;
+var HOVER_SHADOW_COLOR = 'rgba(0, 0, 0, 0.4)';
+
 // =============================================================================
 // Sigma and graph instances
-// sigma 3.x: Sigma.Sigma is the main class (UMD global is `Sigma` namespace)
-// graphology: graphology.Graph is the main class (UMD global is `graphology` namespace)
+// sigma 4.x: `Sigma` draws a graphology `Graph` from primitives (what can be drawn)
+// and styles (how each node and edge is drawn, read from its attributes)
 // =============================================================================
 
 var app_settings = {
@@ -85,49 +107,6 @@ var app_settings = {
 };
 
 el(app_settings.container).style.backgroundColor = app_settings.container_background_color;
-
-// Returns a node-hover renderer that uses the given background fill colour.
-// drawDiscNodeHover hardcodes a white (#FFF) background; this factory lets
-// each theme supply its own contrasting colour.
-function make_node_hover_renderer(fillStyle) {
-    return function(context, data, settings) {
-        var size = settings.labelSize,
-            font = settings.labelFont,
-            weight = settings.labelWeight;
-        context.font = weight + ' ' + size + 'px ' + font;
-        context.fillStyle = fillStyle;
-        context.shadowOffsetX = 0;
-        context.shadowOffsetY = 0;
-        context.shadowBlur = 8;
-        context.shadowColor = 'rgba(0,0,0,0.4)';
-        var PADDING = 2;
-        if (typeof data.label === 'string') {
-            var textWidth = context.measureText(data.label).width,
-                boxWidth = Math.round(textWidth + 5),
-                boxHeight = Math.round(size + 2 * PADDING),
-                radius = Math.max(data.size, size / 2) + PADDING;
-            var angleRadian = Math.asin(boxHeight / 2 / radius);
-            var xDeltaCoord = Math.sqrt(Math.abs(Math.pow(radius, 2) - Math.pow(boxHeight / 2, 2)));
-            context.beginPath();
-            context.moveTo(data.x + xDeltaCoord, data.y + boxHeight / 2);
-            context.lineTo(data.x + radius + boxWidth, data.y + boxHeight / 2);
-            context.lineTo(data.x + radius + boxWidth, data.y - boxHeight / 2);
-            context.lineTo(data.x + xDeltaCoord, data.y - boxHeight / 2);
-            context.arc(data.x, data.y, radius, angleRadian, -angleRadian);
-            context.closePath();
-            context.fill();
-        } else {
-            context.beginPath();
-            context.arc(data.x, data.y, data.size + PADDING, 0, Math.PI * 2);
-            context.closePath();
-            context.fill();
-        }
-        context.shadowOffsetX = 0;
-        context.shadowOffsetY = 0;
-        context.shadowBlur = 0;
-        drawDiscNodeLabel(context, data, settings);
-    };
-}
 
 // =============================================================================
 // Theme definitions
@@ -143,7 +122,7 @@ var THEMES = {
         curveEdges: true,
         defaultEdgeColor: '#484848',
         nodeBorderSize: 0,
-        nodeBorderColor: 'transparent',
+        nodeBorderColor: '#000000',
         hoverFill: '#111111',
         cssVars: {
             // Sidebar accent uses indigo-300 — same Pulpit brand hue used app-wide,
@@ -231,37 +210,98 @@ var THEMES = {
 // Sigma and graph instances
 // =============================================================================
 
+// The node attributes a theme sets: sigma's styles are fixed at construction, so what changes with
+// the theme (border, label and hover colours) is read from each node.
+function theme_node_attributes(theme) {
+    return {
+        borderSize: theme.nodeBorderSize,
+        borderColor: theme.nodeBorderColor,
+        labelColor: theme.labelColor,
+        hoverFill: theme.hoverFill,
+    };
+}
+
+// The colour an edge of a given size is drawn in: its own, shaded by THIN_EDGE_SHADE at the minimum
+// thickness and, with the square of the thickness, less the thicker it is (fitted on sigma 3's
+// rendering: 0.65 for its thinnest edge, 0.84 for one half as thick again).
+var _edge_color_parts = new Map(); // rgba() string → [r, g, b, alpha], colours repeating across edges
+
+function shaded_edge_color(color, size) {
+    var parts = _edge_color_parts.get(color);
+    if (parts === undefined) {
+        var found = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)$/.exec(color || '');
+        parts = found ? [+found[1], +found[2], +found[3], found[4] === undefined ? 1 : +found[4]] : null;
+        _edge_color_parts.set(color, parts);
+    }
+    if (!parts) return color;
+    var thickness = Math.max(size || 0, MIN_EDGE_THICKNESS);
+    var shade = 1 - (1 - THIN_EDGE_SHADE) * Math.pow(MIN_EDGE_THICKNESS / thickness, 2);
+    return 'rgba(' + Math.round(parts[0] * shade) + ',' + Math.round(parts[1] * shade) + ',' +
+        Math.round(parts[2] * shade) + ',' + parts[3] + ')';
+}
+
+// The curved path without its `spread`: sigma would otherwise bow a two-way tie's two edges itself,
+// half as far apart and on sides that depend on which edge was added first. Left alone, every edge
+// takes EDGE_CURVATURE and a direction always bows to the same side.
+var curved_path = Object.assign(pathCurved(), { spread: null });
+
 var graph = new Graph({ type: 'directed', multi: false });
 var sigma_instance = new Sigma(graph, el(app_settings.container), {
-    defaultEdgeColor: '#484848',
-    defaultNodeColor: '#333',
-    labelColor: { color: '#FFFFFF' },
-    labelSize: 12,
-    labelFont: 'sans-serif',
-    labelWeight: 'bold',
-    labelRenderedSizeThreshold: 8,
-    renderEdgeLabels: false,
-    hideEdgesOnMove: true,
-    minCameraRatio: 0.03125,
-    maxCameraRatio: 20,
-    defaultEdgeType: 'curved',
-    edgeProgramClasses: {
-        straight: EdgeRectangleProgram, // one-way edge
-        straightArrow: EdgeArrowProgram, // one-way edge + arrowhead
-        curved: EdgeCurveProgram, // one of a reciprocal pair
-        curvedArrow: EdgeCurvedArrowProgram, // reciprocal pair member + arrowhead
+    settings: {
+        itemSizesReference: 'screen', // node and edge sizes are pixels at the default zoom
+        minEdgeThickness: MIN_EDGE_THICKNESS,
+        labelRenderedSizeThreshold: 8,
+        renderEdgeLabels: false,
+        hideEdgesOnMove: true,
+        minCameraRatio: 0.03125,
+        maxCameraRatio: 20,
     },
-    defaultNodeType: 'border',
-    nodeProgramClasses: { border: NodeBorderProgram },
-    defaultDrawNodeHover: make_node_hover_renderer('#111111'),
-});
-
-// Sigma enables gl.BLEND but leaves the blend function at the WebGL default
-// (ONE, ZERO), which ignores alpha. Override it on the edge context so
-// overlapping semi-transparent edges composite correctly.
-sigma_instance.on('beforeRender', function() {
-    var gl = sigma_instance.webGLContexts && sigma_instance.webGLContexts.edges;
-    if (gl) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    primitives: {
+        nodes: {
+            shapes: [sdfCircle()],
+            variables: { borderColor: { type: 'color', default: 'transparent' } },
+            // A ring in the border colour around the fill.
+            layers: [
+                layerBorder({
+                    borders: [
+                        { size: NODE_BORDER_SHARE, color: { attribute: 'borderColor' }, mode: 'relative' },
+                        { size: 0, color: { attribute: 'color' }, fill: true },
+                    ],
+                }),
+            ],
+        },
+        // Self-loops get no path of their own: every edge pays the vertex cost of the heaviest path.
+        edges: { paths: [pathLine(), curved_path], extremities: [extremityArrow()] },
+    },
+    styles: {
+        nodes: [
+            DEFAULT_STYLES.nodes, {
+                color: { attribute: 'color', defaultValue: '#333' },
+                size: { attribute: 'size', defaultValue: 2 },
+                borderColor: function(attributes) {
+                    return attributes.size >= NODE_BORDER_MIN_SIZE ? attributes.borderColor : attributes.color;
+                },
+                labelFont: 'bold sans-serif',
+                labelSize: 12,
+                labelColor: { attribute: 'labelColor', defaultValue: '#ffffff' },
+                backdropColor: { attribute: 'hoverFill', defaultValue: '#111111' },
+                backdropShadowColor: HOVER_SHADOW_COLOR,
+                backdropShadowBlur: HOVER_SHADOW_BLUR,
+                backdropPadding: HOVER_PADDING,
+            },
+        ],
+        edges: [
+            DEFAULT_STYLES.edges, {
+                // An edge's `color` as shaded for its `size`: kept in step by draw_edge_colors.
+                color: { attribute: 'drawnColor', defaultValue: '#484848' },
+                size: { attribute: 'size', defaultValue: 0.5 },
+                // Set per edge by apply_edge_styles: 'curved' or 'straight', with or without an arrowhead.
+                path: { attribute: 'path', defaultValue: 'curved' },
+                head: { attribute: 'head', defaultValue: 'none' },
+                curvature: EDGE_CURVATURE,
+            },
+        ],
+    },
 });
 
 // =============================================================================
@@ -283,12 +323,6 @@ function apply_theme(themeKey) {
     app_settings.container_background_color = theme.canvas;
     app_settings.fade_color = theme.fade;
 
-    // Sigma rendering settings. The edge type (curved vs. curved-with-arrow) is
-    // driven by the arrows toggle, not the theme, so it is left untouched here.
-    sigma_instance.setSetting('labelColor', { color: theme.labelColor });
-    sigma_instance.setSetting('defaultEdgeColor', theme.defaultEdgeColor);
-    sigma_instance.setSetting('defaultDrawNodeHover', make_node_hover_renderer(theme.hoverFill));
-
     // Edge opacity re-syncs to the style's tuned value; the slider re-defaults to it.
     edge_opacity = theme.edgeOpacity;
     var op_slider = el('edge-opacity-slider');
@@ -305,11 +339,12 @@ function apply_theme(themeKey) {
         }
     }
 
-    // Live graph updates (only when data is loaded)
+    // Live graph updates (only when data is loaded). The arrowheads are driven by the arrows
+    // toggle, not the theme, so they are left untouched here.
     if (graph_loaded) {
+        var node_attributes = theme_node_attributes(theme);
         graph.nodes().forEach(function(id) {
-            graph.setNodeAttribute(id, 'borderSize', theme.nodeBorderSize);
-            graph.setNodeAttribute(id, 'borderColor', theme.nodeBorderColor);
+            graph.mergeNodeAttributes(id, node_attributes);
         });
         graph.edges().forEach(function(edgeId) {
             var orig = graph.getEdgeAttribute(edgeId, 'originalColor');
@@ -478,6 +513,15 @@ function apply_strategy_colors(strategy) {
     is_graph_completely_rendered = true;
 }
 
+// Sigma draws each edge in its `drawnColor`: its `color` as shaded for its thickness
+// (shaded_edge_color). Called wherever the edges' colours or sizes have changed, before the refresh.
+function draw_edge_colors() {
+    graph.forEachEdge(function(edge, attributes) {
+        var drawn = shaded_edge_color(attributes.color, attributes.size);
+        if (attributes.drawnColor !== drawn) graph.setEdgeAttribute(edge, 'drawnColor', drawn);
+    });
+}
+
 function refresh_edge_colors() {
     if (!graph_loaded) return;
     var theme = THEMES[active_theme] || THEMES.dark;
@@ -493,14 +537,15 @@ function refresh_edge_colors() {
             graph.setEdgeAttribute(edgeId, 'color', grayColor);
         });
     }
+    draw_edge_colors();
     sigma_instance.refresh();
 }
 
 // Maps each edge's weight to a sigma `size` (line thickness) when the
 // "show edge weight" toggle is on. When weight is off the `size` attribute is
 // removed so edges render at sigma's thin default — pixel-identical to the
-// unweighted view — UNLESS arrows are on: the curved-arrow program scales the
-// arrowhead by the edge thickness, so the thin default would make the heads
+// unweighted view — UNLESS arrows are on: an arrowhead scales with its edge's
+// thickness, so the thin default would make the heads
 // invisible; a uniform base width keeps them legible. Called after every
 // (re)build and whenever the weight or arrows toggle flips.
 function apply_edge_widths() {
@@ -510,6 +555,7 @@ function apply_edge_widths() {
             if (show_edge_arrows) graph.setEdgeAttribute(edgeId, 'size', EDGE_WEIGHT_BASE_SIZE);
             else graph.removeEdgeAttribute(edgeId, 'size');
         });
+        draw_edge_colors();
         sigma_instance.refresh();
         return;
     }
@@ -518,6 +564,7 @@ function apply_edge_widths() {
     graph.edges().forEach(function(edgeId) {
         graph.setEdgeAttribute(edgeId, 'size', scale(graph.getEdgeAttribute(edgeId, 'weight') || 0));
     });
+    draw_edge_colors();
     sigma_instance.refresh();
 }
 
@@ -535,27 +582,21 @@ function apply_edge_opacity() {
     refresh_edge_colors();
 }
 
-// Assign each edge its render program from the active style. The curved styles
-// (dark/light) bow every edge with the curve program — a two-way tie's two
-// directions land on opposite arcs and separate, a one-way edge is a single arc.
-// The straight styles (minimal/print) draw every edge with the straight-line
-// program, so a two-way tie's two edges superpose, by design. Straight edges use a
-// dedicated straight program rather than curvature 0, which would collapse the
-// curve program's Bézier and leave the edge undrawn. The arrowed variants ('*Arrow')
-// add a target arrowhead. Edges carry an explicit `type`; sigma buckets edges into
-// programs by `data.type` and reprocesses on attribute change, so flipping the
+// Give each edge its path and arrowhead from the active style. The curved styles
+// (dark/light) bow every edge — a two-way tie's two directions land on opposite
+// arcs and separate, a one-way edge is a single arc. The straight styles
+// (minimal/print) draw every edge as a straight line, so a two-way tie's two edges
+// superpose, by design. The arrows toggle adds a target arrowhead. Edges carry an
+// explicit `path` and `head`, which sigma's edge styles read, so flipping the
 // arrows toggle or switching style re-renders existing edges. Called after every
 // (re)build and whenever the arrows toggle or style changes.
 function apply_edge_styles() {
     if (!graph_loaded) return;
-    var curved = (THEMES[active_theme] || THEMES.dark).curveEdges;
+    var path = (THEMES[active_theme] || THEMES.dark).curveEdges ? 'curved' : 'straight';
+    var head = show_edge_arrows ? 'arrow' : 'none';
     graph.forEachEdge(function(edge) {
-        if (curved) {
-            graph.setEdgeAttribute(edge, 'curvature', EDGE_CURVATURE);
-            graph.setEdgeAttribute(edge, 'type', show_edge_arrows ? 'curvedArrow' : 'curved');
-        } else {
-            graph.setEdgeAttribute(edge, 'type', show_edge_arrows ? 'straightArrow' : 'straight');
-        }
+        graph.setEdgeAttribute(edge, 'path', path);
+        graph.setEdgeAttribute(edge, 'head', head);
     });
 }
 
@@ -720,6 +761,7 @@ function select_node(nodeId) {
             graph.getEdgeAttribute(edgeId, 'originalColor') :
             app_settings.fade_color);
     });
+    draw_edge_colors();
     sigma_instance.refresh();
     is_graph_completely_rendered = false;
 }
@@ -765,22 +807,20 @@ function get_data(data_dir) {
         pos_data.nodes.forEach(function(pos) {
             var m = measure_map[pos.id] || {};
             var rgbColor = 'rgb(' + (m.color || '128,128,128') + ')';
-            graph.addNode(pos.id, Object.assign({}, m, {
+            graph.addNode(pos.id, Object.assign({}, m, theme_node_attributes(_t), {
                 id: pos.id,
                 x: pos.x,
                 y: pos.y,
                 size: 1.5 + ((m.in_deg || 0) - minInDeg) / inDegRange * 13.5,
                 color: rgbColor,
                 originalColor: rgbColor,
-                borderSize: _t.nodeBorderSize,
-                borderColor: _t.nodeBorderColor,
             }));
         });
 
         var _op = edge_opacity;
         pos_data.edges.forEach(function(e) {
             var color = e.color ? 'rgba(' + e.color + ',' + _op + ')' : 'rgba(72,72,72,' + _op + ')';
-            var attrs = Object.assign({}, e, { color: color, originalColor: color });
+            var attrs = Object.assign({}, e, { color: color, originalColor: color, drawnColor: shaded_edge_color(color) });
             delete attrs.source;
             delete attrs.target;
             delete attrs.id;
@@ -1078,15 +1118,13 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
     new_only.forEach(function(id) {
         var m = new_ch_map[id] || {};
         var c = 'rgb(' + (m.color || '128,128,128') + ')';
-        graph.addNode(id, Object.assign({}, m, {
+        graph.addNode(id, Object.assign({}, m, theme_node_attributes(_yt), {
             id: id,
             x: cx,
             y: cy,
             size: 0,
             color: c,
             originalColor: c,
-            borderSize: _yt.nodeBorderSize,
-            borderColor: _yt.nodeBorderColor,
         }));
     });
 
@@ -1137,7 +1175,7 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
                 new_pos_data.edges.forEach(function(edge) {
                     if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) return;
                     var col = edge.color ? 'rgba(' + edge.color + ',' + edge_opacity + ')' : 'rgba(72,72,72,' + edge_opacity + ')';
-                    var attrs = Object.assign({}, edge, { color: col, originalColor: col });
+                    var attrs = Object.assign({}, edge, { color: col, originalColor: col, drawnColor: shaded_edge_color(col) });
                     delete attrs.source;
                     delete attrs.target;
                     delete attrs.id;
@@ -1422,6 +1460,7 @@ document.addEventListener('DOMContentLoaded', function() {
             graph.edges().forEach(function(edgeId) {
                 graph.setEdgeAttribute(edgeId, 'color', graph.getEdgeAttribute(edgeId, 'originalColor'));
             });
+            draw_edge_colors();
             sigma_instance.refresh();
             is_graph_completely_rendered = true;
             update_info_bar();
@@ -1444,6 +1483,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 graph.getEdgeAttribute(edgeId, 'originalColor') :
                 app_settings.fade_color);
         });
+        draw_edge_colors();
         sigma_instance.refresh();
         is_graph_completely_rendered = false;
         update_info_bar();
