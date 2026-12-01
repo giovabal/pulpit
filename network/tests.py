@@ -426,14 +426,16 @@ class DetectLeidenTemporalTests(TestCase):
         def year(seed: int, scale: "float | None", raw: bool = True) -> nx.DiGraph:
             return _cpm_fixture(seed, scale=scale, raw=raw)
 
-        reference, _, _ = detect_leiden_temporal({2020: year(3, None), 2021: year(5, None)}, "P", 0.2, 0.1)
-        per_year, _, _ = detect_leiden_temporal({2020: year(3, 4.0), 2021: year(5, 40.0)}, "P", 0.2, 0.1)
-        self.assertEqual(per_year, reference)
-        # Sanity: on the rescaled weights alone the partition differs — the bug this guards.
-        rescaled_only, _, _ = detect_leiden_temporal(
-            {2020: year(3, 4.0, raw=False), 2021: year(5, 40.0, raw=False)}, "P", 0.2, 0.1
-        )
-        self.assertNotEqual(rescaled_only, reference)
+        # What the slices are built from does not depend on the number of fits: a handful keeps the test quick.
+        with patch("network.community.LEIDEN_RUNS", 5):
+            reference, _, _ = detect_leiden_temporal({2020: year(3, None), 2021: year(5, None)}, "P", 0.2, 0.1)
+            per_year, _, _ = detect_leiden_temporal({2020: year(3, 4.0), 2021: year(5, 40.0)}, "P", 0.2, 0.1)
+            self.assertEqual(per_year, reference)
+            # Sanity: on the rescaled weights alone the partition differs — the bug this guards.
+            rescaled_only, _, _ = detect_leiden_temporal(
+                {2020: year(3, 4.0, raw=False), 2021: year(5, 40.0, raw=False)}, "P", 0.2, 0.1
+            )
+            self.assertNotEqual(rescaled_only, reference)
 
     @patch("network.community.palette_colors", return_value=["#ff0000", "#00ff00", "#0000ff"])
     def test_explicit_resolution_matches_find_partition_temporal(self, _mock: MagicMock) -> None:
@@ -479,8 +481,13 @@ class DetectLeidenTemporalTests(TestCase):
             return {frozenset(group) for group in groups.values()}
 
         def ours(gamma: float, omega: float) -> set[frozenset]:
-            # One seeded run, so the comparison is run for run with find_partition_temporal(seed=0).
-            with patch("network.community.LEIDEN_RUNS", 1):
+            # One seeded run from Leiden's own start and nothing after it, so the comparison is run for run with
+            # find_partition_temporal(seed=0), which knows no other start and does not re-link.
+            with (
+                patch("network.community.LEIDEN_RUNS", 1),
+                patch("network.community.TEMPORAL_STARTS", ("singletons",)),
+                patch("network.community.TEMPORAL_RELINK_ROUNDS", 0),
+            ):
                 per_year, _, _ = detect_leiden_temporal(year_graphs, "P", gamma, omega)
             groups: dict[int, set] = {}
             for year, community_map in per_year.items():
@@ -512,11 +519,24 @@ class DetectLeidenTemporalTests(TestCase):
         self.assertEqual(temporal_slice_resolutions(year_graphs, 0.2), {2020: 0.2, 2021: 0.2})
 
         real_cpm = leidenalg.CPMVertexPartition
-        with patch("network.community.leidenalg.CPMVertexPartition", side_effect=real_cpm) as spy:
+        with (
+            patch("network.community.leidenalg.CPMVertexPartition", side_effect=real_cpm) as spy,
+            patch("network.community.TEMPORAL_STARTS", ("singletons",)),
+            patch("network.community.TEMPORAL_RELINK_ROUNDS", 0),
+        ):
             detect_leiden_temporal(year_graphs, "P", None, 1.0)
         used = [call.kwargs["resolution_parameter"] for call in spy.call_args_list]
         # One set of layer partitions per seeded run (best of LEIDEN_RUNS).
         self.assertEqual(used, [gammas[2020], gammas[2021], 0] * LEIDEN_RUNS)
+        # The two computed starts and the re-linked runs take each period at its own γ too, and nothing else.
+        with (
+            patch("network.community.leidenalg.CPMVertexPartition", side_effect=real_cpm) as spy,
+            patch("network.community.LEIDEN_RUNS", 2),
+        ):
+            detect_leiden_temporal(year_graphs, "P", None, 1.0)
+        self.assertEqual(
+            {call.kwargs["resolution_parameter"] for call in spy.call_args_list}, {gammas[2020], gammas[2021], 0}
+        )
 
     @patch("network.community.palette_colors", return_value=["#ff0000", "#00ff00", "#0000ff"])
     def test_auto_resolution_invariant_to_uniform_rescale_at_zero_coupling(self, _mock: MagicMock) -> None:
@@ -534,7 +554,7 @@ class DetectLeidenTemporalTests(TestCase):
         year_graphs = {2020: _cpm_fixture(3, scale=4.0), 2021: _cpm_fixture(5, scale=40.0)}
         rescaled = {year: scaled(graph, 4.0) for year, graph in year_graphs.items()}
         for omega in (0.0, 1.0):
-            with self.subTest(omega=omega):
+            with self.subTest(omega=omega), patch("network.community.LEIDEN_RUNS", 5):
                 reference, _, _ = detect_leiden_temporal(year_graphs, "P", None, omega)
                 per_year, _, _ = detect_leiden_temporal(rescaled, "P", None, omega)
                 self.assertEqual(per_year, reference)
@@ -1358,21 +1378,24 @@ class CommunityFixedParametersTests(TestCase):
 
         import leidenalg
 
-        calls: dict[str, Any] = {"seeds": []}
+        calls: list[dict[str, Any]] = []
 
         class RecordingOptimiser(leidenalg.Optimiser):
             def set_rng_seed(self, value: int) -> None:
-                calls["seeds"].append(value)
+                self.seed_given = value
                 super().set_rng_seed(value)
 
             def optimise_partition_multiplex(
                 self, partitions: list, layer_weights: Any = None, n_iterations: int = 2, **kwargs: Any
             ) -> float:
-                calls.update(
-                    layers=len(partitions),
-                    layer_weights=layer_weights,
-                    n_iterations=n_iterations,
-                    max_comm_size=self.max_comm_size,
+                calls.append(
+                    {
+                        "seed": self.seed_given,
+                        "layers": len(partitions),
+                        "layer_weights": layer_weights,
+                        "n_iterations": n_iterations,
+                        "max_comm_size": self.max_comm_size,
+                    }
                 )
                 return super().optimise_partition_multiplex(
                     partitions, layer_weights=layer_weights, n_iterations=n_iterations, **kwargs
@@ -1381,13 +1404,47 @@ class CommunityFixedParametersTests(TestCase):
         with (
             patch.object(leidenalg, "Optimiser", RecordingOptimiser),
             patch.object(leidenalg, "CPMVertexPartition", wraps=leidenalg.CPMVertexPartition) as cpm,
+            patch.object(leidenalg, "find_partition", wraps=leidenalg.find_partition) as period_runs,
         ):
             c.detect_leiden_temporal({2020: self._graph(), 2021: self._graph()}, "vaporwave", None, 1.0)
-        self.assertEqual(calls["seeds"], list(range(c.LEIDEN_SEED, c.LEIDEN_SEED + c.LEIDEN_RUNS)))
-        self.assertEqual(calls["n_iterations"], c.LEIDEN_N_ITERATIONS)
-        self.assertEqual(calls["max_comm_size"], c.LEIDEN_MAX_COMM_SIZE)
-        self.assertEqual(calls["layers"], 3)  # two year slices + the interslice layer
-        self.assertEqual(calls["layer_weights"], [c.TEMPORAL_LAYER_WEIGHT] * 3)
+        fit_seeds = list(range(c.LEIDEN_SEED, c.LEIDEN_SEED + c.LEIDEN_RUNS))
+        # Two year slices + the interslice layer: the joint optimisations. Each start of each fit is optimised
+        # once and then re-linked and optimised again, at least once and at most TEMPORAL_RELINK_ROUNDS times,
+        # always with the fit's own seed.
+        joint = [call["seed"] for call in calls if call["layers"] == 3]
+        self.assertEqual(joint, sorted(joint))
+        self.assertEqual(sorted(set(joint)), fit_seeds)
+        for seed in fit_seeds:
+            self.assertGreaterEqual(joint.count(seed), 2 * len(c.TEMPORAL_STARTS))
+            self.assertLessEqual(joint.count(seed), (1 + c.TEMPORAL_RELINK_ROUNDS) * len(c.TEMPORAL_STARTS))
+        # The runs behind the one-community-per-channel start (two layers, one per year) and behind each year's
+        # own partition: TEMPORAL_START_RUNS each per fit, seeded apart from the fits and from one fit to the next.
+        channel_runs = [call["seed"] for call in calls if call["layers"] == 2]
+        start_seeds = [
+            c.LEIDEN_SEED + c.LEIDEN_RUNS + run * c.TEMPORAL_START_RUNS + k
+            for run in range(c.LEIDEN_RUNS)
+            for k in range(c.TEMPORAL_START_RUNS)
+        ]
+        self.assertEqual(channel_runs, start_seeds)
+        self.assertEqual(len(set(start_seeds)), len(start_seeds))
+        self.assertFalse(set(start_seeds) & set(fit_seeds))
+        per_fit = c.TEMPORAL_START_RUNS
+        self.assertEqual(
+            [call.kwargs["seed"] for call in period_runs.call_args_list],
+            [
+                seed
+                for run in range(c.LEIDEN_RUNS)
+                for _year in range(2)
+                for seed in start_seeds[run * per_fit : (run + 1) * per_fit]
+            ],
+        )
+        for call in calls:
+            self.assertEqual(call["n_iterations"], c.LEIDEN_N_ITERATIONS)
+            self.assertEqual(call["max_comm_size"], c.LEIDEN_MAX_COMM_SIZE)
+            self.assertEqual(call["layer_weights"], [c.TEMPORAL_LAYER_WEIGHT] * call["layers"])
+        for call in period_runs.call_args_list:
+            self.assertEqual(call.kwargs["n_iterations"], c.LEIDEN_N_ITERATIONS)
+            self.assertEqual(call.kwargs["max_comm_size"], c.LEIDEN_MAX_COMM_SIZE)
         # The last CPM partition built is the interslice layer's.
         self.assertEqual(cpm.call_args.kwargs["resolution_parameter"], c.TEMPORAL_INTERSLICE_RESOLUTION)
 

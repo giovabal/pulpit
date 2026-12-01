@@ -760,7 +760,8 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             r"stability",
             "How far the method's other seeded fits reproduce the community: its mean Jaccard similarity with the "
             "most similar community of each fit (1 when every fit found it whole). Empty for a label group, the "
-            "k-core shells and the community of the channels without a tie.",
+            "k-core shells and the community of the channels without a tie. For Leiden temporal the community is "
+            "taken over all the periods it spans.",
         ),
         (
             r"reciprocity",
@@ -1569,7 +1570,8 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
         r"assignment_stability_.+",
         "Share of the method's other seeded fits that put the channel in the community reported for it, each fit's "
         "communities first matched to the reported ones by largest overlap: 1 when every fit agrees; under 0.75 "
-        "the method does not settle where the channel belongs. Empty for a channel without a tie.",
+        "the method does not settle where the channel belongs. Empty for a channel without a tie. For Leiden "
+        "temporal the communities are matched within the period.",
     ),
     (r"z_vs_.+", "z-score of the statistic against the baseline the column is named after."),
     (r"p_vs_.+", "p-value of the statistic against the baseline the column is named after."),

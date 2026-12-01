@@ -41,7 +41,8 @@ Community detection searches an enormous space of partitions, and for real netwo
 
 | Strategies | Fits per partition | Reported fit |
 | :--------- | :----------------- | :----------- |
-| `LEIDEN`, `LEIDEN_DIRECTED`, `LEIDEN_CPM`, `LEIDEN_TEMPORAL`, the `CONSENSUS` clustering | 100 seeded Leiden runs, each iterated until it stops improving | highest quality (modularity, directed modularity, CPM quality) |
+| `LEIDEN`, `LEIDEN_DIRECTED`, `LEIDEN_CPM`, the `CONSENSUS` clustering | 100 seeded Leiden runs, each iterated until it stops improving | highest quality (modularity, directed modularity, CPM quality) |
+| `LEIDEN_TEMPORAL` | 100 seeded fits, each the best of [three starting partitions](#leiden-temporal), re-linked across the periods | highest joint CPM quality over the periods |
 | `LOUVAIN` | 50 seeded runs | highest modularity |
 | `SBM`, `SBM_ASSORTATIVE` | 30 fits, each a multilevel minimisation refined by zero-temperature merge-split sweeps | lowest description length — the most probable partition |
 
@@ -61,7 +62,7 @@ On the corpus above, directed Leiden settled 340 of the 377 channels with a tie;
 
 With `refine=MCMC` the stabilities are measured against the posterior partition, and the confidence column stays beside them. The two answer different questions: the sampler starts from the best fit and explores around it, so its confidence does not see a second answer of nearly equal description length; the independent fits do.
 
-`LEIDEN_TEMPORAL` compares its runs on every channel of every period, so its stabilities are given per period; its full-range column, a summary of the periods, has none.
+`LEIDEN_TEMPORAL` gives its stabilities per period, and its fits are compared twice: within each period, and across the periods with the communities' identities included. A channel's assignment stability is the within-period one; a community's stability covers all the periods it spans. Its full-range column, a summary of the periods, has none. See [Leiden temporal](#leiden-temporal).
 
 **Reading the stability.** High overall stability (≳ 0.9) means the data pin the partition down. Lower values do not make the reported partition wrong — it is still the best fit found — but some of its boundaries are soft, and the per-channel and per-community figures say which. Describe the settled part as the method's result and name the unsettled channels as boundary cases; lean on the groupings that also survive in [Consensus](#consensus) and in the [assortative SBM](#assortative-sbm). Whether a partition beats chance at all is a separate question, answered by the [modularity significance](whole-network-statistics.md#modularity-significance) column of the network table.
 
@@ -191,7 +192,38 @@ On a year-timeline export every other strategy partitions each year *independent
 
 **γ per slice.** With `resolution` omitted (the default, as in a bare `LEIDEN_CPM`), each year's slice uses **its own** weighted edge density as γ — the multislice analogue of the [network-density default](#leiden-cpm): Mucha et al. give every slice its own null model, so a year is partitioned against its own density and a sparse early year is not held to the standard of a dense later one. The γ of every slice is printed in the run log and recorded in `summary.json` → `community_resolutions` (`{"<year>": γ}`) and in each year's `data/timeline.json` entry. An explicit `resolution=γ` applies the same absolute density to every year instead. ω stays relative either way, so with the density default the whole partition is unchanged by a uniform rescaling of the tie weights.
 
+**Each fit is the best of three starts.** Leiden normally starts with every node alone. Here that means every channel alone in every year, and the optimiser then has to form each year's communities and to link them across the years with the same moves. It stops far from the best partition, and at a different place with every seed. So each of the 100 fits optimises the same joint quality three times, with one seed, and keeps the highest:
+
+- from **every channel alone**, the usual start;
+- from **each period's own partition**, which is the exact answer at ω = 0. Each period is partitioned by itself (CPM at its own γ), and a community takes the number of the community of the period before that it shares most channels with, one to one;
+- from **one community per channel** over all the periods, which is the exact answer under a coupling without bound: the periods' summed quality is optimised over the channels, a channel weighing nothing in a period it is absent from.
+
+The two computed starts are each the best of 10 runs seeded for that fit alone, so the fits stay independent and their agreement still measures how well the partition is pinned down. After each optimisation the result is **re-linked**: the communities of consecutive periods are matched again by largest overlap, which is the best naming across the periods for the periods' partitions as they stand, and the optimiser runs again from there until the quality stops rising. The optimiser moves single channels and whole communities; handing one period's part of a community to another community is neither. The usual start is one of the three, with the same seeds as before, and re-linking never lowers the quality, so the reported quality can only be equal or higher.
+
+**Two questions, two stabilities.** A temporal partition says two things about a channel in a period: which channels it is with in that period, and which community of the period before that group continues. The fits are compared on each, and the fit summary gives both.
+
+- **Within the periods** (`stability_within`, `settled_within`): each period's communities are matched on their own. This is how firm each period's partition is. The ribbons of the [flow diagram](#community-flow-across-years) rest on it alone: who moves with whom from one period to the next does not depend on what the communities are called.
+- **Across the periods** (`stability`, `settled`, the split-half): every channel of every period at once, so a community must also be the *same one* from a period to the next. This asks more. Where a community draws about equally on two communities of the period before, a merger, which of the two it continues is decided by a handful of channels, and two fits that agree on every period can still name it differently. The same holds for a split.
+
+In a period's tables a channel's *Assignment stability* is the within-period one, and a community's *Stability* is measured over all the periods the community spans, its identity included.
+
+On a real corpus of seven yearly slices (703 channel-years), 100 fits, the usual start alone against the three starts with re-linking:
+
+| ω | Best quality | Stability across the periods | Settled across | Stability within the periods | Settled within | Fits by start: alone / periods / one community |
+| --: | :-- | :-- | :-- | :-- | :-- | :-- |
+| 0.25 | 546.8 → 548.4 | 0.67 → 0.86 | 454 → 608 | 0.87 → 0.93 | 628 → 641 | 5 / 95 / 0 |
+| 0.5 | 554.5 → 555.7 | 0.50 → 0.85 | 401 → 577 | 0.83 → 0.92 | 593 → 641 | 9 / 91 / 0 |
+| 1 | 571.9 → 573.1 | 0.60 → 0.68 | 411 → 544 | 0.79 → 0.80 | 521 → 582 | 46 / 47 / 7 |
+| 2 | 611.5 → 612.3 | 0.63 → 0.80 | 481 → 586 | 0.75 → 0.83 | 539 → 617 | 19 / 0 / 81 |
+| 5 | 747.5 → 747.7 | 0.66 → 0.83 | 525 → 603 | 0.68 → 0.84 | 534 → 609 | 8 / 0 / 92 |
+
+On sixteen quarterly slices of the same corpus at ω = 0.5, the stability across the periods went from 0.56 to 0.84 and within them from 0.81 to 0.92. The price is time: about three minutes for the yearly timeline where the usual start took under half a minute, and about five times as long as before on the quarterly one.
+
+The run log, `PARAMETERS.md` and `summary.json` → `community_fits` record the two stabilities, how many fits each start gave (`starts`) and which start is behind the reported partition (`reported_start`).
+
 **Choosing ω.** There is no validated default coupling: ω = 1 (an identity link as strong as an average tie) is a neutral starting point, not a calibrated value. Mucha et al. (2010) and Bassett et al. (2013) treat ω — together with γ — as a parameter to scan, reading which community structure is robust across a range of couplings (Bassett et al. also compare against null models that shuffle the network in time). Do the same here: add the strategy at a few couplings and keep the transitions that persist. The identity link connects a channel only to *itself* across time — no multi-hop flow claim — so the method sits comfortably inside the one-degree model.
+
+The fit summary helps to choose. With a weak coupling nearly every fit comes from the periods' own partitions: the result is each period's communities, linked where they continue and little changed by the coupling. With a strong one the fits come from the one-community partition, and a channel hardly ever changes community (on the corpus above 89% of the channels kept theirs from one year to the next at ω = 2, 97% at ω = 5, against 62% at ω = 0.5). In between lies a range where the two kinds of solution are worth about the same: around ω = 1 on that corpus, where the fits divided between the starts and the eight best partitions found were within 0.1% of one another in quality and agreed at 0.54 to 0.70 only. No further effort settles a partition there. Prefer a coupling at which the fits agree, and read persistence, splits and mergers on the settled channel-periods.
 
 The result, in Pulpit's outputs:
 

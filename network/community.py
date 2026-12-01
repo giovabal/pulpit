@@ -668,6 +668,37 @@ TEMPORAL_INTERSLICE_SCALE_RULE = (
     "identity-link weight = ω × the mean tie weight of the period slices (the undirected W+Wᵀ projection on the raw "
     "tie weights, self-loops excluded, averaged over every slice's ties)"
 )
+#: The partitions each LEIDEN_TEMPORAL fit starts the joint optimisation from, in the order tried; the fit keeps the
+#: one that ends at the highest joint quality (detect_leiden_temporal). Started only from every channel alone, the
+#: optimiser stops far from the best partition: on a real corpus at a weak coupling the best of 100 such fits was
+#: below what most fits reach with the three starts, and the fits agreed with the reported one at 0.50 against 0.85.
+TEMPORAL_STARTS = ("singletons", "periods", "channels")
+#: What each start is, for the run log and PARAMETERS.md.
+TEMPORAL_START_LABELS = {
+    "singletons": "every channel alone",
+    "periods": "each period's own partition",
+    "channels": "one community per channel",
+}
+#: Seeded runs behind each computed starting partition of one LEIDEN_TEMPORAL fit (the periods' own partitions,
+#: the one-community-per-channel partition); the best is the start. Each fit has its own seeds, so the fits stay
+#: independent and their agreement still measures how well the partition is pinned down.
+TEMPORAL_START_RUNS = 10
+#: How one LEIDEN_TEMPORAL fit is made (detect_leiden_temporal).
+TEMPORAL_STARTS_RULE = (
+    "each fit optimises the joint quality from three starting partitions with one seed and keeps the highest: every "
+    "channel alone in every period (Leiden's own start); each period's own CPM partition, the solution without "
+    "coupling, a community taking the id of the community of the period before it shares most channels with (one "
+    "to one, Kuhn–Munkres on the overlaps); and the partition holding each channel in one community over all "
+    "periods, the solution under a coupling without bound"
+)
+#: Most times one optimisation of a LEIDEN_TEMPORAL fit is re-linked and run again (detect_leiden_temporal): the
+#: communities of consecutive periods are re-matched by largest overlap — the exact best labelling across the
+#: periods for the partitions of the periods as they stand, a move of whole communities the optimiser cannot make —
+#: and the optimiser starts again from there, until the quality stops rising.
+TEMPORAL_RELINK_ROUNDS = 10
+#: Relative gain below which a later start does not replace an earlier one: two starts ending at the same partition
+#: differ by rounding only, and the fit is then credited to the earlier.
+TEMPORAL_START_TOLERANCE = 1e-12
 #: How CONSENSUS turns the input partitions into one (detect_consensus).
 CONSENSUS_CLUSTERING_RULE = (
     "one pass: Leiden modularity clustering (best of LEIDEN_RUNS seeds) of the consensus graph, which links two "
@@ -880,6 +911,40 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "weights make every period count the same.",
         source=f"{_SOURCE}: TEMPORAL_LAYER_WEIGHT",
         note="leidenalg's own default (layer_weights=None), passed explicitly.",
+    ),
+    FixedParameter(
+        name="Starting partitions of a fit",
+        value=TEMPORAL_STARTS_RULE,
+        scope="strategy:LEIDEN_TEMPORAL",
+        affects="Each of the seeded fits is the best of three optimisations of the same joint quality, so the "
+        "reported partition is never below what the usual start alone reaches, and the fits agree where the data "
+        "decide. summary.json community_fits records how many fits each start gave (starts) and which gave the "
+        "reported one (reported_start).",
+        source=f"{_SOURCE}: TEMPORAL_STARTS_RULE",
+        note="The two computed starts are the exact solutions at the two ends of the coupling (ω = 0 and ω without "
+        "bound). Near the coupling where they are worth the same the fits divide between them and the stability "
+        "is lower.",
+    ),
+    FixedParameter(
+        name="Re-linking rounds",
+        value=TEMPORAL_RELINK_ROUNDS,
+        scope="strategy:LEIDEN_TEMPORAL",
+        affects="After each optimisation the communities of consecutive periods are matched again by largest "
+        "overlap (Kuhn–Munkres), which is the best labelling across the periods for the periods' partitions as "
+        "they stand, and the optimiser runs again from there; repeated until the joint quality stops rising, at "
+        "most this many times.",
+        source=f"{_SOURCE}: TEMPORAL_RELINK_ROUNDS",
+        note="The optimiser moves channels and whole communities; re-attaching one period's part of a community to "
+        "another community is neither. The quality never falls.",
+    ),
+    FixedParameter(
+        name="Runs behind each starting partition",
+        value=TEMPORAL_START_RUNS,
+        scope="strategy:LEIDEN_TEMPORAL",
+        affects="Each computed starting partition of a fit is the best of this many seeded runs (of each period on "
+        "its own; of the channels over all periods), with seeds of the fit's own.",
+        source=f"{_SOURCE}: TEMPORAL_START_RUNS",
+        note="On a real corpus 10 runs brought the stability within 0.03 of what 20 give.",
     ),
     FixedParameter(
         name="Full-range plurality rule",
@@ -1759,6 +1824,114 @@ def detect_leiden_cpm(
     )
 
 
+def _best_cpm_membership(ig_graph: ig.Graph, gamma: float, seeds: Iterable[int]) -> list[int]:
+    """Membership of the best of several seeded CPM runs on one undirected graph (edge attribute ``weight``)."""
+    weights = ig_graph.es["weight"] if ig_graph.ecount() else None
+    best: tuple[float, list[int]] | None = None
+    for seed in seeds:
+        partition = leidenalg.find_partition(
+            ig_graph,
+            leidenalg.CPMVertexPartition,
+            weights=weights,
+            resolution_parameter=gamma,
+            n_iterations=LEIDEN_N_ITERATIONS,
+            max_comm_size=LEIDEN_MAX_COMM_SIZE,
+            seed=seed,
+        )
+        quality = partition.quality()
+        if best is None or quality > best[0]:
+            best = (quality, list(partition.membership))
+    return best[1] if best else [0] * ig_graph.vcount()
+
+
+def _chain_period_partitions(periods: Sequence[tuple[Sequence[Any], Sequence[int]]]) -> list[list[int]]:
+    """One id space for the partitions of consecutive periods.
+
+    ``periods`` holds one ``(channel ids, community of each)`` pair per period, in timeline order, each period
+    numbered on its own. A community takes the id of the community of the period before that it shares most
+    channels with — one to one, the pairing with the largest total overlap (Kuhn–Munkres) — and a new id when it
+    shares none with any. Returns each period's communities in the shared id space: what a partition of the
+    periods taken one by one says about which community continues which.
+    """
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
+
+    chained: list[list[int]] = []
+    previous: dict[Any, int] = {}
+    next_id = 0
+    for node_ids, labels in periods:
+        groups = sorted(set(labels))
+        earlier = sorted(set(previous.values()))
+        carried: dict[int, int] = {}
+        if groups and earlier:
+            row = {group: index for index, group in enumerate(groups)}
+            column = {group: index for index, group in enumerate(earlier)}
+            overlap = np.zeros((len(groups), len(earlier)), dtype=np.int64)
+            for node_id, label in zip(node_ids, labels, strict=True):
+                if node_id in previous:
+                    overlap[row[label], column[previous[node_id]]] += 1
+            for r, c in zip(*linear_sum_assignment(overlap, maximize=True), strict=True):
+                if overlap[r, c]:
+                    carried[groups[r]] = earlier[c]
+        for group in groups:
+            if group not in carried:
+                carried[group] = next_id
+                next_id += 1
+        current = [carried[label] for label in labels]
+        chained.append(current)
+        previous = dict(zip(node_ids, current, strict=True))
+    return chained
+
+
+def _channel_layers(slices: Sequence[ig.Graph]) -> tuple[list[Any], list[ig.Graph]]:
+    """The period slices as layers over one vertex per channel: ``(channel ids, layers)``.
+
+    A layer holds one period's ties. A channel absent from that period has no tie there and weighs nothing
+    (``node_size`` 0), so the layer's CPM quality is that of its own period — and the layers' sum is the joint
+    quality of a partition that keeps every channel in one community over the periods, less the identity links,
+    which are then all inside a community and the same for every such partition.
+    """
+    channels = sorted({node_id for slice_graph in slices for node_id in slice_graph.vs["id"]})
+    position = {node_id: index for index, node_id in enumerate(channels)}
+    layers: list[ig.Graph] = []
+    for slice_graph in slices:
+        ids = slice_graph.vs["id"]
+        present = set(ids)
+        layer = ig.Graph(n=len(channels), directed=False)
+        layer.vs["node_size"] = [1 if node_id in present else 0 for node_id in channels]
+        if slice_graph.ecount():
+            layer.add_edges([(position[ids[edge.source]], position[ids[edge.target]]) for edge in slice_graph.es])
+            layer.es["weight"] = slice_graph.es["weight"]
+        layers.append(layer)
+    return channels, layers
+
+
+def _channel_partition(layers: Sequence[ig.Graph], gammas: Sequence[float], seeds: Iterable[int]) -> list[int]:
+    """One community per channel over all the periods: the best of several seeded optimisations of the periods'
+    summed CPM quality over the :func:`_channel_layers`, each period at its own γ."""
+    best: tuple[float, list[int]] | None = None
+    for seed in seeds:
+        partitions = [
+            leidenalg.CPMVertexPartition(
+                layer,
+                node_sizes=layer.vs["node_size"],
+                weights=layer.es["weight"] if layer.ecount() else None,
+                resolution_parameter=gamma,
+            )
+            for layer, gamma in zip(layers, gammas, strict=True)
+        ]
+        optimiser = leidenalg.Optimiser()
+        optimiser.max_comm_size = LEIDEN_MAX_COMM_SIZE
+        optimiser.set_rng_seed(seed)
+        optimiser.optimise_partition_multiplex(
+            partitions, layer_weights=[TEMPORAL_LAYER_WEIGHT] * len(partitions), n_iterations=LEIDEN_N_ITERATIONS
+        )
+        quality = sum(TEMPORAL_LAYER_WEIGHT * partition.quality() for partition in partitions)
+        if best is None or quality > best[0]:
+            best = (quality, list(partitions[0].membership))
+    return best[1] if best else [0] * (layers[0].vcount() if layers else 0)
+
+
 def detect_leiden_temporal(
     period_graphs: dict[Any, nx.DiGraph],
     palette_name: str,
@@ -1789,10 +1962,34 @@ def detect_leiden_temporal(
     replicates ``find_partition_temporal`` step for step with leidenalg's lower-level API
     (``time_slices_to_layers``, one ``CPMVertexPartition`` per layer, the zero-resolution interslice
     partition, a seeded ``Optimiser.optimise_partition_multiplex``), repeated for :data:`LEIDEN_RUNS` seeds and
-    keeping the run with the highest joint quality. ``diagnostics_out`` receives how the runs agree plus the
-    absolute identity-link weight used (``interslice_weight``); ``stability_out`` one
-    :class:`AssignmentStability` per period — the runs are compared on every channel of every slice, so a
-    channel's assignment stability is its own in each period, and a community's is one figure over all of them.
+    keeping the fit with the highest joint quality.
+
+    **Each fit is the best of three starts** (:data:`TEMPORAL_STARTS`). From Leiden's own start, every channel
+    alone in every period, the joint optimisation stops far from the best partition: it has to build each
+    period's communities and to link them across the periods in the same moves. So each fit also optimises the
+    same quality, with the same seed, from the two partitions that are exact at the ends of the coupling — each
+    period's own partition, ids carried from one period to the next by largest overlap
+    (:func:`_chain_period_partitions`; the answer at ω = 0), and one community per channel over all periods
+    (:func:`_channel_partition`; the answer under a coupling without bound) — and keeps the highest of the
+    three. The two starts are themselves the best of :data:`TEMPORAL_START_RUNS` runs seeded for that fit alone,
+    so the fits remain independent of one another. Each optimisation is then **re-linked**: the communities of
+    consecutive periods are matched again by largest overlap, which is the best labelling across the periods for
+    the periods' partitions as they stand, and the optimiser runs again from there, until the quality stops
+    rising (:data:`TEMPORAL_RELINK_ROUNDS`).
+
+    A temporal partition answers two questions, and the fits are compared on each. **Within the periods**: is a
+    channel's community in a period the one another fit would give it there? **Across the periods**: is that
+    community the same object from one period to the next? The second asks more: where a community draws
+    about equally on two communities of the period before, which of the two it continues is decided by a
+    handful of channels, and fits that agree on every period can still name it differently. ``diagnostics_out``
+    receives both — ``stability``, ``settled`` and the split-half figures over the whole partition, identities
+    included (every channel of every slice is compared), and ``stability_within`` / ``settled_within`` with each
+    period's communities matched on their own (the mean of the periods' Adjusted Rand Indices, weighted by their
+    channels) — plus the absolute identity-link weight used (``interslice_weight``), how many fits each start
+    gave (``starts``) and which gave the reported one (``reported_start``). ``stability_out`` receives one
+    :class:`AssignmentStability` per period: a channel's assignment stability there is the within-period one,
+    the firmness of its community in that period; a community's is one figure over all the periods it spans,
+    its identity included.
 
     Returns ``(per_period, plurality, palette)``:
 
@@ -1843,23 +2040,33 @@ def detect_leiden_temporal(
     layers, interslice_layer, union = leidenalg.time_slices_to_layers(
         slices, interslice_weight=coupling, vertex_id_attr="id", weight_attr="weight"
     )
-    runs: list[tuple[float, list[int]]] = []
-    for run in range(LEIDEN_RUNS):
+    slice_gammas = [gammas[year] for year in years]
+    position = {(vertex["slice"], vertex["id"]): index for index, vertex in enumerate(union.vs)}
+    slice_ids = [slice_graph.vs["id"] for slice_graph in slices]
+    channels, channel_layers = _channel_layers(slices) if "channels" in TEMPORAL_STARTS else ([], [])
+
+    def joint_fit(seed: int, initial: "list[int] | None") -> tuple[float, list[int]]:
+        """One optimisation of the joint quality from ``initial`` (``None`` = every channel-period alone)."""
         partitions = [
             leidenalg.CPMVertexPartition(
-                layer, node_sizes="node_size", weights="weight", resolution_parameter=gammas[year]
+                layer,
+                initial_membership=initial,
+                node_sizes="node_size",
+                weights="weight",
+                resolution_parameter=gamma,
             )
-            for year, layer in zip(years, layers, strict=True)
+            for gamma, layer in zip(slice_gammas, layers, strict=True)
         ]
         interslice_partition = leidenalg.CPMVertexPartition(
             interslice_layer,
+            initial_membership=initial,
             resolution_parameter=TEMPORAL_INTERSLICE_RESOLUTION,
             node_sizes="node_size",
             weights="weight",
         )
         optimiser = leidenalg.Optimiser()
         optimiser.max_comm_size = LEIDEN_MAX_COMM_SIZE
-        optimiser.set_rng_seed(LEIDEN_SEED + run)
+        optimiser.set_rng_seed(seed)
         layers_to_optimise = partitions + [interslice_partition]
         optimiser.optimise_partition_multiplex(
             layers_to_optimise,
@@ -1867,15 +2074,91 @@ def detect_leiden_temporal(
             n_iterations=LEIDEN_N_ITERATIONS,
         )
         quality = sum(TEMPORAL_LAYER_WEIGHT * layer_partition.quality() for layer_partition in layers_to_optimise)
-        runs.append((quality, list(partitions[0].membership)))
-    agreements: list[_FitAgreement] = []
-    best_membership = runs[
-        _select_best_run(
-            runs, objective="multislice CPM quality", diagnostics_out=diagnostics_out, agreement_out=agreements
+        return quality, list(partitions[0].membership)
+
+    def on_the_union(per_slice: Sequence[Sequence[int]]) -> list[int]:
+        """One community per vertex of the union graph, from the communities of each slice's vertices."""
+        membership = [0] * union.vcount()
+        for slice_index, (slice_graph, labels) in enumerate(zip(slices, per_slice, strict=True)):
+            for node_id, label in zip(slice_graph.vs["id"], labels, strict=True):
+                membership[position[(slice_index, node_id)]] = label
+        return membership
+
+    def relinked(membership: Sequence[int]) -> list[int]:
+        """``membership`` with the communities of consecutive periods matched again by largest overlap."""
+        return on_the_union(
+            _chain_period_partitions(
+                [
+                    (ids, [membership[position[(slice_index, node_id)]] for node_id in ids])
+                    for slice_index, ids in enumerate(slice_ids)
+                ]
+            )
         )
-    ][1]
+
+    def optimised(seed: int, initial: "list[int] | None") -> tuple[float, list[int]]:
+        """The joint optimisation from ``initial``, re-linked and run again until the quality stops rising."""
+        quality, membership = joint_fit(seed, initial)
+        for _ in range(TEMPORAL_RELINK_ROUNDS):
+            again_quality, again = joint_fit(seed, relinked(membership))
+            if again_quality <= quality + TEMPORAL_START_TOLERANCE * max(1.0, abs(quality)):
+                break
+            quality, membership = again_quality, again
+        return quality, membership
+
+    def starting_partition(name: str, run: int) -> "list[int] | None":
+        """The partition of the union graph fit ``run`` starts from under ``name``, from seeds of its own."""
+        first = LEIDEN_SEED + LEIDEN_RUNS + run * TEMPORAL_START_RUNS
+        seeds = range(first, first + TEMPORAL_START_RUNS)
+        if name == "periods":
+            return on_the_union(
+                _chain_period_partitions(
+                    [
+                        (ids, _best_cpm_membership(slice_graph, gamma, seeds))
+                        for ids, slice_graph, gamma in zip(slice_ids, slices, slice_gammas, strict=True)
+                    ]
+                )
+            )
+        if name == "channels":
+            community_of = dict(zip(channels, _channel_partition(channel_layers, slice_gammas, seeds), strict=True))
+            return [community_of[vertex["id"]] for vertex in union.vs]
+        return None
+
+    runs: list[tuple[float, list[int]]] = []
+    sources: list[str] = []
+    for run in range(LEIDEN_RUNS):
+        chosen: tuple[str, float, list[int]] | None = None
+        for name in TEMPORAL_STARTS:
+            quality, membership = optimised(LEIDEN_SEED + run, starting_partition(name, run))
+            if chosen is None or quality > chosen[1] + TEMPORAL_START_TOLERANCE * max(1.0, abs(chosen[1])):
+                chosen = (name, quality, membership)
+        runs.append((chosen[1], chosen[2]))
+        sources.append(chosen[0])
+    agreements: list[_FitAgreement] = []
+    best = _select_best_run(
+        runs, objective="multislice CPM quality", diagnostics_out=diagnostics_out, agreement_out=agreements
+    )
+    best_membership = runs[best][1]
     if diagnostics_out is not None:
         diagnostics_out["interslice_weight"] = round(coupling, 6)
+        diagnostics_out["starts"] = {name: sources.count(name) for name in TEMPORAL_STARTS}
+        diagnostics_out["reported_start"] = sources[best]
+    # The same fits compared period by period, each period's communities matched on their own: where a channel's
+    # community in a period is firm, whichever community of the period before it is said to continue.
+    others = [labels for index, (_, labels) in enumerate(runs) if index != best]
+    within: list[_FitAgreement] = []
+    if others and (diagnostics_out is not None or stability_out is not None):
+        within = [
+            _agreement(best_membership, others, [position[(slice_index, node_id)] for node_id in ids])
+            for slice_index, ids in enumerate(slice_ids)
+        ]
+    if diagnostics_out is not None and within:
+        compared = sum(len(agreement.positions) for agreement in within)
+        diagnostics_out["stability_within"] = round(
+            sum(len(agreement.positions) * (agreement.stability or 0.0) for agreement in within) / compared, 4
+        )
+        diagnostics_out["settled_within"] = sum(
+            1 for agreement in within for share in agreement.channel if share >= SETTLED_STABILITY
+        )
     union_membership = {(v["slice"], v["id"]): m for v, m in zip(union.vs, best_membership, strict=True)}
     memberships = [
         [union_membership[(slice_index, v["id"])] for v in slice_graph.vs]
@@ -1910,13 +2193,17 @@ def detect_leiden_temporal(
         plurality[node_id] = latest[node_id] if latest[node_id] in tied else min(tied)
 
     if stability_out is not None and agreements and agreements[-1].channel:
-        # One position per (slice, channel) of the union graph, in ``union.vs`` order (compare_on is not set).
+        # A community is one object over all the periods, so its stability is the whole partition's: one position
+        # per (slice, channel) of the union graph, in ``union.vs`` order (compare_on is not set). A channel's is
+        # its period's own.
         agreement = agreements[-1]
-        for vertex, share, community_share in zip(union.vs, agreement.channel, agreement.community, strict=True):
+        for vertex, community_share in zip(union.vs, agreement.community, strict=True):
             year = years[vertex["slice"]]
             period_stability = stability_out.setdefault(year, AssignmentStability())
-            period_stability.channels[vertex["id"]] = round(share, 4)
             period_stability.communities.setdefault(per_period[year][vertex["id"]], round(community_share, 4))
+        for year, ids, period_agreement in zip(years, slice_ids, within, strict=True):
+            for node_id, share in zip(ids, period_agreement.channel, strict=True):
+                stability_out[year].channels[node_id] = round(share, 4)
 
     # A community that never holds two channels in any period is a channel alone throughout: no palette colour.
     grouped = {

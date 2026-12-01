@@ -667,6 +667,188 @@ class GroupKindTests(TestCase):
         )
 
 
+class TemporalStartTests(TestCase):
+    """Each temporal fit is the best of three starts: the two computed ones, and what the fit records of them."""
+
+    @staticmethod
+    def _period(groups: "list[str]", bridges: "list[tuple[str, str]]" = ()) -> nx.DiGraph:
+        """A period whose channels cite every other channel of their group, plus a few ties between groups."""
+        graph = nx.DiGraph()
+        for group in groups:
+            for source in group:
+                for target in group:
+                    if source != target:
+                        graph.add_edge(source, target, weight=1.0)
+        for source, target in bridges:
+            graph.add_edge(source, target, weight=1.0)
+        return graph
+
+    def test_a_community_takes_the_id_of_the_one_it_continues(self) -> None:
+        chained = community._chain_period_partitions(
+            [
+                (["a", "b", "c", "d", "e"], [0, 0, 0, 1, 1]),
+                # The second period numbers its communities the other way round, and has a new one.
+                (["a", "b", "c", "d", "e", "x", "y"], [1, 1, 1, 0, 0, 2, 2]),
+                # Both of the third period's communities share channels with the first one of the second: the
+                # larger overlap continues it, the other is new; "d" and "e" are gone and their id with them.
+                (["a", "b", "c", "x", "y", "z"], [5, 5, 7, 7, 7, 7]),
+            ]
+        )
+        self.assertEqual(chained[0], [0, 0, 0, 1, 1])
+        self.assertEqual(chained[1], [0, 0, 0, 1, 1, 2, 2])
+        self.assertEqual(chained[2], [0, 0, 2, 2, 2, 2])
+
+    def test_the_pairing_is_one_to_one_and_the_best_overall(self) -> None:
+        # Both later communities overlap most with the first earlier one; only one can continue it, and the
+        # pairing with the largest total overlap gives it to the first (3 + 1 against 2 + 0).
+        chained = community._chain_period_partitions(
+            [
+                (["a", "b", "c", "d", "e", "f"], [0, 0, 0, 0, 0, 1]),
+                (["a", "b", "c", "d", "e", "f"], [4, 4, 4, 9, 9, 9]),
+            ]
+        )
+        self.assertEqual(chained[1], [0, 0, 0, 1, 1, 1])
+
+    def test_a_period_without_a_channel_in_common_starts_afresh(self) -> None:
+        chained = community._chain_period_partitions([(["a", "b"], [0, 0]), (["x", "y"], [0, 1]), ([], [])])
+        self.assertEqual(chained, [[0, 0], [1, 2], []])
+
+    def test_one_community_per_channel_over_the_periods(self) -> None:
+        import igraph as ig
+
+        def as_slice(graph: nx.DiGraph) -> "ig.Graph":
+            ids = sorted(graph.nodes())
+            where = {node_id: index for index, node_id in enumerate(ids)}
+            undirected = {tuple(sorted((where[s], where[t]))) for s, t in graph.edges()}
+            slice_graph = ig.Graph(n=len(ids), edges=sorted(undirected), directed=False)
+            slice_graph.vs["id"] = ids
+            slice_graph.es["weight"] = [1.0] * slice_graph.ecount()
+            return slice_graph
+
+        # "x" is with a, b, c in the first period only, then absent; "d" is only in the second.
+        slices = [as_slice(self._period(["abcx", "efg"])), as_slice(self._period(["abcd", "efg"]))]
+        channels, layers = community._channel_layers(slices)
+        self.assertEqual(channels, ["a", "b", "c", "d", "e", "f", "g", "x"])
+        self.assertEqual(layers[0].vs["node_size"], [1, 1, 1, 0, 1, 1, 1, 1])  # no "d" in the first period
+        self.assertEqual(layers[1].vs["node_size"], [1, 1, 1, 1, 1, 1, 1, 0])  # no "x" in the second
+        self.assertEqual([layer.ecount() for layer in layers], [9, 9])
+        membership = dict(zip(channels, community._channel_partition(layers, [0.5, 0.5], range(3)), strict=True))
+        # One community per channel whatever the period: the channel present in one period joins its group there.
+        self.assertEqual(len({membership[c] for c in "abcdx"}), 1)
+        self.assertEqual(len({membership[c] for c in "efg"}), 1)
+        self.assertNotEqual(membership["a"], membership["e"])
+
+    def test_a_fit_is_never_below_the_usual_start_and_says_where_it_came_from(self) -> None:
+        periods = {
+            2020: self._period(["abcd", "efgh", "ijk"], [("d", "e"), ("h", "i")]),
+            2021: self._period(["abcd", "efgh", "ijk"], [("d", "e"), ("k", "a")]),
+            2022: self._period(["abef", "cdgh", "ijk"], [("f", "c")]),
+        }
+        for omega in (0.0, 1.0, 20.0):
+            with self.subTest(omega=omega), mock.patch.object(community, "LEIDEN_RUNS", 6):
+                fit: dict = {}
+                per_period, _plurality, _palette = community.detect_leiden_temporal(
+                    periods, "vaporwave", 0.5, omega, diagnostics_out=fit
+                )
+                self.assertEqual(set(fit["starts"]), set(community.TEMPORAL_STARTS))
+                self.assertEqual(sum(fit["starts"].values()), 6)
+                self.assertIn(fit["reported_start"], community.TEMPORAL_STARTS)
+                self.assertGreater(fit["starts"][fit["reported_start"]], 0)
+                usual: dict = {}
+                with mock.patch.object(community, "TEMPORAL_STARTS", ("singletons",)):
+                    community.detect_leiden_temporal(periods, "vaporwave", 0.5, omega, diagnostics_out=usual)
+                # The usual start is one of the three, with the same seeds: fit by fit, nothing is lost.
+                self.assertGreaterEqual(fit["best"], usual["best"] - 1e-9)
+                self.assertGreaterEqual(fit["worst"], usual["worst"] - 1e-9)
+                self.assertEqual(usual["starts"], {"singletons": 6})
+                again, _, _ = community.detect_leiden_temporal(periods, "vaporwave", 0.5, omega)
+                self.assertEqual(again, per_period)
+
+    def test_each_start_alone_gives_a_partition_of_every_period(self) -> None:
+        periods = {
+            2020: self._period(["abcd", "efgh"], [("d", "e")]),
+            2021: self._period(["abcd", "efgh"], [("a", "h")]),
+        }
+        periods[2021].add_node("lonely")
+        for start in community.TEMPORAL_STARTS:
+            with (
+                self.subTest(start=start),
+                mock.patch.object(community, "TEMPORAL_STARTS", (start,)),
+                mock.patch.object(community, "LEIDEN_RUNS", 3),
+            ):
+                fit: dict = {}
+                per_period, _, _ = community.detect_leiden_temporal(periods, "vaporwave", 0.5, 1.0, diagnostics_out=fit)
+                self.assertEqual(fit["starts"], {start: 3})
+                self.assertEqual(set(per_period[2021]), set("abcdefgh") | {"lonely"})
+                for year in periods:
+                    self.assertEqual(len({per_period[year][c] for c in "abcd"}), 1)
+                    self.assertNotEqual(per_period[year]["a"], per_period[year]["e"])
+                # The identity links keep each group's number from one year to the next.
+                self.assertEqual(per_period[2020]["a"], per_period[2021]["a"])
+
+    def test_relinking_never_lowers_a_fit(self) -> None:
+        periods = {
+            2020: self._period(["abcd", "efgh", "ijk"], [("d", "e"), ("h", "i")]),
+            2021: self._period(["abef", "cdgh", "ijk"], [("f", "c")]),
+            2022: self._period(["abcd", "efgh", "ijk"], [("d", "e"), ("k", "a")]),
+        }
+        for omega in (0.5, 2.0):
+            with self.subTest(omega=omega), mock.patch.object(community, "LEIDEN_RUNS", 6):
+                relinked: dict = {}
+                community.detect_leiden_temporal(periods, "vaporwave", 0.5, omega, diagnostics_out=relinked)
+                plain: dict = {}
+                with mock.patch.object(community, "TEMPORAL_RELINK_ROUNDS", 0):
+                    community.detect_leiden_temporal(periods, "vaporwave", 0.5, omega, diagnostics_out=plain)
+                # Same seeds, and every optimisation only ever gains from being re-linked and run again.
+                self.assertGreaterEqual(relinked["best"], plain["best"] - 1e-9)
+                self.assertGreaterEqual(relinked["worst"], plain["worst"] - 1e-9)
+
+    def test_the_fits_are_compared_within_the_periods_and_across_them(self) -> None:
+        # Two fits with the same communities in every period: one keeps a community's name from the first
+        # period to the second, the other gives the second period's communities names of their own. They agree
+        # fully within the periods and not across them.
+        reported = [0, 0, 1, 1, 0, 0, 1, 1]
+        other = [0, 0, 1, 1, 2, 2, 3, 3]
+        across = community._agreement(reported, [other], None)
+        self.assertLess(across.stability, 1.0)
+        for positions in ([0, 1, 2, 3], [4, 5, 6, 7]):
+            within = community._agreement(reported, [other], positions)
+            self.assertEqual(within.stability, 1.0)
+            self.assertEqual(within.channel, [1.0] * 4)
+
+    def test_the_fit_summary_carries_both_comparisons(self) -> None:
+        periods = {
+            2020: self._period(["abcd", "efgh"], [("d", "e")]),
+            2021: self._period(["abcd", "efgh"], [("a", "h")]),
+        }
+        periods[2021].add_node("lonely")
+        fit: dict = {}
+        stability: dict = {}
+        with mock.patch.object(community, "LEIDEN_RUNS", 6):
+            per_period, _, _ = community.detect_leiden_temporal(
+                periods, "vaporwave", 0.5, 1.0, diagnostics_out=fit, stability_out=stability
+            )
+        # Two plain groups in both years: every fit finds them, within the years and with their identities.
+        self.assertEqual(fit["compared"], 17)  # 8 channels, then 8 and the one without a tie
+        self.assertEqual((fit["stability"], fit["stability_within"]), (1.0, 1.0))
+        self.assertEqual((fit["settled"], fit["settled_within"]), (17, 17))
+        for year, graph in periods.items():
+            self.assertEqual(set(stability[year].channels), set(graph.nodes()))
+            self.assertEqual(set(stability[year].channels.values()), {1.0})
+            self.assertEqual(set(stability[year].communities), set(per_period[year].values()))
+        # A community is one object over the years: its stability is the same figure in both.
+        group = per_period[2020]["a"]
+        self.assertEqual(stability[2020].communities[group], stability[2021].communities[group])
+
+    def test_a_period_without_ties_does_not_break_the_starts(self) -> None:
+        empty = nx.DiGraph()
+        empty.add_nodes_from("ab")
+        periods = {2020: self._period(["abc"]), 2021: empty}
+        with mock.patch.object(community, "LEIDEN_RUNS", 2):
+            per_period, _, _ = community.detect_leiden_temporal(periods, "vaporwave", 0.5, 1.0)
+        self.assertEqual(set(per_period[2021]), {"a", "b"})
+
+
 class SingleChannelTests(TestCase):
     """A channel a detection method leaves alone is attached to no group: it is not a community."""
 

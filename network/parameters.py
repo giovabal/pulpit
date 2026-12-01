@@ -703,6 +703,8 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
         parts.append(
             f"identity-link weight = {format_value(fit['interslice_weight'])} (ω × the slices' mean tie weight)"
         )
+    if inst.name == "LEIDEN_TEMPORAL" and fit.get("starts"):
+        parts.append(_starts_text(fit))
     if inst.name == "CONSENSUS":
         inputs = [i.label for i in opts.communities_strategy if consensus_eligible(i.name)]
         parts.append("inputs: " + (", ".join(inputs) or "none"))
@@ -721,24 +723,55 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
                 f"{format_value(fit['stability'])} (mean Adjusted Rand Index of the seeded fits to that partition, "
                 "over the channels with a tie — 1 = every fit found it)"
             )
+        elif isinstance(fit.get("stability"), numbers.Real) and isinstance(fit.get("stability_within"), numbers.Real):
+            # A temporal partition is compared twice: period by period, and with its identities across the periods.
+            fit_text += (
+                f"; stability within the periods = {format_value(fit['stability_within'])} (Adjusted Rand Index of "
+                "the other fits to the reported partition in each period, the periods' communities matched on "
+                "their own; mean over the fits and the periods, weighted by their channels), "
+                f"{format_value(fit.get('settled_within'))} of {format_value(fit.get('compared'))} channel-period "
+                f"pairs settled; stability across the periods = {format_value(fit['stability'])} (the same index "
+                "over every channel of every period at once, so that a community must also be the same one from "
+                "a period to the next — 1 = every fit found the reported partition)"
+            )
         elif isinstance(fit.get("stability"), numbers.Real):
             fit_text += (
                 f"; stability = {format_value(fit['stability'])} (mean Adjusted Rand Index of the other fits to the "
                 "reported partition, over the channels with a tie — 1 = every fit found it)"
             )
-        fit_text += _settled_text(fit, unit="channel-period pairs" if inst.name == "LEIDEN_TEMPORAL" else "channels")
+        if inst.name == "LEIDEN_TEMPORAL":
+            fit_text += _settled_text(fit, unit="channel-period pairs", where=" across the periods")
+        else:
+            fit_text += _settled_text(fit, unit="channels")
         parts.append(fit_text)
     return "; ".join(parts) or "—"
 
 
-def _settled_text(fit: dict[str, Any], *, unit: str) -> str:
+def _starts_text(fit: dict[str, Any]) -> str:
+    """Which starting partition gave each fit of a LEIDEN_TEMPORAL partition (``community.TEMPORAL_STARTS``), from
+    its fit summary: one PARAMETERS.md clause."""
+    from network.community import TEMPORAL_START_LABELS
+
+    starts = fit["starts"]
+    counts = ", ".join(
+        f"{TEMPORAL_START_LABELS.get(name, name)}: {format_value(count)}" for name, count in starts.items()
+    )
+    text = f"each fit the best of {len(starts)} starting partitions; fits each start gave — {counts}"
+    if fit.get("reported_start"):
+        reported = TEMPORAL_START_LABELS.get(fit["reported_start"], fit["reported_start"])
+        text += f" (the reported fit started from {reported})"
+    return text
+
+
+def _settled_text(fit: dict[str, Any], *, unit: str, where: str = "") -> str:
     """The settled channels and the split-half check of one fit summary (``community.detect``'s
-    ``diagnostics_out``), as a continuation of its PARAMETERS.md sentence; empty when the summary has neither."""
+    ``diagnostics_out``), as a continuation of its PARAMETERS.md sentence; empty when the summary has neither.
+    ``where`` qualifies the count for a partition compared in more than one way (a temporal one)."""
     text = ""
     if isinstance(fit.get("settled"), numbers.Real):
         level = format_value(fit.get("settled_at"))
         text += (
-            f"; {format_value(fit['settled'])} of {format_value(fit.get('compared'))} {unit} settled (at least "
+            f"; {format_value(fit['settled'])} of {format_value(fit.get('compared'))} {unit} settled{where} (at least "
             f"{level} of the other fits put them in the community reported for them)"
         )
     if isinstance(fit.get("split_half"), numbers.Real):

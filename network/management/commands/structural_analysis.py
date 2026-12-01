@@ -249,19 +249,43 @@ def _resolve_community_basis(
 def _fit_summary_text(fit: dict[str, Any], *, unit: str = "channels") -> str:
     """One stochastic partition's fit summary for the run log: ``best of N fits, stability s; k of n channels
     settled; split-half a (b on the settled)``. Empty for a deterministic strategy; ``unit`` names what the fits
-    are compared on."""
+    are compared on. A temporal partition gives the stability and the settled count twice, within the periods and
+    across them (``stability_within`` / ``settled_within``)."""
     if not fit.get("runs"):
         return ""
     text = f"best of {fit['runs']} fits"
-    if fit.get("stability") is not None:
-        text += f", stability {fit['stability']:.2f}"
-    if fit.get("settled") is not None:
-        text += f"; {fit['settled']} of {fit['compared']} {unit} settled"
+    if fit.get("stability_within") is not None:
+        # A temporal partition: the fits compared period by period, then with the identities across the periods.
+        text += f"; within the periods: stability {fit['stability_within']:.2f}"
+        if fit.get("settled_within") is not None:
+            text += f", {fit['settled_within']} of {fit['compared']} {unit} settled"
+        text += "; across the periods"
+        if fit.get("stability") is not None:
+            text += f": stability {fit['stability']:.2f}"
+        if fit.get("settled") is not None:
+            text += f", {fit['settled']} settled"
+    else:
+        if fit.get("stability") is not None:
+            text += f", stability {fit['stability']:.2f}"
+        if fit.get("settled") is not None:
+            text += f"; {fit['settled']} of {fit['compared']} {unit} settled"
     if fit.get("split_half") is not None:
         text += f"; split-half {fit['split_half']:.2f}"
         if fit.get("split_half_settled") is not None:
             text += f" ({fit['split_half_settled']:.2f} on the settled)"
     return text
+
+
+def _starts_text(fit: dict[str, Any]) -> str:
+    """Which starting partition gave each fit of a temporal partition, for the run log: ``fits by start: each
+    period's own partition 98, one community per channel 2`` (:data:`community.TEMPORAL_STARTS`). Fits divided
+    between the starts mean a coupling at which several kinds of partition are worth about the same."""
+    counts = [
+        f"{community.TEMPORAL_START_LABELS.get(name, name)} {count}"
+        for name, count in (fit.get("starts") or {}).items()
+        if count
+    ]
+    return "fits by start: " + ", ".join(counts) if counts else ""
 
 
 def _counted(count: int, noun: str) -> str:
@@ -2217,11 +2241,12 @@ class Command(BaseCommand):
         ``{instance.key: (per_period_maps, plurality_map, palette, slice_resolutions, fit, stability)}`` for
         ``_compute_communities`` to apply by lookup — ``slice_resolutions`` being ``{period key: γ}``, the
         CPM resolution each slice ran with (the explicit γ, or that slice's own network density when
-        the token omits it), ``fit`` the multislice fit summary (best of the seeded runs, their
-        agreement, and the absolute identity-link weight ``interslice_weight`` the relative ω resolved
-        to) and ``stability`` ``{period key: community.AssignmentStability}``, where the runs agree in
-        each period. Raises ``CommandError`` when fewer than two periods yield a non-empty graph — the coupling
-        needs at least two slices.
+        the token omits it), ``fit`` the multislice fit summary (best of the seeded fits, their
+        agreement, the absolute identity-link weight ``interslice_weight`` the relative ω resolved to, and
+        which starting partition gave each fit, ``starts``) and ``stability``
+        ``{period key: community.AssignmentStability}``, where the fits agree in each period. Raises
+        ``CommandError`` when fewer than two periods yield a non-empty graph — the coupling needs at least
+        two slices.
         """
         timeline = _timeline_periods(opts.timeline_step, opts.timeline_window, opts.start_date, opts.end_date)
         self.stdout.write("Temporal community slices")
@@ -2270,6 +2295,8 @@ class Command(BaseCommand):
                 note += f"; identity-link weight {fit['interslice_weight']:.4g}"
             if summary := _fit_summary_text(fit, unit="channel-period pairs"):
                 note += f"; {summary}"
+            if starts := _starts_text(fit):
+                note += f"; {starts}"
             self.stdout.write(
                 f"{len(grouped)} {community.group_noun(instance.name, len(grouped))}"
                 f"{', ' + _counted(alone, 'channel') + ' alone throughout' if alone else ''}"
