@@ -657,7 +657,7 @@ class GroupKindTests(TestCase):
     def test_the_log_counts_the_groups_and_names_them(self) -> None:
         graph = two_blocs_and_leftovers()
         leiden, _ = community.detect("LEIDEN", "viridis", graph, {n: {"data": {}} for n in graph})
-        self.assertEqual(_groups_text("LEIDEN", leiden, graph), "2 communities + 3 channels without a tie")
+        self.assertEqual(_groups_text("LEIDEN", leiden, graph), "2 communities, 3 channels without a tie")
         self.assertEqual(community.residual_group(graph, leiden, "LEIDEN"), (leiden["lone1"], 3))
         kcore, _ = community.detect("KCORE", "viridis", graph, {n: {"data": {}} for n in graph})
         self.assertEqual(community.residual_group(graph, kcore, "KCORE"), (None, 0))
@@ -665,6 +665,96 @@ class GroupKindTests(TestCase):
         self.assertEqual(
             (community.group_noun("SBM"), community.group_noun("SBM_ASSORTATIVE")), ("blocks", "communities")
         )
+
+
+class SingleChannelTests(TestCase):
+    """A channel a detection method leaves alone is attached to no group: it is not a community."""
+
+    def setUp(self) -> None:
+        # Two triangles joined by one tie; f is put alone, the three channels without a tie in a group of theirs.
+        self.graph = two_blocs_and_leftovers()
+        self.partition = dict.fromkeys("abc", 1) | dict.fromkeys("de", 2) | {"f": 3} | dict.fromkeys(TIE_LESS, 4)
+
+    def test_the_groups_that_are_not_communities_are_told_apart(self) -> None:
+        self.assertEqual(community.groups_apart(self.graph, self.partition, "LEIDEN_CPM"), ({3}, 4))
+        # Temporal Leiden keeps no group of the channels without a tie: alone, they are single channels.
+        alone = dict.fromkeys("abcdef", 1) | {"lone1": 2, "lone2": 3, "self": 4}
+        self.assertEqual(community.groups_apart(self.graph, alone, "LEIDEN_TEMPORAL"), ({2, 3, 4}, None))
+        # A k-core shell or a label holding one channel is what it says.
+        for strategy in ("KCORE", "LABELGROUP3"):
+            self.assertEqual(community.groups_apart(self.graph, self.partition, strategy), (set(), None))
+
+    def test_the_log_counts_them_apart(self) -> None:
+        self.assertEqual(
+            _groups_text("LEIDEN_CPM", self.partition, self.graph),
+            "2 communities, 1 single channel, 3 channels without a tie",
+        )
+        self.assertEqual(_groups_text("KCORE", self.partition, self.graph), "4 communities")
+
+    def test_they_take_no_colour_of_the_palette(self) -> None:
+        colours = ["#ff0000", "#00ff00", "#0000ff", "#ffff00"]
+        with mock.patch.object(community, "palette_colors", return_value=colours):
+            palette = community.build_community_palette(self.partition, "P", neutral={3, 4})
+            self.assertEqual((palette[1], palette[2]), ((255, 0, 0), (0, 255, 0)))
+            self.assertEqual((palette[3], palette[4]), (community.DEFAULT_FALLBACK_COLOR,) * 2)
+            # A detector's own closing does the same: the single channel and the group without ties are neutral.
+            raw = dict.fromkeys("abc", 7) | dict.fromkeys("de", 5) | {"f": 9, "lone1": 5, "lone2": 7, "self": 9}
+            final, palette = community._finalize_partition(self.graph, raw, "P")
+        self.assertEqual(palette[final["a"]], (255, 0, 0))
+        self.assertEqual(palette[final["d"]], (0, 255, 0))
+        self.assertEqual(palette[final["f"]], community.DEFAULT_FALLBACK_COLOR)
+        self.assertEqual(palette[final["lone1"]], community.DEFAULT_FALLBACK_COLOR)
+
+    def test_the_tables_mark_them_and_leave_them_out_of_the_flows(self) -> None:
+        import os
+        import tempfile
+
+        import openpyxl
+
+        labels = {node: f"{group}-leiden_cpm" for node, group in self.partition.items()}
+        nodes = [{"id": n, "label": n, "communities": {"leiden_cpm": labels[n]}} for n in self.graph]
+        groups = [
+            (str(g), sum(1 for v in self.partition.values() if v == g), f"{g}-leiden_cpm", "#000000")
+            for g in (1, 2, 3, 4)
+        ]
+        entry = community_stats.compute_community_metrics(
+            {"nodes": nodes, "edges": []}, {"leiden_cpm": {"groups": groups}}, self.graph, ["leiden_cpm"]
+        )["strategies"]["leiden_cpm"]
+        self.assertEqual([bool(row.get("single")) for row in entry["rows"]], [False, False, True, False])
+        self.assertEqual([bool(row.get("residual")) for row in entry["rows"]], [False, False, False, True])
+        self.assertEqual(entry["flows"]["labels"], ["1-leiden_cpm", "2-leiden_cpm"])
+        # The single channel's own ties stay in its row: f cites d and is cited by e.
+        single = entry["rows"][2]["metrics"]
+        self.assertEqual((single["ties_received"], single["ties_sent"]), (1, 1))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "community_table.xlsx")
+            tables.write_community_table_xlsx({"strategies": {"leiden_cpm": entry}}, ["leiden_cpm"], path)
+            sheet = [list(row) for row in openpyxl.load_workbook(path)["Communities"].iter_rows(values_only=True)]
+        self.assertEqual([row[sheet[0].index("Single channel")] for row in sheet[1:]], [0, 0, 1, 0])
+
+    def test_the_maps_are_told_which_groups_to_list_on_one_line(self) -> None:
+        (instance,) = parse_strategies(["LEIDEN_CPM(resolution=0.5)"])
+        palette = dict.fromkeys(range(1, 5), (1, 2, 3))
+        payload = community.build_communities_payload([instance], {instance.key: (self.partition, palette)}, self.graph)
+        entry = payload[instance.key]
+        self.assertEqual((entry["single_groups"], entry["no_tie_group"]), (["3-leiden_cpm"], "4-leiden_cpm"))
+        # Without the graph the detection ran on, nothing is said (the groups are listed as before).
+        self.assertNotIn(
+            "single_groups",
+            community.build_communities_payload([instance], {instance.key: (self.partition, palette)})[instance.key],
+        )
+
+    def test_a_channel_alone_in_every_period_takes_no_colour(self) -> None:
+        first, second = two_blocs_and_leftovers(), two_blocs_and_leftovers()
+        with (
+            mock.patch.object(community, "LEIDEN_RUNS", 3),
+            mock.patch.object(community, "palette_colors", return_value=["#ff0000", "#00ff00", "#0000ff"]),
+        ):
+            per_period, _plurality, palette = community.detect_leiden_temporal(
+                {"2023": first, "2024": second}, "P", 0.5, 1.0
+            )
+        self.assertEqual(palette[per_period["2023"]["lone1"]], community.DEFAULT_FALLBACK_COLOR)
+        self.assertNotEqual(palette[per_period["2023"]["a"]], community.DEFAULT_FALLBACK_COLOR)
 
 
 class ConsensusInputTests(TestCase):
@@ -691,7 +781,7 @@ class ConsensusInputTests(TestCase):
         command._compute_communities(graph, channel_dict, [], strategies, options, fits_out=fits)
         self.assertEqual(fits[strategies[2].key]["identical_inputs"], [["Leiden", "Leiden directed"]])
         self.assertIn("Leiden and Leiden directed are the same partition here", out.getvalue())
-        self.assertIn("2 communities + 3 channels without a tie", out.getvalue())
+        self.assertIn("2 communities, 3 channels without a tie", out.getvalue())
 
 
 class ModuleRoleEdgeTests(TestCase):

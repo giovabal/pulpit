@@ -181,6 +181,40 @@ export function groupLabelOf(node, strategy) {
     return (node.communities && node.communities[strategy]) || '';
 }
 
+// The groups of a detection method that are not communities (communities.json `single_groups`, a channel alone
+// in its group, and `no_tie_group`, the channels without a tie) are listed on one line each in the maps'
+// legends and group filters, not as a community apiece.
+export var SINGLE_CHANNELS_OPTION = 'Single channels';
+
+// What a legend lists for one colouring: [{value, text, count, color}], `value` being what the group filter
+// matches against a channel's group label (see inFilterGroup).
+export function legendGroups(strategyData) {
+    var single = {};
+    (strategyData.single_groups || []).forEach(function(label) { single[label] = true; });
+    var items = [],
+        lone = 0,
+        loneColor = null;
+    (strategyData.groups || []).forEach(function(g) {
+        // g = [id, count, label, hexColor]
+        if (single[g[2]]) {
+            lone += g[1];
+            loneColor = loneColor || g[3];
+            return;
+        }
+        items.push({ value: g[2], text: g[2] === strategyData.no_tie_group ? 'Without ties' : g[2], count: g[1], color: g[3] });
+    });
+    if (lone) items.push({ value: SINGLE_CHANNELS_OPTION, text: SINGLE_CHANNELS_OPTION, count: lone, color: loneColor });
+    return items;
+}
+
+// Whether a channel whose group label is `label` belongs to the group-filter choice `value`.
+export function inFilterGroup(strategyData, label, value) {
+    if (value === SINGLE_CHANNELS_OPTION && strategyData && strategyData.single_groups) {
+        return strategyData.single_groups.indexOf(label) !== -1;
+    }
+    return label === value;
+}
+
 // Parse '#rrggbb', '#rgb', 'rgb(...)' or 'rgba(...)' into [r, g, b] (0–255).
 export function cssColorToRgb(css) {
     var s = String(css || '').trim();

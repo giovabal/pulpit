@@ -338,7 +338,73 @@ function _groupNoun(strategyKey, count) {
 // The group a detection method puts its channels without a tie in is not a community: it is named for what
 // it is, and left out of the count.
 function _groupName(row) {
-    return row.residual ? "Without ties" : communityName(row.label);
+    return row.single ? "Single channels" : (row.residual ? "Without ties" : communityName(row.label));
+}
+
+// The channels a detection method leaves alone, each attached to no group: a folded list under the table, with
+// the ties that fell short. Under a density criterion such as CPM's these are mostly channels that are cited
+// and cite nobody, whose ties weigh too little to qualify.
+function _buildSingleChannels(singleRows) {
+    var details = document.createElement("details");
+    details.className = "community-channels mt-2 mb-4";
+    var summary = document.createElement("summary");
+    summary.className = "text-muted small";
+    summary.textContent = "Single channels (" + fmtInt(singleRows.length) + ")";
+    details.appendChild(summary);
+    var note = document.createElement("p");
+    note.className = "text-muted small mt-2 mb-2";
+    note.textContent = "Channels the method leaves alone: it attaches them to no group, so they are not communities and are " +
+        "not counted as such. Ties received: from how many channels each is cited; ties sent: how many it cites.";
+    details.appendChild(note);
+    var wrap = document.createElement("div");
+    wrap.className = "table-responsive";
+    var table = document.createElement("table");
+    table.className = "table table-sm table-fit sortable";
+    var thead = document.createElement("thead");
+    var htr = document.createElement("tr");
+    [
+        ["Channel", ""],
+        ["Ties received", "number"],
+        ["Ties sent", "number"]
+    ].forEach(function(col) {
+        var th = document.createElement("th");
+        th.scope = "col";
+        if (col[1]) th.className = col[1];
+        th.textContent = col[0];
+        htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    singleRows.slice().sort(function(a, b) {
+        return (b.metrics.ties_received || 0) - (a.metrics.ties_received || 0);
+    }).forEach(function(row) {
+        var ch = (row.channels || [])[0] || {};
+        var tr = document.createElement("tr");
+        var nameTd = document.createElement("td");
+        if (ch.url) {
+            var link = document.createElement("a");
+            link.href = ch.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = ch.label || "";
+            nameTd.appendChild(link);
+        } else {
+            nameTd.textContent = ch.label || "";
+        }
+        tr.appendChild(nameTd);
+        ["ties_received", "ties_sent"].forEach(function(key) {
+            var td = document.createElement("td");
+            td.className = "number";
+            td.textContent = fmtInt(row.metrics[key]);
+            tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    details.appendChild(wrap);
+    return details;
 }
 
 // Who cites whom between the groups of a method, against chance (communities.json "flows": labels, observed
@@ -457,7 +523,10 @@ function _render(d) {
 
     strategies.forEach(function(strategyKey) {
         var stratData = data.strategies[strategyKey];
-        var rows = stratData.rows;
+        // A channel a detection method leaves alone in its group is attached to no group: such rows are listed
+        // together under the table, and the table holds the communities.
+        var singleRows = stratData.rows.filter(function(r) { return r.single; });
+        var rows = stratData.rows.filter(function(r) { return !r.single; });
 
         rows.sort(function(a, b) { return (b.node_count || 0) - (a.node_count || 0); });
 
@@ -548,9 +617,11 @@ function _render(d) {
                 "z = " + sigFig(stratData.modularity_z, 3) +
                 (isNil(stratData.modularity_z_se) ? "" : " ± " + sigFig(stratData.modularity_z_se, 2)) +
                 (isNil(stratData.modularity_p) ? "" : ", " + pText(stratData.modularity_p)) + ")" : "") + "." : "";
+        var apart = [];
+        if (singleRows.length) apart.push(fmtInt(singleRows.length) + (singleRows.length === 1 ? " single channel" : " single channels"));
+        if (residualRow) apart.push(fmtInt(residualRow.node_count) + (residualRow.node_count === 1 ? " channel" : " channels") + " without a tie");
         stratNote.textContent = fmtInt(nComm) + " " + _groupNoun(strategyKey, nComm) +
-            (residualRow ? ", and " + fmtInt(residualRow.node_count) + (residualRow.node_count === 1 ? " channel" : " channels") +
-                " without a tie, kept apart" : "") + "." +
+            (apart.length ? ", and " + apart.join(" and ") + ", kept apart" : "") + "." +
             (_groupNoun(strategyKey, 2) === "blocks" ? " A block holds the channels that cite and are cited alike: it need not be a cohesive group. Its cohesion and its citation balance say what it is." : "") +
             modStr +
             _fitNote(stratData.fit) +
@@ -634,6 +705,8 @@ function _render(d) {
             }
         }
 
+        if (singleRows.length) container.appendChild(_buildSingleChannels(singleRows));
+
         if (stratData.flows && stratData.flows.labels && stratData.flows.labels.length > 1) {
             var rowsByLabel = {};
             rows.forEach(function(r) { rowsByLabel[r.label] = r; });
@@ -647,7 +720,15 @@ function _render(d) {
         summary.className = "text-muted small";
         summary.textContent = "Channel list";
         details.appendChild(summary);
-        rows.forEach(function(row) {
+        var listed = rows.slice();
+        if (singleRows.length) {
+            listed.push({
+                single: true,
+                hex_color: singleRows[0].hex_color,
+                channels: singleRows.reduce(function(all, r) { return all.concat(r.channels || []); }, []),
+            });
+        }
+        listed.forEach(function(row) {
             if (!row.channels || !row.channels.length) return;
             var group = document.createElement("div");
             group.className = "community-channels-group mt-2";

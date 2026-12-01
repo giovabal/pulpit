@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -263,15 +264,23 @@ def _fit_summary_text(fit: dict[str, Any], *, unit: str = "channels") -> str:
     return text
 
 
+def _counted(count: int, noun: str) -> str:
+    return f"{count} {noun if count == 1 else noun + 's'}"
+
+
 def _groups_text(strategy_name: str, community_map: dict, detected_on: nx.DiGraph) -> str:
-    """How many groups a partition holds, for the run log: ``12 communities + 11 channels without a tie``, or
-    ``27 blocks`` for the block model. The residual group of the channels without a tie is not a community
-    (:func:`community.residual_group`) and is counted apart."""
-    residual, tie_less = community.residual_group(detected_on, community_map, strategy_name)
-    groups = len(set(community_map.values()) - {residual})
+    """How many groups a partition holds, for the run log: ``16 communities, 35 single channels, 11 channels
+    without a tie``, or ``27 blocks`` for the block model. The groups that are not communities
+    (:func:`community.groups_apart`: a channel alone in its group, and the group of the channels without a tie)
+    are counted apart."""
+    single, residual = community.groups_apart(detected_on, community_map, strategy_name)
+    sizes = Counter(community_map.values())
+    groups = len(sizes) - len(single) - (residual is not None)
     text = f"{groups} {community.group_noun(strategy_name, groups)}"
-    if tie_less:
-        text += f" + {tie_less} {'channel' if tie_less == 1 else 'channels'} without a tie"
+    if single:
+        text += f", {_counted(len(single), 'single channel')}"
+    if residual is not None:
+        text += f", {_counted(sizes[residual], 'channel')} without a tie"
     return text
 
 
@@ -1845,8 +1854,7 @@ class Command(BaseCommand):
                     note = " (period missing from temporal slices)"
             community.apply_to_graph(graph, channel_dict, community_map, community_palette, instance)
             strategy_results[instance.key] = (community_map, community_palette)
-            n_communities = len(set(community_map.values()))
-            self.stdout.write(f"{n_communities} communities{note}")
+            self.stdout.write(f"{_groups_text(instance.name, community_map, detect_on)}{note}")
             self.stdout.flush()
         for instance in consensus_instances:
             input_maps = {
@@ -2249,7 +2257,10 @@ class Command(BaseCommand):
             # The γ each slice ran with — the same helper detect_leiden_temporal resolves them with.
             slice_resolutions = community.temporal_slice_resolutions(period_graphs, resolution)
             temporal_results[instance.key] = (per_period, plurality, palette, slice_resolutions, fit, stability)
-            n_communities = len({cid for cmap in per_period.values() for cid in cmap.values()})
+            # A community counts when it holds two channels in some period; the rest are channels alone throughout.
+            every = {cid for cmap in per_period.values() for cid in cmap.values()}
+            grouped = {cid for cmap in per_period.values() for cid, size in Counter(cmap.values()).items() if size > 1}
+            alone = len(every) - len(grouped)
             if resolution is None:
                 gammas = ", ".join(f"{k} {g:.4g}" for k, g in sorted(slice_resolutions.items()))
                 note = f"γ = each slice's network density: {gammas}"
@@ -2259,7 +2270,11 @@ class Command(BaseCommand):
                 note += f"; identity-link weight {fit['interslice_weight']:.4g}"
             if summary := _fit_summary_text(fit, unit="channel-period pairs"):
                 note += f"; {summary}"
-            self.stdout.write(f"{n_communities} communities across {len(per_period)} slices ({note})")
+            self.stdout.write(
+                f"{len(grouped)} {community.group_noun(instance.name, len(grouped))}"
+                f"{', ' + _counted(alone, 'channel') + ' alone throughout' if alone else ''}"
+                f" across {len(per_period)} slices ({note})"
+            )
             self.stdout.flush()
         return temporal_results
 
@@ -2490,7 +2505,9 @@ class Command(BaseCommand):
             if not audience_period.has_data:
                 audience_period = None
 
-        communities_data = community.build_communities_payload(communities_strategy, strategy_results)
+        communities_data = community.build_communities_payload(
+            communities_strategy, strategy_results, detection_graph if detection_graph is not None else graph
+        )
         community_table_data = None
 
         # Inside the staging folder, not the system temp: a run killed here leaves nothing that
@@ -3279,7 +3296,9 @@ class Command(BaseCommand):
         project_title: str = project.title
         self.stdout.write("Build communities data … ", ending="")
         self.stdout.flush()
-        communities_data = community.build_communities_payload(opts.communities_strategy, strategy_results)
+        communities_data = community.build_communities_payload(
+            opts.communities_strategy, strategy_results, detection_graph if detection_graph is not None else graph
+        )
         self.stdout.write("done")
         strategies = opts.strategies_lower
 

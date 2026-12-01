@@ -788,6 +788,11 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "1 for the group a detection method puts its channels without a tie in: not a community, and not "
             "counted as one.",
         ),
+        (
+            r"single_channel",
+            "1 for a channel a detection method leaves alone in its group: attached to no group, and not counted "
+            "as a community (never set for a k-core shell or a label, where a group of one is what it says).",
+        ),
     ),
     "group_flows": (
         (r"from_group", "The group whose channels cite: its number under the method."),

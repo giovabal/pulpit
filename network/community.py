@@ -521,16 +521,22 @@ def build_community_palette(
     palette_name: str,
     *,
     reverse: bool = False,
+    neutral: "Iterable[int]" = (),
 ) -> CommunityPalette:
+    """One colour per group id, in id order. The ids in ``neutral`` — single channels, the channels without a
+    tie: groups that are not communities (:func:`groups_apart`) — take the colour of a channel with no group and
+    use up none of the palette, so its colours go to the communities and are not repeated on a lone channel."""
     if not community_map:
         return {}
     total = max(community_map.values())
-    source_colors = palette_colors(palette_name, reverse=reverse)
-    colors = expand_colors(source_colors, total)
-    return {
-        index: parse_color(colors[index - 1]) if index <= len(colors) else DEFAULT_FALLBACK_COLOR
-        for index in range(1, total + 1)
-    }
+    apart = set(neutral)
+    coloured = [index for index in range(1, total + 1) if index not in apart]
+    colors = expand_colors(palette_colors(palette_name, reverse=reverse), len(coloured))
+    palette: CommunityPalette = dict.fromkeys(range(1, total + 1), DEFAULT_FALLBACK_COLOR)
+    for position, index in enumerate(coloured):
+        if position < len(colors):
+            palette[index] = parse_color(colors[position])
+    return palette
 
 
 def _merge_isolated_nodes(graph: nx.DiGraph, community_map: CommunityMap) -> CommunityMap:
@@ -564,6 +570,27 @@ def residual_group(graph: nx.DiGraph, community_map: CommunityMap, strategy_name
         return None, 0
     tie_less = [node_id for node_id in community_map if node_id in graph and not has_tie(graph, node_id)]
     return (community_map[tie_less[0]], len(tie_less)) if tie_less else (None, 0)
+
+
+def sets_single_channels_apart(strategy_name: str) -> bool:
+    """Whether a strategy's groups of one channel are shown and counted apart from its communities. For a
+    detection method a lone channel is the answer "attached to no group", not a community of one; a k-core
+    shell or a label can hold a single channel and still be what it says."""
+    name = strategy_name.upper()
+    return name != "KCORE" and not is_metadata_strategy(name)
+
+
+def groups_apart(graph: nx.DiGraph, community_map: CommunityMap, strategy_name: str) -> tuple[set[int], int | None]:
+    """``(ids of the single-channel groups, id of the group of the channels without a tie)`` in a partition of
+    ``graph`` by ``strategy_name``: the groups that are not communities. A channel alone in its group is
+    *single* — under a density criterion such as CPM's, typically one that is only cited, whose ties weigh
+    too little to qualify for any group — unless it is the lone member of the group without ties
+    (:func:`residual_group`). ``(set(), None)`` for the k-core shells and the label groups."""
+    if not sets_single_channels_apart(strategy_name):
+        return set(), None
+    residual, _ = residual_group(graph, community_map, strategy_name)
+    sizes = Counter(community_map.values())
+    return {group for group, size in sizes.items() if size == 1 and group != residual}, residual
 
 
 def identical_partitions(partitions: dict[str, CommunityMap], graph: nx.DiGraph) -> list[list[str]]:
@@ -1418,7 +1445,13 @@ def _finalize_partition(
     if merge_isolated:
         community_map = _merge_isolated_nodes(graph, community_map)
     community_map = normalize_community_map(community_map)
-    return community_map, build_community_palette(community_map, palette_name, reverse=reverse)
+    # The groups that are not communities take no palette colour: the single channels, and the group of the
+    # channels without a tie when they were merged into one.
+    sizes = Counter(community_map.values())
+    neutral = {group for group, size in sizes.items() if size == 1}
+    if merge_isolated:
+        neutral |= {community_map[node_id] for node_id in graph.nodes() if not has_tie(graph, node_id)}
+    return community_map, build_community_palette(community_map, palette_name, reverse=reverse, neutral=neutral)
 
 
 def _partition_with_stability(
@@ -1885,7 +1918,19 @@ def detect_leiden_temporal(
             period_stability.channels[vertex["id"]] = round(share, 4)
             period_stability.communities.setdefault(per_period[year][vertex["id"]], round(community_share, 4))
 
-    palette = build_community_palette({str(cid): cid for cid in remap.values()}, palette_name, reverse=reverse)
+    # A community that never holds two channels in any period is a channel alone throughout: no palette colour.
+    grouped = {
+        cid
+        for community_map in per_period.values()
+        for cid, size in Counter(community_map.values()).items()
+        if size > 1
+    }
+    palette = build_community_palette(
+        {str(cid): cid for cid in remap.values()},
+        palette_name,
+        reverse=reverse,
+        neutral=set(remap.values()) - grouped,
+    )
     return per_period, plurality, palette
 
 
@@ -2671,13 +2716,17 @@ def apply_edge_colors(graph: nx.DiGraph, edge_list: list[list[str | float]], cha
 def build_communities_payload(
     strategies: list["StrategyInstance"],
     results: dict[str, tuple[CommunityMap, CommunityPalette]],
+    detection_graph: "nx.DiGraph | None" = None,
 ) -> dict[str, Any]:
     """Build the communities metadata dict for the accessory JSON file, covering all strategy instances.
 
     ``results`` is keyed by ``StrategyInstance.key`` (the parameter-suffixed partition key); the
-    returned dict is keyed the same way.
+    returned dict is keyed the same way. With ``detection_graph`` (the graph the detections ran on) an
+    algorithmic strategy's entry also names the groups that are not communities (:func:`groups_apart`), by
+    their labels: ``single_groups`` and ``no_tie_group`` — the maps' legends list each kind on one line.
     """
     communities_data: dict[str, Any] = {}
+    apart: dict[str, dict[str, Any]] = {}
     for instance in strategies:
         strategy = instance.name
         strategy_key = instance.key
@@ -2692,6 +2741,12 @@ def build_communities_payload(
             main_groups = {
                 str(community_id): build_community_label(community_id, strategy) for community_id in community_counts
             }
+            if detection_graph is not None:
+                single, residual = groups_apart(detection_graph, community_map, strategy)
+                apart[strategy_key] = {
+                    "single_groups": [build_community_label(group, strategy) for group in sorted(single)],
+                    "no_tie_group": build_community_label(residual, strategy) if residual is not None else None,
+                }
         else:
             # LABELGROUP<id>: counts come from the resolved per-window community map (consistent with
             # node colouring), not a raw membership count — only labels that actually own a node appear.
@@ -2711,5 +2766,5 @@ def build_communities_payload(
             groups = sorted(groups, key=lambda x: int(x[0]))
         else:
             groups = sorted(groups, key=lambda x: -x[1])
-        communities_data[strategy_key] = {"groups": groups, "main_groups": main_groups}
+        communities_data[strategy_key] = {"groups": groups, "main_groups": main_groups, **apart.get(strategy_key, {})}
     return communities_data

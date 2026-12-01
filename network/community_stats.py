@@ -16,6 +16,7 @@ from network.community import (
     canonical_strategy_key,
     labelgroup_display_labels,
     merges_isolated,
+    sets_single_channels_apart,
 )
 from network.label_mixing import compute_label_mixing
 from network.measures._registry import BEHAVIOURAL_MEASURE_KEYS, CENTRALITY_MEASURE_KEYS, canonical_measure_key
@@ -1314,6 +1315,7 @@ def _compute_strategy_entry(
         graph, {node: str(label) for label, nodes in label_to_nodes.items() for node in nodes}, group_labels
     )
     residual_expected = not is_labelgroup and merges_isolated(canonical_strategy_key(strategy_key))
+    singles_apart = not is_labelgroup and sets_single_channels_apart(canonical_strategy_key(strategy_key))
 
     rows = []
     for position, group in enumerate(strategy_data["groups"]):
@@ -1355,9 +1357,12 @@ def _compute_strategy_entry(
             metrics["stability"] = community_stability.get(int(community_id)) if str(community_id).isdigit() else None
         metrics.update(_flow_metrics(flows, position))
         row = {"group": group, "node_count": len(nodes_set), "metrics": metrics, "channels": channels}
-        # The group a merging detector put its channels without a tie in: not a community, and shown apart.
+        # The groups that are not communities, shown apart (``community.groups_apart``): the group a merging
+        # detector put its channels without a tie in, and a channel alone in its group.
         if residual_expected and channels and all(channel.get("no_tie") for channel in channels):
             row["residual"] = True
+        elif singles_apart and len(nodes_set) == 1:
+            row["single"] = True
         rows.append(row)
 
     modularity = None
@@ -1412,9 +1417,10 @@ def _compute_strategy_entry(
         entry["fit"] = fit_stability["fit"]
     # Who cites whom between the groups, against chance: for the detected partitions only (a label group's
     # flows are in the network table, with a test, which a partition fitted on these ties cannot have). The
-    # residual group, which has no tie, is left out.
+    # groups that are not communities are left out: the one without ties, and the single channels, whose ties
+    # are in their own rows.
     if not is_labelgroup:
-        kept = [position for position, row in enumerate(rows) if not row.get("residual")]
+        kept = [position for position, row in enumerate(rows) if not row.get("residual") and not row.get("single")]
         if len(kept) >= 2:
             entry["flows"] = {
                 "labels": [group_labels[position] for position in kept],

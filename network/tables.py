@@ -354,6 +354,7 @@ COMMUNITY_SHEET_HEADERS = [
     "Modularity contribution",
     "Stability",
     "Without ties",
+    "Single channel",
     "Members",
 ]
 #: Columns of the community workbook's ``Group flows`` sheet: who cites whom between the groups of each
@@ -685,6 +686,7 @@ def write_community_table_xlsx(
                         metrics.get("modularity_contribution"),
                         metrics.get("stability"),
                         bool(entry.get("residual")),
+                        bool(entry.get("single")),
                         ", ".join(c["label"] for c in entry.get("channels", [])),
                     ]
                 )
@@ -756,6 +758,7 @@ def write_community_metrics_json(
                     "metrics": row["metrics"],
                     "channels": row.get("channels", []),
                     **({"residual": True} if row.get("residual") else {}),
+                    **({"single": True} if row.get("single") else {}),
                 }
             )
         strategy_entry = communities_file["strategies"].get(strategy_key)

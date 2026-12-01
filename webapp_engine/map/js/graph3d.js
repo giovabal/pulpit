@@ -5,7 +5,7 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { measure_label, strategy_label, layout_label, layout_long_label, LABELS_MODE_LABELS, THEME_LABELS } from './labels.js';
-import { ENV_DEPTH_KEY, envDepthLabel, groupLabelOf, initialMapTheme, isCompareDataDir, mergeColorings, periodDataDir, readTimeline, rememberMapTheme } from './utils.js';
+import { ENV_DEPTH_KEY, envDepthLabel, groupLabelOf, inFilterGroup, initialMapTheme, isCompareDataDir, legendGroups, mergeColorings, periodDataDir, readTimeline, rememberMapTheme } from './utils.js';
 import { escHtml, fetchJson, fetchJsonOrNull, buildCommunityColorMaps, avgColor, makeEdgeWidthScale, arrMin, arrMax } from './utils.js';
 
 // =============================================================================
@@ -671,7 +671,12 @@ function update_info_bar() {
     if (show_edge_arrows) chips.push('Arrows');
 
     var html = chips.map(function(t) { return '<span class="info-chip">' + t + '</span>'; }).join('');
-    if (current_group) html += '<span class="info-chip info-chip--filter">' + current_group + '</span>';
+    if (current_group) {
+        // The chosen group as the selector words it (a group without ties is not named by its label).
+        var group_sel = el('group-select');
+        var group_text = (group_sel && group_sel.selectedIndex >= 0) ? group_sel.options[group_sel.selectedIndex].text : current_group;
+        html += '<span class="info-chip info-chip--filter">' + escHtml(group_text) + '</span>';
+    }
 
     chips_el.innerHTML = html;
 }
@@ -1076,11 +1081,10 @@ function build_strategy_selector(communities) {
 function build_legend(strategyData) {
     var legend_items = [],
         group_items = ['<option value="" selected>All nodes</option>'];
-    strategyData.groups.forEach(function(g) {
-        var label = escHtml(g[2]);
-        var color = escHtml(g[3]);
-        legend_items.push('<li style="padding-bottom:.75em"><i class="bi bi-circle-fill" style="color:' + color + '"></i> ' + label + ', ' + g[1] + ' channels</li>');
-        group_items.push('<option value="' + label + '">' + label + '</option>');
+    legendGroups(strategyData).forEach(function(group) {
+        var color = escHtml(group.color);
+        legend_items.push('<li style="padding-bottom:.75em"><i class="bi bi-circle-fill" style="color:' + color + '"></i> ' + escHtml(group.text) + ', ' + group.count + ' channels</li>');
+        group_items.push('<option value="' + escHtml(group.value) + '">' + escHtml(group.text) + '</option>');
     });
     el('legend').innerHTML = legend_items.join('');
     el('group-select').innerHTML = group_items.join('');
@@ -1103,7 +1107,7 @@ function apply_group_filter(group) {
     Object.keys(nodes_index).forEach(function(id) {
         var node = nodes_index[id];
         var label = active_strategy ? groupLabelOf(node, active_strategy) : '';
-        var match = (label === group);
+        var match = inFilterGroup(community_strategy_data[active_strategy], label, group);
         node.mesh.material.color.copy(match ? node.orig_color : fade_color);
     });
     rebuild_edge_colors();

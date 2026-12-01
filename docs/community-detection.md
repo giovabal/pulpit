@@ -73,6 +73,21 @@ With `refine=MCMC` the stabilities are measured against the posterior partition,
 
 ---
 
+## Channels that belong to no community
+
+*A detection method may leave a channel alone. That is its answer — attached to no group — and not a community of one.*
+
+Two kinds of channels end up outside every community, and the export shows and counts both apart:
+
+- **Channels without a tie** in the graph the detection ran on. No tie places them, so the single-graph detectors put them all in one group of their own (see [the backbone section](#detection-on-a-noise-filtered-backbone) for what that group is left out of).
+- **Single channels**: a channel alone in its group. A modularity method rarely leaves one; a density criterion often does. CPM (`LEIDEN_CPM`, `LEIDEN_TEMPORAL`) admits a channel into a group only when its tie weight into the group exceeds γ times the group's size. Under the default weights a tie weighs a share of the *citing* channel's output, so a channel that cites nobody holds only the small shares others give it, and seldom qualifies. On a real corpus of 377 tied channels, CPM at the network's density left 35 alone; three quarters of them cited nobody, and their tie weight was a thirtieth of the other channels'. From a twentieth of that resolution to four times it there were never fewer than 22: no resolution removes them. The [consensus partition](#consensus) returns single channels too, the ones no sufficient share of its inputs places together.
+
+So the run log and the community table count them apart (*16 communities, and 35 single channels and 11 channels without a tie, kept apart*). The table lists the single channels together in a folded *Single channels* list, with the ties each receives and sends, instead of one row apiece; the workbook keeps a row for each, marked in its *Single channel* and *Without ties* columns. On the maps both kinds take one neutral colour, so the palette goes to the communities and none of its colours is repeated on a lone channel; the legend and the group filter list each kind on one line. The [flow diagram across periods](#community-flow-across-years) draws one band for the single channels and one for those without a tie. A k-core shell or a label that holds one channel is what it says, and is shown like any other.
+
+Nothing changes in the partition itself: each single channel keeps a group of its own, because putting them all in one group would make the partition comparisons, the consensus and modularity read them as placed together.
+
+---
+
 ## Label groups
 
 *Communities are the groupings you defined yourself — your own label-group partitions, used as a baseline.*
@@ -157,6 +172,8 @@ The ranges are rough guides; the density default (recorded in `summary.json`) is
 - Reichardt, J. & Bornholdt, S. (2006) "Statistical mechanics of community detection." *Physical Review E* 74, 016110. [doi:10.1103/PhysRevE.74.016110](https://doi.org/10.1103/PhysRevE.74.016110) — the Potts-model quality function with a tunable null model; with an Erdős–Rényi null at γ = 1 it is CPM at γ = the network density (the default).
 - Traag, V.A., Van Dooren, P. & Nesterov, Y. (2011) "Narrow scope for resolution-limit-free community detection." *Physical Review E* 84, 016114. [doi:10.1103/PhysRevE.84.016114](https://doi.org/10.1103/PhysRevE.84.016114) — the CPM quality function, its resolution-limit-free property, and its relation to the Reichardt–Bornholdt Erdős–Rényi model.
 - Traag, V.A., Krings, G. & Van Dooren, P. (2013) "Significant scales in community structure." *Scientific Reports* 3, 2930. [doi:10.1038/srep02930](https://doi.org/10.1038/srep02930) — choosing γ by scanning for stable, statistically significant partitions.
+
+**Single channels.** At any resolution CPM leaves a number of channels alone, mostly channels that are cited and cite nobody: see [Channels that belong to no community](#channels-that-belong-to-no-community). They are counted and shown apart from the communities.
 
 **In practice:** run Leiden, the bare Leiden CPM, and one or two explicit CPM resolutions above the density side by side for a multi-scale view of the same network. Communities that survive across all of them are the most structurally robust. Communities appearing only at the higher resolutions are tight local cores embedded inside broader blocs — useful for identifying small coordinated nuclei within bigger ideological movements.
 

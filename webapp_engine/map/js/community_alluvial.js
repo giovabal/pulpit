@@ -42,19 +42,35 @@ function _truncate(s, n) { s = String(s); return s.length > n ? s.slice(0, Math.
 
 // One stage (column) from a strategy's communities.json rows. `colLabel` is shown under the column.
 // Returns null when the strategy assigned no channels.
+var SINGLE_BAND = "Single channels",
+    NO_TIE_BAND = "Without ties";
+
 function _rowsToStage(rows, colLabel) {
     var comms = [],
         nodeComm = {},
         nodeMeta = {};
+    // The groups that are not communities are drawn as one band each: the single channels (a channel alone in
+    // its group, `row.single`) together, and the channels without a tie (`row.residual`) under their own name.
+    var lone = null;
     (rows || []).forEach(function(row) {
         var members = 0;
+        var label = row.single ? SINGLE_BAND : (row.residual ? NO_TIE_BAND : String(row.label));
         (row.channels || []).forEach(function(ch) {
             var id = (ch.pk != null) ? String(ch.pk) : ch.label;
-            nodeComm[id] = String(row.label);
+            nodeComm[id] = label;
             nodeMeta[id] = { label: ch.label || id, url: ch.url || "" }; // for the click-to-list channel panel
             members++;
         });
-        if (members > 0) comms.push({ label: String(row.label), hex: row.hex_color || "#888888", count: members });
+        if (!members) return;
+        if (row.single) {
+            if (!lone) {
+                lone = { label: label, hex: row.hex_color || "#888888", count: 0 };
+                comms.push(lone);
+            }
+            lone.count += members;
+        } else {
+            comms.push({ label: label, hex: row.hex_color || "#888888", count: members });
+        }
     });
     return comms.length ? { colLabel: colLabel, comms: comms, nodeComm: nodeComm, nodeMeta: nodeMeta } : null;
 }
