@@ -10,7 +10,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import Max, Q
 from django.utils import timezone
 
-from crawler import coverage
+from crawler import coverage, history
 from crawler.client import TelegramAPIClient
 from crawler.commenting_channels import store_reply_sender
 from crawler.custom_emoji import (
@@ -424,6 +424,7 @@ class ChannelCrawler:
                 "emoji_pack",
             ]
         )
+        history.record_channel_state(channel)
 
     @staticmethod
     def _representative_channel_label(channel: Channel) -> "ChannelLabel | None":
@@ -655,11 +656,11 @@ class ChannelCrawler:
 
         channel, telegram_channel, status = self.resolve_channel_or_classify(seed)
         if status == "private":
-            Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)).update(is_private=True, is_lost=False)
+            history.mark_unreachable(Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)), history.PRIVATE)
             update_status(f"[telegram_id={seed}] | skipped (channel is private)")
             return status
         if status == "lost":
-            Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)).update(is_lost=True, is_private=False)
+            history.mark_unreachable(Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)), history.LOST)
             update_status(f"[telegram_id={seed}] | skipped (channel not found)")
             return status
         if status == "user_account":
@@ -719,14 +720,16 @@ class ChannelCrawler:
         channel, telegram_channel, status = self.resolve_channel_or_classify(seed)
         if status == "private":
             if update_info:
-                Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)).update(is_private=True, is_lost=False)
+                history.mark_unreachable(
+                    Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)), history.PRIVATE
+                )
             else:
                 logger.warning("Channel %s is private; skipping message fetch", seed)
             update_status(f"[telegram_id={seed}] | skipped (channel is private)")
             return 0
         if status == "lost":
             if update_info:
-                Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)).update(is_lost=True, is_private=False)
+                history.mark_unreachable(Channel.objects.filter(Q(telegram_id=seed) | Q(username=seed)), history.LOST)
             else:
                 logger.warning("Channel %s not found; skipping message fetch", seed)
             update_status(f"[telegram_id={seed}] | skipped (channel not found)")
@@ -891,6 +894,7 @@ class ChannelCrawler:
         # whole-row save of this instance (loaded when the crawl began) would also undo edits made
         # meanwhile — in the backoffice, or a purge trimming the coverage.
         channel.save(update_fields=["are_messages_crawled", "is_lost", "is_private", "_updated"])
+        history.record_reachable(channel)
         completion_parts = [f"{message_count} new messages", f"{image_count} downloaded images"]
         if profile_picture_count:
             completion_parts.append(f"{profile_picture_count} profile pictures")
@@ -1065,6 +1069,11 @@ class ChannelCrawler:
         it passed for an original post (``network.near_copies.original_text_q``) and lost its
         forward identity for coordination, diffusion lag and tags. The downloads are deliberately
         not wrapped in one transaction — SQLite would hold its write lock for the whole download.
+
+        A post already stored that comes back with another text (a walk over days already held)
+        is an edit: both texts are recorded as versions (``crawler.history``) before the row takes
+        the new one. When the new text is a notice Telegram serves in place of the post — a
+        restricted channel — the stored row is left as it is and nothing is stored.
         """
         if isinstance(telegram_message, MessageService):
             return False, 0
@@ -1084,9 +1093,31 @@ class ChannelCrawler:
                 # row so a crash doesn't lose the pending lookup.
                 fields["pending_forward_telegram_id"] = fwd_from_id.channel_id
 
-        message = Message.objects.filter(channel=channel, telegram_id=telegram_message.id).first() or Message(
-            channel=channel, telegram_id=telegram_message.id
-        )
+        message = Message.objects.filter(channel=channel, telegram_id=telegram_message.id).first()
+        if message is None:
+            message = Message(channel=channel, telegram_id=telegram_message.id)
+        elif message.date is not None and (telegram_message.message or "") != message.message:
+            # A post stored from Telegram comes back with another text (a walk over days already
+            # held). A notice standing in for the text must not replace it; an edit is recorded
+            # before the row takes the new text.
+            reasons = history.restriction_texts(channel, telegram_message)
+            if history.is_restriction_stub(telegram_message.message or "", reasons):
+                return False, 0
+            known_text = message.versions.order_by("-seen_at", "-id").values_list("text", flat=True).first()
+            change = history.text_change(
+                telegram_message,
+                message_pk=message.pk,
+                stored_text=message.message,
+                stored_link_urls=message.link_urls,
+                stored_at=message._created,
+                known_text=known_text,
+                link_urls=fields["link_urls"],
+                reasons=reasons,
+            )
+            if change is not None:
+                history.record_text_versions(
+                    [change], with_versions=() if known_text is None else (message.pk,), channel=channel
+                )
         for field, value in fields.items():
             setattr(message, field, value)
         message.missing_references = "|".join(self._named_references(message, telegram_message))
@@ -1203,6 +1234,9 @@ class ChannelCrawler:
 
         Reactions are replaced with the current ones, and a message whose text is still the
         stored one gets its custom-emoji spans (back)filled — older crawls did not record them.
+        A message served with another text than the last one known gets it recorded as a version
+        (``crawler.history``; the stored text stays), and a message found missing is dated
+        (``lost_at``, cleared if it comes back).
         ``limit`` restricts to the N most recent messages **within the date window**.
         ``min_date`` / ``max_date`` define the inclusive date window; iteration stops
         as soon as a message older than ``min_date`` is found.
@@ -1215,6 +1249,7 @@ class ChannelCrawler:
                 status_callback(message)
 
         Channel.objects.filter(pk=channel.pk).update(is_lost=False, is_private=False)
+        history.record_reachable(channel)
         now = timezone.now()
         from_cutoff: datetime.datetime | None = (
             datetime.datetime(min_date.year, min_date.month, min_date.day, tzinfo=datetime.timezone.utc)
@@ -1259,84 +1294,126 @@ class ChannelCrawler:
         newly_lost_inline = 0
         visited_ids: set[int] = set()
         limit_hit = False
-        for telegram_message in self.api_client.client.iter_messages(
-            telegram_channel,
-            limit=None,
-            wait_time=self.api_client.wait_time,
-            max_id=iter_max_id,
-        ):
-            if from_cutoff is not None and telegram_message.date is not None and telegram_message.date < from_cutoff:
-                break
-            if to_cutoff is not None and telegram_message.date is not None and telegram_message.date >= to_cutoff:
-                continue
-            if self._skip_out_of_target(channel, telegram_message):
-                continue
-            if isinstance(telegram_message, MessageService):
-                deleted, _ = Message.objects.filter(channel=channel, telegram_id=telegram_message.id).delete()
-                if deleted:
-                    service_cleaned += 1
-                    total_in_db -= 1
-                    visited_ids.add(telegram_message.id)
-                continue
-            processed += 1
-            if limit is not None and processed > limit:
-                limit_hit = True
-                break
-            update_kwargs = _build_msg_update_kwargs(telegram_message, now)
-            msg_row = (
-                Message.objects.filter(channel=channel, telegram_id=telegram_message.id)
-                .values("pk", "replies_unavailable", "is_lost", "views", "forwards", "replies", "message", "link_urls")
-                .first()
-            )
-            if msg_row is not None:
-                msg_pk = msg_row["pk"]
-                # Tombstone detection: when a channel admin deletes a post Telegram
-                # sometimes still returns a Message object for that id but stripped
-                # of content. Treat that as a lost-state event — mark is_lost=True
-                # and KEEP the previously-stored text and stats intact, rather than
-                # overwriting them with the empty stub.
-                is_tombstone = not (telegram_message.message or "") and not getattr(telegram_message, "media", None)
-                if is_tombstone:
-                    if not msg_row["is_lost"]:
-                        Message.objects.filter(pk=msg_pk).update(is_lost=True)
-                        newly_lost_inline += 1
-                    visited_ids.add(telegram_message.id)
+        # The posts served with a text that is not the last one known, recorded once the pass is
+        # over: one text standing in for many posts is a notice from Telegram, not that many edits.
+        known_texts = history.latest_version_texts(Message.objects.filter(channel=channel))
+        channel_reasons = history.restriction_texts(telegram_channel)
+        text_changes: list[history.TextChange] = []
+        try:
+            for telegram_message in self.api_client.client.iter_messages(
+                telegram_channel,
+                limit=None,
+                wait_time=self.api_client.wait_time,
+                max_id=iter_max_id,
+            ):
+                if (
+                    from_cutoff is not None
+                    and telegram_message.date is not None
+                    and telegram_message.date < from_cutoff
+                ):
+                    break
+                if to_cutoff is not None and telegram_message.date is not None and telegram_message.date >= to_cutoff:
                     continue
-                if msg_row["replies_unavailable"]:
-                    update_kwargs.pop("replies", None)
-                if msg_row["is_lost"]:
-                    update_kwargs["is_lost"] = False
-                # Monotonic stats guard: restricted-channel responses sometimes
-                # return zero counters even when the post is still up. Refuse to
-                # downgrade views/forwards/replies — keep the last-known-good
-                # values when Telegram reports something lower.
-                for stat in ("views", "forwards", "replies"):
-                    new_val = update_kwargs.get(stat)
-                    if new_val is None:
+                if self._skip_out_of_target(channel, telegram_message):
+                    continue
+                if isinstance(telegram_message, MessageService):
+                    deleted, _ = Message.objects.filter(channel=channel, telegram_id=telegram_message.id).delete()
+                    if deleted:
+                        service_cleaned += 1
+                        total_in_db -= 1
+                        visited_ids.add(telegram_message.id)
+                    continue
+                processed += 1
+                if limit is not None and processed > limit:
+                    limit_hit = True
+                    break
+                update_kwargs = _build_msg_update_kwargs(telegram_message, now)
+                msg_row = (
+                    Message.objects.filter(channel=channel, telegram_id=telegram_message.id)
+                    .values(
+                        "pk",
+                        "replies_unavailable",
+                        "is_lost",
+                        "views",
+                        "forwards",
+                        "replies",
+                        "message",
+                        "link_urls",
+                        "_created",
+                    )
+                    .first()
+                )
+                if msg_row is not None:
+                    msg_pk = msg_row["pk"]
+                    # Tombstone detection: when a channel admin deletes a post Telegram
+                    # sometimes still returns a Message object for that id but stripped
+                    # of content. Treat that as a lost-state event — mark is_lost=True
+                    # and KEEP the previously-stored text and stats intact, rather than
+                    # overwriting them with the empty stub.
+                    is_tombstone = not (telegram_message.message or "") and not getattr(telegram_message, "media", None)
+                    if is_tombstone:
+                        if not msg_row["is_lost"]:
+                            Message.objects.filter(pk=msg_pk).update(is_lost=True, lost_at=now)
+                            newly_lost_inline += 1
+                        visited_ids.add(telegram_message.id)
                         continue
-                    old_val = msg_row.get(stat)
-                    if old_val is not None and new_val < old_val:
-                        update_kwargs.pop(stat)
-                Message.objects.filter(pk=msg_pk).update(**update_kwargs)
-                updated += 1
-                visited_ids.add(telegram_message.id)
-                _save_reactions(msg_pk, telegram_message)
-                _save_poll(msg_pk, telegram_message)
-                # Custom emoji spans are offsets into the text, so they are (back)filled only while
-                # Telegram still serves the text stored at first crawl — never from a stub. The link
-                # URLs follow the same rule: a ban stub carries no links, or the wrong ones.
-                if (telegram_message.message or "") == msg_row["message"]:
-                    save_message_custom_emoji(msg_pk, telegram_message)
-                    link_urls = _link_urls(telegram_message)
-                    if link_urls != msg_row["link_urls"]:
-                        Message.objects.filter(pk=msg_pk).update(link_urls=link_urls)
-            update_status(f"refreshing message stats … {updated}/{total_in_db}")
+                    if msg_row["replies_unavailable"]:
+                        update_kwargs.pop("replies", None)
+                    if msg_row["is_lost"]:
+                        update_kwargs["is_lost"] = False
+                        update_kwargs["lost_at"] = None
+                    # Monotonic stats guard: restricted-channel responses sometimes
+                    # return zero counters even when the post is still up. Refuse to
+                    # downgrade views/forwards/replies — keep the last-known-good
+                    # values when Telegram reports something lower.
+                    for stat in ("views", "forwards", "replies"):
+                        new_val = update_kwargs.get(stat)
+                        if new_val is None:
+                            continue
+                        old_val = msg_row.get(stat)
+                        if old_val is not None and new_val < old_val:
+                            update_kwargs.pop(stat)
+                    Message.objects.filter(pk=msg_pk).update(**update_kwargs)
+                    updated += 1
+                    visited_ids.add(telegram_message.id)
+                    _save_reactions(msg_pk, telegram_message)
+                    _save_poll(msg_pk, telegram_message)
+                    # Custom emoji spans are offsets into the text, so they are (back)filled only while
+                    # Telegram still serves the text stored at first crawl — never from a stub. The link
+                    # URLs follow the same rule: a ban stub carries no links, or the wrong ones.
+                    text_now = telegram_message.message or ""
+                    if text_now == msg_row["message"]:
+                        save_message_custom_emoji(msg_pk, telegram_message)
+                        link_urls = _link_urls(telegram_message)
+                        if link_urls != msg_row["link_urls"]:
+                            Message.objects.filter(pk=msg_pk).update(link_urls=link_urls)
+                    if text_now != known_texts.get(msg_pk, msg_row["message"]):
+                        change = history.text_change(
+                            telegram_message,
+                            message_pk=msg_pk,
+                            stored_text=msg_row["message"],
+                            stored_link_urls=msg_row["link_urls"],
+                            stored_at=msg_row["_created"],
+                            known_text=known_texts.get(msg_pk),
+                            link_urls=_link_urls(telegram_message),
+                            reasons=channel_reasons | history.restriction_texts(telegram_message),
+                        )
+                        if change is not None:
+                            text_changes.append(change)
+                update_status(f"refreshing message stats … {updated}/{total_in_db}")
+        except BaseException:
+            try:
+                history.record_text_versions(text_changes, known_texts, now, channel)
+            except Exception:  # noqa: BLE001 - never mask the error that interrupted the refresh
+                logger.warning("Could not record the edited texts seen in %s before the interruption", channel)
+            raise
+        history.record_text_versions(text_changes, known_texts, now, channel)
         newly_lost = 0
         if not limit_hit:
             missing_ids = db_ids_initial - visited_ids
             if missing_ids:
                 newly_lost = Message.objects.filter(channel=channel, telegram_id__in=missing_ids, is_lost=False).update(
-                    is_lost=True
+                    is_lost=True, lost_at=now
                 )
         notes: list[str] = []
         if service_cleaned:
@@ -1407,7 +1484,7 @@ class ChannelCrawler:
                 # Pure recovery probe: clear is_lost only — never overwrite
                 # the stored text/stats/reactions. The bumped _updated marks
                 # that the probe ran successfully.
-                Message.objects.filter(pk=msg_pk).update(is_lost=False, _updated=now)
+                Message.objects.filter(pk=msg_pk).update(is_lost=False, lost_at=None, _updated=now)
                 recovered += 1
             update_status(f"retrying lost messages … {recovered + still_lost}/{total}")
         return recovered, still_lost
@@ -1434,13 +1511,18 @@ class ChannelCrawler:
             return 0, 0
         total = 0
         new = 0
+        similar_ids: list[int] = []
         for chat in result.chats:
             if not hasattr(chat, "id"):
                 continue
             total += 1
+            similar_ids.append(chat.id)
             if not Channel.objects.filter(telegram_id=chat.id).exists():
                 Channel.from_telegram_object(chat, force_update=True)
                 new += 1
+        # A slice carries Telegram's own count: the account is shown only the head of the list.
+        listed = getattr(result, "count", None)
+        history.record_similar_channels(channel, similar_ids, listed if isinstance(listed, int) else None)
         return total, new
 
     def search_channel(self, q: str, limit: int = 1000) -> tuple[int, int]:

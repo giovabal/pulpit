@@ -8,6 +8,8 @@ from django.utils.html import format_html
 from .models import (
     Channel,
     ChannelLabel,
+    ChannelState,
+    ChannelSubscriberCount,
     CustomEmoji,
     CustomEmojiPack,
     Label,
@@ -16,11 +18,13 @@ from .models import (
     MessagePicture,
     MessageTag,
     MessageTagging,
+    MessageVersion,
     Poll,
     PollAnswer,
     ProfilePicture,
     Project,
     SearchTerm,
+    SimilarChannelList,
 )
 
 
@@ -295,3 +299,54 @@ class CustomEmojiAdmin(admin.ModelAdmin):
     list_select_related = ("pack",)
     raw_id_fields = ("pack",)
     readonly_fields = ("telegram_id", "fetched_at")
+
+
+class _CrawlHistoryAdmin(admin.ModelAdmin):
+    """The crawl history (webapp.models.history_models) is written by the crawler: read-only here."""
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: object | None = None) -> bool:
+        return False
+
+
+@admin.register(ChannelState)
+class ChannelStateAdmin(_CrawlHistoryAdmin):
+    date_hierarchy = "first_seen"
+    list_display = ("channel", "status", "title", "username", "restricted", "first_seen", "last_seen")
+    list_filter = ("status", "restricted", "noforwards", "verified", "scam", "fake")
+    search_fields = ("title", "username", "channel__title", "channel__username")
+    list_select_related = ("channel",)
+
+
+@admin.register(ChannelSubscriberCount)
+class ChannelSubscriberCountAdmin(_CrawlHistoryAdmin):
+    date_hierarchy = "first_seen"
+    list_display = ("channel", "count", "first_seen", "last_seen")
+    search_fields = ("channel__title", "channel__username")
+    list_select_related = ("channel",)
+
+
+@admin.register(SimilarChannelList)
+class SimilarChannelListAdmin(_CrawlHistoryAdmin):
+    date_hierarchy = "first_seen"
+    list_display = ("channel", "listed", "total", "first_seen", "last_seen")
+    search_fields = ("channel__title", "channel__username")
+    list_select_related = ("channel",)
+
+    @admin.display(description="Listed")
+    def listed(self, obj: SimilarChannelList) -> int:
+        return len(obj.similar_ids)
+
+
+@admin.register(MessageVersion)
+class MessageVersionAdmin(_CrawlHistoryAdmin):
+    date_hierarchy = "seen_at"
+    list_display = ("message", "seen_at", "edit_date", "short_text")
+    search_fields = ("text",)
+    list_select_related = ("message",)
+
+    @admin.display(description="Text")
+    def short_text(self, obj: MessageVersion) -> str:
+        return obj.text[:100]

@@ -50,6 +50,7 @@ from stats.series import PANELS
 from stats.split import SPLIT_MAX_LABELS, SPLIT_MIN_CHANNELS
 from webapp import audience, emoji_usage
 from webapp.audience import tables as audience_tables
+from webapp.history import channel_history
 from webapp.home_split import compute_home_split
 from webapp.paginator import DiggPaginator
 
@@ -123,6 +124,7 @@ _MESSAGE_LIST_PREFETCH: tuple[str | Prefetch, ...] = (
     Prefetch("custom_reactions", queryset=MessageCustomReaction.objects.select_related("emoji__pack")),
     "channel__channel_labels__label__group",
     Prefetch("tag_links", queryset=TaggedMessage.objects.select_related("tagging__tag", "tagging__tagged_by")),
+    "versions",
 )
 
 _CONTENT_TYPES = ["text", "image", "video", "sound", "sticker", "other"]
@@ -1399,6 +1401,7 @@ class ChannelDetailView(ListView):
                 "vacancy": vacancy,
                 "linked_channel": linked_channel,
                 "parent_channel": parent_channel,
+                "channel_history": channel_history(ch),
             }
         )
         return context_data

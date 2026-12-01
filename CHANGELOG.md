@@ -1,5 +1,9 @@
 # Changelog
 ## [0.31] - To be announced
+*History of channels subscriptions and more*
+
+### New features
+- **The crawler keeps a history of what Telegram shows only as it is now.** Each run used to overwrite a channel's details with the current ones, so a rename, a new restriction or the day a channel went private left no trace. Four things are now recorded as each crawl finds them: a channel's state (reachable or not, title, handles, description, marks and restrictions, the settings that change what can be collected, pinned post, boost level) with its subscriber count; the channels Telegram lists as similar to it; the first refresh that found a post missing; and every text an edited post was seen with. A change is dated between two runs. A restricted channel's notice is never taken for an edit. The channel page shows it under *History* and a post's details list its earlier texts; the analysis is unchanged. See [Workflow § What changes on Telegram](docs/workflow.md#what-changes-on-telegram).
 
 ### Improvements
 - **Dependencies refreshed.** Telethon 1.45.0 → 1.46.0 (Telegram API layer 229 → 233), ruff 0.17.3 → 0.17.6, and the lint tooling: ESLint 9 → 10 and html-validate 9 → 11, which need Node 22.22 or newer. pandas and umap-learn stay where they are: pandas 3.1 and umap-learn 0.6 need numpy 2, which would shadow the numpy 1 that Ubuntu 24.04's graph-tool is built against.

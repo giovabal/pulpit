@@ -143,6 +143,94 @@
 </div>
 {% endif %}
 
+{% if channel_history %}
+<details class="ch-history">
+  <summary class="ch-history-summary">
+    <i class="bi bi-clock-history" aria-hidden="true"></i>
+    <span class="ch-history-heading">History</span>
+    <span class="ch-history-note">
+      {% if channel_history.since %}{{ channel_history.changes|length }} change{{ channel_history.changes|length|pluralize }} recorded since {{ channel_history.since|date:"N j, Y" }}, last checked {{ channel_history.checked|date:"N j, Y" }}{% else %}similar channels{% endif %}
+    </span>
+  </summary>
+  <div class="ch-history-body">
+    <p class="ch-history-lede">What Telegram shows only as it is now, kept as each crawl found it. A change happened between the two dates given: the last crawl that saw the old value and the first that saw the new one.</p>
+
+    {% if channel_history.since %}
+    <section class="ch-history-section" aria-labelledby="ch-history-changes">
+      <h2 class="ch-history-title" id="ch-history-changes">Changes</h2>
+      {% if channel_history.changes %}
+      <table class="stats-table ch-history-table">
+        <thead><tr><th scope="col">Between</th><th scope="col">What</th><th scope="col">From</th><th scope="col">To</th></tr></thead>
+        <tbody>
+          {% for change in channel_history.changes %}
+          <tr>
+            <td class="ch-history-when"><time datetime="{{ change.after|date:'c' }}">{{ change.after|date:"N j, Y" }}</time> – <time datetime="{{ change.before|date:'c' }}">{{ change.before|date:"N j, Y" }}</time></td>
+            <td>{{ change.label }}</td>
+            <td class="ch-history-value">{{ change.old }}</td>
+            <td class="ch-history-value">{{ change.new }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="ch-history-empty">Nothing has changed since the recording began.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if channel_history.subscribers %}
+    <section class="ch-history-section" aria-labelledby="ch-history-subscribers">
+      <h2 class="ch-history-title" id="ch-history-subscribers">Subscribers</h2>
+      <table class="stats-table ch-history-table ch-history-table--counts">
+        <thead><tr><th scope="col">First seen</th><th scope="col">Last seen</th><th scope="col">Subscribers</th></tr></thead>
+        <tbody>
+          {% for row in channel_history.subscribers reversed %}
+          <tr>
+            <td class="ch-history-when"><time datetime="{{ row.first_seen|date:'c' }}">{{ row.first_seen|date:"N j, Y" }}</time></td>
+            <td class="ch-history-when"><time datetime="{{ row.last_seen|date:'c' }}">{{ row.last_seen|date:"N j, Y" }}</time></td>
+            <td>{{ row.count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endif %}
+
+    {% if channel_history.similar %}
+    {% with similar=channel_history.similar %}
+    <section class="ch-history-section" aria-labelledby="ch-history-similar">
+      <h2 class="ch-history-title" id="ch-history-similar">Similar channels</h2>
+      <p class="ch-history-lede">
+        Telegram's own list, in its order, as of {{ similar.last_seen|date:"N j, Y" }}{% if similar.total > similar.entries|length %}: {{ similar.entries|length }} of {{ similar.total }} shown to the crawling account{% endif %}.
+        {% if similar.dropped %}{{ similar.dropped }} more {{ similar.dropped|pluralize:"was,were" }} listed earlier.{% endif %}
+      </p>
+      {% if similar.entries %}
+      <ol class="ch-history-list">
+        {% for entry in similar.entries %}
+        <li>{% if entry.channel %}<a href="{{ entry.channel.get_absolute_url }}">{{ entry.channel }}</a>{% else %}{{ entry.telegram_id }}{% endif %} <span class="ch-history-muted">since {{ entry.first_listed|date:"N j, Y" }}</span></li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="ch-history-empty">Telegram lists none.</p>
+      {% endif %}
+    </section>
+    {% endwith %}
+    {% endif %}
+
+    {% if channel_history.listed_by %}
+    <section class="ch-history-section" aria-labelledby="ch-history-listed-by">
+      <h2 class="ch-history-title" id="ch-history-listed-by">Listed as similar to</h2>
+      <ul class="ch-history-list">
+        {% for holder in channel_history.listed_by %}
+        <li><a href="{{ holder.get_absolute_url }}">{{ holder }}</a></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+  </div>
+</details>
+{% endif %}
+
 {% if vacancy %}
 <div class="vacancy-analysis-card">
   <div class="vacancy-analysis-header">

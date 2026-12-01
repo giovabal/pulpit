@@ -17,6 +17,7 @@ from django.core.management.base import BaseCommand
 from django.db import OperationalError, connection
 from django.db.models import Count, Exists, Max, Min, OuterRef, Q
 
+from crawler import history
 from crawler.channel_crawler import ChannelCrawler, user_account_fields
 from crawler.client import TelegramAPIClient
 from crawler.custom_emoji import resolve_custom_emoji
@@ -1981,10 +1982,10 @@ class Command(BaseCommand):
                                         logger.warning("Could not resolve entity for %s: %s", meta_ch, resolve_err)
                                         continue
                                     if status == "private":
-                                        Channel.objects.filter(pk=meta_ch.pk).update(is_private=True, is_lost=False)
+                                        history.mark_unreachable(Channel.objects.filter(pk=meta_ch.pk), history.PRIVATE)
                                         continue
                                     if status == "lost":
-                                        Channel.objects.filter(pk=meta_ch.pk).update(is_lost=True, is_private=False)
+                                        history.mark_unreachable(Channel.objects.filter(pk=meta_ch.pk), history.LOST)
                                         continue
                                     if status == "user_account":
                                         Channel.objects.filter(pk=meta_ch.pk).update(**user_account_fields(tg_ch))

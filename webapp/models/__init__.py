@@ -16,3 +16,4 @@ from .tag_models import MessageTag, MessageTagging, TaggedMessage  # NOQA
 from .emoji_models import CustomEmoji, CustomEmojiPack, MessageCustomEmoji, MessageCustomReaction  # NOQA
 from .link_models import Domain, DomainCategory  # NOQA
 from .commenter_models import CommenterReview  # NOQA
+from .history_models import ChannelState, ChannelSubscriberCount, MessageVersion, SimilarChannelList  # NOQA

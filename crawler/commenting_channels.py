@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
+from crawler import history
 from webapp.models import Channel, MessageReply
 from webapp.models.telegram_models import CHANNEL_PEER_MARK, channel_id_from_peer_id
 
@@ -109,7 +110,7 @@ def store_reply_sender(sender: Any, commented_on: Channel) -> Channel | None:
         return None
     channel = Channel.from_telegram_object(sender, force_update=True)
     if isinstance(sender, ChannelForbidden):
-        Channel.objects.filter(pk=channel.pk).update(is_private=True, is_lost=False)
+        history.mark_unreachable(Channel.objects.filter(pk=channel.pk), history.PRIVATE)
         channel.is_private = True
     logger.info("Commenting channel stored: %s [telegram_id=%s]", channel, channel.telegram_id)
     return channel
@@ -159,12 +160,12 @@ def _recover_one(crawler: ChannelCrawler, candidate: CommentingChannel, cached: 
             crawler.set_more_channel_details(channel, telegram_channel)
             outcome = STATUS_LIVE
         elif status == "private":
-            Channel.objects.filter(pk=placeholder.pk).update(is_private=True, is_lost=False)
+            history.mark_unreachable(Channel.objects.filter(pk=placeholder.pk), history.PRIVATE)
             outcome = STATUS_PRIVATE
         else:
             # "lost", or "user_account": the id came from a channel's marked id, so a User answer is an
             # entity-cache collision between the two id spaces, not proof of a person.
-            Channel.objects.filter(pk=placeholder.pk).update(is_lost=True, is_private=False)
+            history.mark_unreachable(Channel.objects.filter(pk=placeholder.pk), history.LOST)
             outcome = STATUS_LOST
     except BaseException:
         # No verdict (flood wait, network error): drop the placeholder so the next run retries it.

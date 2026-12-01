@@ -20,7 +20,8 @@ Optional context:
 Views including this partial should prefetch_related("messagepicture_set",
 "messagevideo_set", "messageaudio_set", "messagesticker_set",
 "messageothermedia_set", "reactions", "custom_emoji_spans" and "custom_reactions"
-with their emoji and pack, "tag_links" with their tagging, tag and tagger) to
+with their emoji and pack, "tag_links" with their tagging, tag and tagger,
+"versions" — the texts a post was seen with, webapp.models.history_models) to
 avoid N+1 queries — webapp.views._MESSAGE_LIST_PREFETCH carries the full set.
 
 Custom emoji (webapp/templatetags/custom_emoji.py) are drawn in the text and the
@@ -196,7 +197,8 @@ sharing the same (channel_id, grouped_id).
       <time class="post-meta-item" datetime="{{ post.date|date:'c' }}" data-bs-toggle="tooltip" title="Published"><i class="bi bi-calendar3" aria-hidden="true"></i> {{ post.date }}</time>
       {% if post.post_copies > 1 %}<span class="post-meta-item" data-bs-toggle="tooltip" title="This post appears {{ post.post_copies }} times in this list (original and shares); Unique shows it once"><i class="bi bi-files" aria-hidden="true"></i> {{ post.post_copies }}<span class="visually-hidden"> copies in this list</span></span>{% endif %}
       {% if post.edit_date %}<span class="post-meta-item" data-bs-toggle="tooltip" title="Last edited"><i class="bi bi-pencil" aria-hidden="true"></i> {{ post.edit_date }}</span>{% endif %}
-      {% if post.is_lost %}<span class="post-lost-badge" data-bs-toggle="tooltip" title="No longer exists on Telegram">lost</span>{% endif %}
+      {% if post.is_lost %}<span class="post-lost-badge" data-bs-toggle="tooltip" title="No longer exists on Telegram{% if post.lost_at %}: found missing on {{ post.lost_at|date:'N j, Y' }}{% endif %}">lost</span>{% endif %}
+      {% if post.versions.all %}<span class="post-meta-item" data-bs-toggle="tooltip" title="Seen with {{ post.versions.all|length }} different texts over the crawls; they are listed under More details"><i class="bi bi-layers" aria-hidden="true"></i> {{ post.versions.all|length }}<span class="visually-hidden"> versions of the text</span></span>{% endif %}
       {% reaction_pills post as pills %}
       {% for pill in pills %}
       <span class="post-meta-item post-reaction">{{ pill.html }} {{ pill.count }}</span>
@@ -223,7 +225,7 @@ sharing the same (channel_id, grouped_id).
         <span class="post-replies-count">{{ post.replies }}</span>
       </button>
       {% endif %}
-      {% if post.replies or post.reply_to_msg_id or post.fwd_from_channel_post or post.fwd_from_from_name or post.silent or post.factcheck %}
+      {% if post.replies or post.reply_to_msg_id or post.fwd_from_channel_post or post.fwd_from_from_name or post.silent or post.factcheck or post.is_lost or post.versions.all %}
       <button type="button" class="post-details-btn" data-bs-toggle="collapse" data-bs-target="#pd-{{ post.pk }}" aria-expanded="false" aria-controls="pd-{{ post.pk }}" title="More details">
         <i class="bi bi-info-circle" aria-hidden="true"></i>
       </button>
@@ -241,12 +243,14 @@ sharing the same (channel_id, grouped_id).
   {% endif %}
   <div class="collapse post-details-panel" id="pd-{{ post.pk }}">
     <dl class="post-details-dl">
-      {% if post.replies or post.reply_to_msg_id or post.fwd_from_channel_post or post.fwd_from_from_name or post.silent or post.factcheck %}
+      {% if post.replies or post.reply_to_msg_id or post.fwd_from_channel_post or post.fwd_from_from_name or post.silent or post.factcheck or post.is_lost or post.versions.all %}
         {% if post.replies %}<dt><i class="bi bi-chat" aria-hidden="true"></i> Replies</dt><dd>{{ post.replies }}</dd>{% endif %}
         {% if post.reply_to_msg_id %}<dt><i class="bi bi-reply" aria-hidden="true"></i> Reply to</dt><dd>{% with target=post.reply_target chat=post.reply_chat %}{% if target %}<a href="{% url 'message-jump' channel_pk=target.channel_id telegram_id=post.reply_to_msg_id %}" title="Show the original message">#{{ post.reply_to_msg_id }}</a>{% else %}#{{ post.reply_to_msg_id }}{% endif %}{% if post.reply_to_peer_id %} in {% if chat %}<a href="{{ chat.get_absolute_url }}">{{ chat.title }}</a>{% elif post.reply_to_channel_peer %}another channel{% else %}another chat{% endif %}{% endif %}{% if target %}{% if target.date %} · posted <time datetime="{{ target.date|date:'c' }}">{{ target.date }}</time>{% endif %}{% elif chat or post.reply_to_channel_peer %} <span class="post-details-muted">(not crawled)</span>{% endif %}{% if post.reply_to_telegram_url %} · <a href="{{ post.reply_to_telegram_url }}" target="_blank" rel="noopener noreferrer" aria-label="Open the original message on Telegram"><i class="bi bi-telegram" aria-hidden="true"></i> Telegram</a>{% endif %}{% endwith %}</dd>{% endif %}
         {% if post.fwd_from_channel_post %}<dt><i class="bi bi-link-45deg" aria-hidden="true"></i> Source post</dt><dd>{% if post.forwarded_from %}<a href="{% url 'message-jump' channel_pk=post.forwarded_from.pk telegram_id=post.fwd_from_channel_post %}">#{{ post.fwd_from_channel_post }}</a>{% else %}#{{ post.fwd_from_channel_post }}{% endif %}{% if post.fwd_from_date %} · posted <time datetime="{{ post.fwd_from_date|date:'c' }}">{{ post.fwd_from_date }}</time>{% if post.date and post.date > post.fwd_from_date %} <span class="post-details-muted">({{ post.fwd_from_date|timesince:post.date }} before this share)</span>{% endif %}{% endif %}</dd>{% endif %}
         {% if post.fwd_from_from_name %}<dt><i class="bi bi-person" aria-hidden="true"></i> Forwarded by</dt><dd>{{ post.fwd_from_from_name }}</dd>{% endif %}
         {% if post.silent %}<dt><i class="bi bi-bell-slash" aria-hidden="true"></i> Silent</dt><dd>Sent without notification</dd>{% endif %}
+        {% if post.is_lost %}<dt><i class="bi bi-trash" aria-hidden="true"></i> Gone</dt><dd>{% if post.lost_at %}last seen <time datetime="{{ post.last_seen_alive|date:'c' }}">{{ post.last_seen_alive }}</time> · found missing <time datetime="{{ post.lost_at|date:'c' }}">{{ post.lost_at }}</time>{% else %}no longer on Telegram <span class="post-details-muted">(found missing before dates were recorded)</span>{% endif %}</dd>{% endif %}
+        {% for version in post.versions.all %}<dt class="post-version-label"><i class="bi bi-layers" aria-hidden="true"></i> {% if forloop.first %}First text{% else %}Text {{ forloop.counter }}{% endif %}</dt><dd><span class="post-details-muted">{% if forloop.first %}stored{% else %}seen{% endif %} <time datetime="{{ version.seen_at|date:'c' }}">{{ version.seen_at }}</time></span><div class="post-version-text">{% if version.text %}{{ version.text|linebreaksbr }}{% else %}<span class="post-details-muted">(no text)</span>{% endif %}</div></dd>{% endfor %}
         {% if post.factcheck %}<dt><i class="bi bi-patch-check" aria-hidden="true"></i> Fact-check</dt><dd>{% if post.factcheck.need_check %}<span class="post-detail-tag warning">Needs check</span> {% endif %}{% if post.factcheck.country %}{{ post.factcheck.country }}{% if post.factcheck.text %} — {% endif %}{% endif %}{% if post.factcheck.text %}{{ post.factcheck.text }}{% endif %}</dd>{% endif %}
       {% else %}
         <dt class="post-details-empty">No additional details available</dt>

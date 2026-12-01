@@ -365,6 +365,10 @@ class Message(TelegramBaseModel):
     channel = models.ForeignKey(Channel, on_delete=models.CASCADE, related_name="message_set")
     date = models.DateTimeField(null=True)
     is_lost = models.BooleanField(default=False, db_index=True)
+    # When a refresh first found the message gone from Telegram; NULL while it is there, and for a
+    # message lost before the date was recorded. Telegram says nothing of a deletion, so this and
+    # the last time the message was seen (``last_seen_alive``) are the only bounds on its date.
+    lost_at = models.DateTimeField(null=True, blank=True)
     out = models.BooleanField(default=False)
     mentioned = models.BooleanField(default=False)
     post = models.BooleanField(default=False)
@@ -823,6 +827,15 @@ class Message(TelegramBaseModel):
     @property
     def telegram_url(self) -> str:
         return f"{self.channel.telegram_url}/{self.telegram_id}"
+
+    @property
+    def last_seen_alive(self) -> "datetime.datetime | None":
+        """The last time the crawler saw the message on Telegram: its last refresh, else its storage.
+
+        A refresh stamps ``stats_refreshed_at`` only on a message it found, and nothing touches the
+        row once it is marked lost, so on a lost message this is the lower bound of its deletion.
+        """
+        return self.stats_refreshed_at or self._created
 
 
 class MessageReaction(models.Model):

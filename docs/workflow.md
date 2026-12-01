@@ -145,9 +145,9 @@ The options panel is organized into four independent groups — each is its own 
 
 | Option | When to use it |
 | :----- | :------------- |
-| **Get channels info** | On by default. Updates profile pictures, subscriber counts, about text, and other channel details. A linked chat seen for the first time — a channel's discussion group, or a group's broadcast channel — is added to the database and inherits the parent's current labels (same labels and periods), so it enters analysis scope right away; its timeline can then be edited like any other channel's. |
+| **Get channels info** | On by default. Updates profile pictures, subscriber counts, about text, and other channel details, and records what changed since the last run (see [What changes on Telegram](#what-changes-on-telegram)). A linked chat seen for the first time — a channel's discussion group, or a group's broadcast channel — is added to the database and inherits the parent's current labels (same labels and periods), so it enters analysis scope right away; its timeline can then be edited like any other channel's. |
 | **Mine about texts** | Scan channel descriptions for links to other Telegram channels and add any new ones to your database. |
-| **Fetch recommended channels** | Ask Telegram for its own channel suggestions and add them to the database. New channels are saved but not automatically crawled. |
+| **Fetch recommended channels** | Ask Telegram for the channels it lists as similar to each monitored channel, add the new ones to the database and record each list as given (see [What changes on Telegram](#what-changes-on-telegram)). New channels are saved but not automatically crawled. |
 | **Retry lost & private** | Re-attempt channels previously marked as inaccessible. If a channel is now reachable its flag is cleared. |
 
 **2. Messages** — download and update message content.
@@ -156,7 +156,7 @@ The options panel is organized into four independent groups — each is its own 
 | :----- | :------------- |
 | **Get new messages** | On by default. Downloads messages published since the last crawl. Pulpit keeps, per channel, the dates it has already walked in full (`Channel.history_coverage`), and on each run also fetches — once — any required date not walked yet: required means inside the channel's in-target periods (every date for a *To inspect* channel, the environment window for an environment channel). So an in-target period added, started earlier, inserted between two others or extended, *To inspect* switched on, or a wider environment window all get their messages on the next run, walking back from the end of each missing stretch to its start; nothing needs to be flagged. An interrupted crawl keeps the dates it finished and resumes from there. |
 | **Fetch replies** | Fetch reply threads from linked discussion groups for posts that have replies — the comments the [Audience](audience.md) page measures. Each reply's sender is recorded with Telegram's bot flag; combine with *Refresh message stats* to re-fetch the replies of stored posts and fill it in for replies fetched before 0.30. |
-| **Refresh message stats** | Periodically re-fetch view counts, forward counts, and reactions for already-downloaded messages — and record the custom emoji and the hidden links and URL buttons of messages crawled before Pulpit kept them (see [Custom emoji](#custom-emoji), [Outbound links](outbound-links.md)). Messages that Telegram no longer returns are flipped to `is_lost=True` and stop counting toward charts, edge weights, and citation measures (they still appear in the message list when the *Lost messages* filter is set to *Include* or *Only*). A previously-lost message that Telegram returns again is automatically un-marked. Use the *Limit*, *From date*, and *To date* fields to restrict which messages are refreshed. |
+| **Refresh message stats** | Periodically re-fetch view counts, forward counts, and reactions for already-downloaded messages — and record the custom emoji and the hidden links and URL buttons of messages crawled before Pulpit kept them (see [Custom emoji](#custom-emoji), [Outbound links](outbound-links.md)). Messages that Telegram no longer returns are flipped to `is_lost=True` and stop counting toward charts, edge weights, and citation measures (they still appear in the message list when the *Lost messages* filter is set to *Include* or *Only*). A previously-lost message that Telegram returns again is automatically un-marked. The refresh also dates each disappearance and keeps the text of an edited post (see [What changes on Telegram](#what-changes-on-telegram)). Use the *Limit*, *From date*, and *To date* fields to restrict which messages are refreshed. |
 | **Fix message holes** | Scan message ID sequences for gaps and fill them in. Can run without *Get new messages*. |
 | **Fix missing media** | Re-download photos, videos, audio (voice notes and audio files), stickers, custom emoji, and other media that were never saved or are missing from disk. Honors the toggles in the **Media types** sidebar — uncheck a type to skip it. |
 | **Retry lost messages** | Re-fetch every message currently marked as lost. Messages that Telegram returns are unmarked and their stats refreshed; the rest stay lost. Useful after a transient outage or to clean up stale lost-flags accumulated by older refreshes that ran with a small date window. |
@@ -200,6 +200,24 @@ A post's custom emoji — the premium, often animated emoji drawn over a span of
 A boosted group can also set a custom emoji pack as its own, which all its members can use; **Get channels info** records it with the channel details (cleared when the group drops it), and the channel page, the pack's page and the CSVs show it.
 
 Messages crawled before this was kept carry no custom emoji. **Refresh message stats** fills them in for every message whose text Telegram still serves unchanged (never from the stub Telegram puts in place of a restricted channel's post); **Fix missing media** with **Sticker download** on fetches the files of emoji recorded while downloads were off or whose files went missing.
+
+### What changes on Telegram
+
+Telegram shows a channel and its posts only as they are now: it keeps no record of an earlier title, handle or description, of when a restriction was applied, of what a post said before it was edited, or of when a channel or a post went away. Pulpit records these as each crawl finds them. Nothing can be recovered from before the recording began, so the history starts with the first crawl run on this version.
+
+| What is recorded | Written by |
+| :--------------- | :--------- |
+| **Channel state**: whether the channel answers (alive, private or lost), its title, handles and description, Telegram's marks (verified, scam, fake), its restrictions with their reasons, content protection, linked chat, auto-delete, the message its history starts at, its pinned post and its boost level | **Get channels info**, and any step that finds a channel private or lost |
+| **Subscribers**: the count at each run | **Get channels info** |
+| **Similar channels**: the list Telegram gives for each broadcast channel, in its order, with how many it says there are when it shows only the first ones | **Fetch recommended channels** |
+| **When a post disappeared**: the first refresh that found it missing | **Refresh message stats** |
+| **Edited texts**: every text a post was seen with, once a second one appears | **Refresh message stats**, and **Get new messages** when it walks dates already stored |
+
+A value that does not change is stored once, with the first and the last run that saw it. A change is therefore dated between two runs: the last that saw the old value and the first that saw the new one. The more often you crawl, the narrower the interval. For a missing post the earlier bound is its last refresh, or the day it was stored if it was never refreshed. For an edit Telegram also gives its own edit date, kept with the new text, but Telegram moves that date for other changes too, so it is not proof of an edit by itself.
+
+When Telegram restricts a channel it serves a notice in place of each post's text. A notice is never recorded as an edit, and one text appearing on 20 or more posts of a channel in the same pass is treated as a notice whatever its wording. A post met again on a walk over stored dates keeps its stored text when Telegram serves a notice for it.
+
+The channel page shows all of this under **History**, and a post's earlier texts and the dates of its disappearance are in its details (see [Web interface § Channel detail](web-interface.md#channel-detail--channelid)). None of it enters the network analysis: the map, measures and exports read the stored posts as before. A refresh leaves an edited post's stored text as it was, and a walk over stored dates replaces it with the new one, as it always did; the earlier text is now kept either way.
 
 ---
 
