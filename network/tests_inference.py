@@ -7,6 +7,7 @@ import json
 import tempfile
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.test import TestCase, override_settings
@@ -190,6 +191,43 @@ class NetworkNullsTests(TestCase):
         self.assertIn("z", result["centralization.in_degree_centrality"]["random"])
         self.assertIn("p", result["transitivity"]["configuration"])
         self.assertNotIn("assortativity.in_in", result)  # DEGCORRELATION not selected
+
+    def test_the_rewired_baselines_carry_the_weights_and_refit_nothing(self) -> None:
+        from network.robustness import null_model
+
+        drawn: list[tuple[bool, nx.DiGraph]] = []
+        real = null_model.rewire_profile_preserving
+
+        def spy(graph: nx.DiGraph, **kwargs: object) -> nx.DiGraph:
+            random_graph = real(graph, **kwargs)
+            drawn.append((bool(kwargs.get("reciprocity", True)), random_graph))
+            return random_graph
+
+        with (
+            patch.object(network_nulls, "rewire_profile_preserving", side_effect=spy),
+            patch.object(null_model, "_ipf_rescale") as refit,
+        ):
+            network_nulls.network_significance(
+                self.graph,
+                self.dead,
+                statistics=community_stats.tie_statistics,
+                centralization=community_stats._freeman_centralization,
+                selected_groups=frozenset({"PATHS", "CENTRALIZATION"}),
+                centrality_keys=["pagerank", "hits_authority"],
+                samples=4,
+            )
+        refit.assert_not_called()
+        # Four random graphs for the configuration baseline, without reciprocity, then four that keep it.
+        self.assertEqual([kept for kept, _graph in drawn], [False] * 4 + [True] * 4)
+        weights = sorted(data["weight"] for _, _, data in self.graph.edges(data=True))
+        mutual = sum(1 for u, v in self.graph.edges() if self.graph.has_edge(v, u))
+        for kept, random_graph in drawn:
+            self.assertEqual(sorted(data["weight"] for _, _, data in random_graph.edges(data=True)), weights)
+            self.assertEqual(
+                dict(random_graph.out_degree(weight="weight")), dict(self.graph.out_degree(weight="weight"))
+            )
+            if kept:
+                self.assertEqual(sum(1 for u, v in random_graph.edges() if random_graph.has_edge(v, u)), mutual)
 
     def test_tie_statistics_match_the_network_summary(self) -> None:
         self.graph.graph["dead_leaves"] = self.dead

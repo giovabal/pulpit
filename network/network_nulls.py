@@ -4,13 +4,20 @@ A whole-network statistic says little on its own: a sparse citation graph has lo
 heavy-tailed one a high centralisation, whatever its organisation. Each statistic the random graphs do
 not hold fixed is therefore set against three baselines, each a random graph with the same channels:
 
-* **configuration** — :func:`network.robustness.null_model.rewire_strength_preserving`: every channel's
-  in/out-degree exactly, its in/out-strength approximately, the wiring random. A deviation is structure
+* **configuration** — :func:`network.robustness.null_model.rewire_profile_preserving` without reciprocity:
+  every channel's in/out-degree and its own tie weights exactly, the wiring random. A deviation is structure
   beyond the degree sequence: reciprocity, triadic closure, degree mixing, component structure, how
   concentrated prestige is.
-* **reciprocal** — :func:`network.robustness.null_model.rewire_reciprocity_preserving`: the same, and
-  also every channel's reciprocated degree, so reciprocity is held fixed. A clustering or centralisation
-  deviation that survives it is not explained by mutual citation alone (Squartini & Garlaschelli 2011).
+* **reciprocal** — the same function with reciprocity: also every channel's mutual and one-way ties, so
+  reciprocity is held fixed, and how far a heavy mutual tie is answered by a heavy one. A clustering or
+  centralisation deviation that survives it is not explained by mutual citation alone (Squartini &
+  Garlaschelli 2011). These are the random graphs of the modularity significance test.
+
+  Under both, each channel's weights go back onto its new ties in the order of its targets' in-degree: the
+  weight it gave to its most cited target goes to the most cited of its new ones. Nothing is refitted. The
+  earlier baselines rescaled the weights to bring every in-strength back, which stretched them apart and made
+  structure-free graphs read one to three standard deviations below their own random versions on the HITS
+  centralisations (:data:`REWIRED_BASELINES_RULE`; docs/whole-network-statistics.md § SIGNIFICANCE).
 * **random digraph** — the same number of ties placed uniformly at random, each from an observed
   channel (dead leaves never cite: their own citations are outside the analysis) to any other channel,
   with the observed tie weights shuffled onto them. The only baseline for the statistics the two
@@ -30,12 +37,7 @@ from typing import Any
 
 from network.measures import compute_hits, pagerank_scores
 from network.parameters import FixedParameter
-from network.robustness.null_model import (
-    empirical_p,
-    rewire_reciprocity_preserving,
-    rewire_strength_preserving,
-    z_score,
-)
+from network.robustness.null_model import empirical_p, rewire_profile_preserving, z_score
 from network.utils import without_self_loops
 
 import networkx as nx
@@ -81,6 +83,11 @@ TESTED_STATISTICS_RULE = (
     "SCC fraction (COMPONENTS); the four degree assortativities (DEGCORRELATION); the centralisation of PageRank, "
     "HITS and in/out-degree centrality (CENTRALIZATION) — each only when its group is selected"
 )
+REWIRED_BASELINES_RULE = (
+    "configuration: every channel's in- and out-degree; reciprocal: also its mutual and one-way ties, and the "
+    "weight classes of its mutual ties. Under both every channel keeps its own tie weights, handed back onto its "
+    "new ties in the order of its targets' in-degree; nothing is refitted, and in-strengths are left to chance"
+)
 RANDOM_DIGRAPH_RULE = (
     "as many inter-channel ties as observed, drawn uniformly without replacement among (observed channel → any "
     "other channel) pairs; the observed tie weights shuffled onto them; self-loops kept as observed"
@@ -121,6 +128,19 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Reported as held fixed instead of tested: degree-preserving rewiring cannot move a degree "
         "statistic, nor the reciprocal null the reciprocity.",
         source=f"{_SOURCE}: FIXED_BY_NULL",
+    ),
+    FixedParameter(
+        name="Network significance: what the rewired baselines keep",
+        value=REWIRED_BASELINES_RULE,
+        scope="network_significance",
+        affects="What a deviation from the configuration and the reciprocal baseline is a deviation from. The "
+        "weighted statistics (the PageRank and HITS centralisations) depend on how the weights are carried; the "
+        "others on the wiring alone.",
+        source=f"{_SOURCE}: REWIRED_BASELINES_RULE",
+        note="Calibrated on structure-free graphs with the degrees and weights of a real corpus: the three "
+        "weighted centralisations read between −0.2 and +0.4 standard deviations on average and passed 2 on "
+        "0–8% of them, where baselines that refit the in-strengths read −1.1 to −2.7 on the HITS "
+        "centralisations and passed 2 on 20–50%.",
     ),
     FixedParameter(
         name="Network significance: random digraph",
@@ -260,9 +280,9 @@ def _draw(
         rng = np.random.default_rng([seed, index])
         for _ in range(samples):
             if null == "configuration":
-                random_graph = rewire_strength_preserving(light, weight="weight", rng=rng)
+                random_graph = rewire_profile_preserving(light, weight="weight", rng=rng, reciprocity=False)
             elif null == "reciprocal":
-                random_graph = rewire_reciprocity_preserving(light, weight="weight", rng=rng)
+                random_graph = rewire_profile_preserving(light, weight="weight", rng=rng)
             else:
                 random_graph = random_boundary_digraph(light, dead, rng)
             values = _all_statistics(random_graph, dead, selected_groups, keys, statistics, centralization)

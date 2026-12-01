@@ -135,8 +135,8 @@ MODULARITY_SIGNIFICANCE_STRATEGIES: frozenset[str] = frozenset({"leiden", "leide
 MODULARITY_NULL_RULE = (
     "every channel's in- and out-degree, its mutual and its one-way ties, its out-strength and every tie's weight, "
     "exactly: ties are rewired by degree-preserving swaps, mutual pairs among mutual pairs and one-way ties among "
-    "one-way ties, and each channel's weights go back to its new targets in the order of their in-degree, mutual "
-    "and one-way ties apart (in-strengths are left to chance; self-loops stay in place)"
+    "one-way ties, the two in turn, and each channel's weights go back to its new targets in the order of their "
+    "in-degree, mutual and one-way ties apart (in-strengths are left to chance; self-loops stay in place)"
 )
 #: The statistic of the modularity significance test (``_null_modularities``).
 MODULARITY_TEST_STATISTIC = (

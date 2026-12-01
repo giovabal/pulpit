@@ -447,8 +447,14 @@ class ProfilePreservingRewiringTests(TestCase):
             held = classes(graph)
             return sorted(tuple(sorted((held[a, b], held[b, a]))) for a, b in held if a < b)
 
-        self.assertEqual(pair_classes(self.random_graph), pair_classes(self.graph))
-        self.assertGreater(len(set(pair_classes(self.graph))), 5)  # the pairs do spread over the classes
+        # Equal weights are ranked in random order by the rewiring, so the weights are first made to differ.
+        graph = self.graph.copy()
+        for position, (_source, _target, data) in enumerate(graph.edges(data=True)):
+            data["weight"] += position * 1e-7
+        for seed in range(3):
+            random_graph = rewire_profile_preserving(graph, rng=np.random.default_rng(seed))
+            self.assertEqual(pair_classes(random_graph), pair_classes(graph), seed)
+        self.assertGreater(len(set(pair_classes(graph))), 5)  # the pairs do spread over the classes
 
     def test_mutual_pairs_are_re_paired_every_way_equally(self) -> None:
         # Four channels in two mutual pairs can be paired three ways, each as likely as the others. The swaps
@@ -471,6 +477,104 @@ class ProfilePreservingRewiringTests(TestCase):
         graph.edges["a", "b"]["weight"] = 2.0
         random_graph = rewire_profile_preserving(graph)
         self.assertEqual(list(random_graph.edges(data="weight")), [("a", "b", 2.0)])
+
+
+class InterleavedSwapTests(TestCase):
+    """A reciprocity-keeping rewiring swaps mutual pairs and one-way ties in turn, not all of one and then all of
+    the other: each kind moves only within what the other leaves free."""
+
+    @staticmethod
+    def _blocked() -> nx.DiGraph:
+        # Two mutual pairs, a⇄b and c⇄d. Each way of re-pairing them is barred by a one-way tie from "a"
+        # (a→d bars {a, d}; a→c bars {a, c}), and both of those can be swapped away among the other one-way ties.
+        graph = nx.DiGraph()
+        for source, target in (("a", "b"), ("b", "a"), ("c", "d"), ("d", "c")):
+            graph.add_edge(source, target, weight=1.0)
+        for source, target in (("a", "d"), ("a", "c"), ("x", "y"), ("z", "w"), ("u", "v"), ("y", "z"), ("w", "u")):
+            graph.add_edge(source, target, weight=1.0)
+        return graph
+
+    @staticmethod
+    def _mutual_pairs(graph: nx.DiGraph) -> set:
+        return {frozenset((source, target)) for source, target in graph.edges() if graph.has_edge(target, source)}
+
+    def test_a_pair_swap_that_needs_a_one_way_swap_first_is_reached(self) -> None:
+        graph = self._blocked()
+        start = self._mutual_pairs(graph)
+        for rewire in (rewire_profile_preserving, rewire_reciprocity_preserving):
+            moved = 0
+            for seed in range(40):
+                random_graph = rewire(graph, rng=np.random.default_rng(seed))
+                pairs = self._mutual_pairs(random_graph)
+                self.assertEqual(len(pairs), 2)
+                self.assertEqual(dict(random_graph.out_degree()), dict(graph.out_degree()))
+                self.assertEqual(dict(random_graph.in_degree()), dict(graph.in_degree()))
+                moved += pairs != start
+            # With all the pair swaps tried before any one-way swap, the pairs could never move in one call.
+            with self.subTest(rewire.__name__):
+                self.assertGreater(moved, 10)
+
+    def test_each_rewiring_has_its_own_number_of_attempts(self) -> None:
+        graph = with_returned_ties(structureless(3), 0.3, seed=3)
+        ties = set(graph.edges())
+        with mock.patch("network.robustness.null_model.RECIPROCAL_SWAPS_PER_EDGE", 0):
+            self.assertEqual(set(rewire_profile_preserving(graph, rng=np.random.default_rng(1)).edges()), ties)
+            self.assertEqual(set(rewire_reciprocity_preserving(graph, rng=np.random.default_rng(1)).edges()), ties)
+            plain = rewire_profile_preserving(graph, rng=np.random.default_rng(1), reciprocity=False)
+            self.assertNotEqual(set(plain.edges()), ties)
+        with mock.patch("network.robustness.null_model.SWAPS_PER_EDGE", 0):
+            plain = rewire_profile_preserving(graph, rng=np.random.default_rng(1), reciprocity=False)
+            self.assertEqual(set(plain.edges()), ties)
+            self.assertNotEqual(set(rewire_profile_preserving(graph, rng=np.random.default_rng(1)).edges()), ties)
+
+
+class DegreeKeepingProfileTests(TestCase):
+    """The profile rule without reciprocity: degrees and every channel's own weights, nothing of the pairs."""
+
+    def setUp(self) -> None:
+        self.graph = with_returned_ties(structureless(4), 0.3, seed=4)
+        self.graph.add_edge("0", "0", weight=0.7)
+        self.random_graph = rewire_profile_preserving(self.graph, rng=np.random.default_rng(4), reciprocity=False)
+
+    def test_degrees_and_each_channels_weights_are_kept_and_reciprocity_is_not(self) -> None:
+        graph, random_graph = self.graph, self.random_graph
+        self.assertEqual(dict(random_graph.in_degree()), dict(graph.in_degree()))
+        self.assertEqual(dict(random_graph.out_degree()), dict(graph.out_degree()))
+        for node in graph:
+            np.testing.assert_allclose(
+                sorted(data["weight"] for _, _target, data in random_graph.out_edges(node, data=True)),
+                sorted(data["weight"] for _, _target, data in graph.out_edges(node, data=True)),
+                err_msg=node,
+            )
+        self.assertEqual(random_graph.edges["0", "0"]["weight"], 0.7)
+        self.assertNotEqual(set(random_graph.edges()), set(graph.edges()))
+        # A third of the ties are returned in the data; random wiring with these degrees returns far fewer.
+        self.assertLess(
+            sum(mutual_ties(random_graph, node) for node in graph),
+            0.6 * sum(mutual_ties(graph, node) for node in graph),
+        )
+
+    def test_the_weights_are_not_refitted(self) -> None:
+        with mock.patch("network.robustness.null_model._ipf_rescale") as refit:
+            rewire_profile_preserving(self.graph, rng=np.random.default_rng(5), reciprocity=False)
+        refit.assert_not_called()
+
+    def test_a_channel_keeps_giving_its_heavier_ties_to_the_more_cited(self) -> None:
+        graph = structureless(2)
+        in_degree = dict(graph.in_degree())
+        for _source, target, data in graph.edges(data=True):
+            data["weight"] = float(in_degree[target])
+        random_graph = rewire_profile_preserving(graph, rng=np.random.default_rng(2), reciprocity=False)
+        compared = 0
+        for node in random_graph:
+            ties = sorted(
+                (in_degree[target], data["weight"]) for _, target, data in random_graph.out_edges(node, data=True)
+            )
+            for (degree, weight), (next_degree, next_weight) in zip(ties, ties[1:], strict=False):
+                if degree < next_degree:
+                    compared += 1
+                    self.assertLessEqual(weight, next_weight, node)
+        self.assertGreater(compared, 50)
 
 
 class ModularityNullTests(TestCase):

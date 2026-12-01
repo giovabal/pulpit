@@ -45,12 +45,27 @@ So a deviation between the observed R and the null R reflects higher-order
 structure, not the degree/strength sequences the attack strategies already
 rank on (nor reciprocity, under the ``"reciprocal"`` null).
 
-A third randomisation, :func:`rewire_profile_preserving`, serves the modularity
-significance test (``community_stats``), which the strength-fitting stage
-biases: it rewires like ``"reciprocal"`` — mutual pairs exchanging partners
-only with pairs of the same weight classes — and then, instead of refitting
-the weights, hands each node's own weights back in the order of its targets'
-in-degree.
+A third randomisation, :func:`rewire_profile_preserving`, serves the tests that
+read the weights themselves — the modularity significance test
+(``community_stats``) and the whole-network significance test
+(``network_nulls``) — which the strength-fitting stage biases: to hold the
+in-strengths it stretches the weights apart (on a real corpus their Gini index
+went from 0.76 to 0.84), and a weighted statistic then reads the random graphs
+as more concentrated than the data. It rewires like ``"reciprocal"`` — mutual
+pairs exchanging partners only with pairs of the same weight classes — or,
+with ``reciprocity=False``, like ``"configuration"``, and then, instead of
+refitting the weights, hands each node's own weights back in the order of its
+targets' in-degree.
+
+**The two kinds of swap of a reciprocity-keeping rewiring are interleaved.**
+A swap of two mutual pairs is refused where a one-way tie is in the way, and a
+swap of two one-way ties where a mutual pair is: each kind moves within what
+the other leaves free. Doing all of one and then all of the other is a single
+alternation, which stops short of the random graphs the rewiring stands for
+(on a real corpus the degree correlations of such graphs sat one to three
+standard deviations from where they settle). Each attempt is therefore of one
+kind or the other at random, and there are :data:`RECIPROCAL_SWAPS_PER_EDGE`
+of them per tie.
 
 The companion :func:`z_score` helper turns ``(R_observed, [R_null_1, …,
 R_null_K])`` into a standard ``(z, μ_null, σ_null)`` triple, with
@@ -99,6 +114,14 @@ _VALID_NULL_MODELS: frozenset[str] = frozenset({"configuration", "reciprocal"})
 _IPF_ITERATIONS = 50
 # Default swap budget: this many Maslov–Sneppen swap *attempts* per edge.
 SWAPS_PER_EDGE = 10
+#: Swap attempts per edge of the rewirings that keep reciprocity (:func:`rewire_reciprocity_preserving`,
+#: :func:`rewire_profile_preserving`). Their two kinds of swap constrain each other, so they take longer to settle
+#: than plain swaps: on a real corpus the random graphs' statistics were within 0.6 standard deviations of their
+#: settled values after 10 interleaved attempts per tie, within 0.4 after 20 and within 0.1 after 50, from the
+#: data and from a far starting graph alike.
+RECIPROCAL_SWAPS_PER_EDGE = 50
+#: Swap attempts drawn at a time (bounds the memory of the random draws on a large graph).
+_SWAP_BLOCK = 200_000
 #: :func:`rewire_profile_preserving` sorts each node's mutual ties by weight into this many classes of equal
 #: size, and two mutual pairs exchange partners only when they hold the same two classes. More classes keep
 #: more of how far a heavy tie is answered by a heavy one — on group-less graphs with that habit as strong as
@@ -108,16 +131,51 @@ MUTUAL_WEIGHT_CLASSES = 5
 
 _SOURCE = "network/robustness/null_model.py"
 
+_RECIPROCAL_SWAPS_AFFECTS = (
+    "Each random graph that keeps reciprocity is rewired with this many × |E| swap attempts, each a swap of two "
+    "mutual pairs or of two one-way ties, drawn at random in proportion to their numbers, so who is tied to whom "
+    "is redrawn while every channel keeps its degrees and its mutual and one-way ties."
+)
+_RECIPROCAL_SWAPS_NOTE = (
+    "The two kinds of swap constrain each other: all of one and then all of the other stops short of the random "
+    "graphs the rewiring stands for. Interleaved, the statistics of the random graphs settle within 50 attempts "
+    "per tie on a real corpus."
+)
+_WEIGHT_CLASSES_AFFECTS = (
+    "Each channel's mutual ties are sorted by weight into this many classes of equal size, and in the random "
+    "graphs two mutual pairs exchange partners only when they hold the same two classes, so a heavy tie stays "
+    "answered by a heavy one as often as in the data."
+)
+_WEIGHT_CLASSES_NOTE = (
+    "Without it, group-less graphs in which the two members of a mutual pair give each other matching weights, "
+    "as weakly as in a real corpus, read about 1.4 sd too modular; with five classes within 0.3."
+)
+
 #: The values fixed in this module (``PARAMETERS.md``).  The number of null graphs and the null
-#: model are run options (``--robustness-null`` / ``--robustness-null-model``), not listed here.
+#: model are run options (``--robustness-null`` / ``--robustness-null-model``), not listed here. A value that
+#: serves several analyses is declared once per scope with one text, and listed once.
 FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
-    FixedParameter(
-        name="Null model: swap attempts per edge",
-        value=SWAPS_PER_EDGE,
-        scope="robustness",
-        affects="Each null graph is rewired with this many × |E| degree-preserving swap attempts "
-        "(Maslov–Sneppen; within dyad classes for the reciprocal null), so its wiring is randomised.",
-        source=f"{_SOURCE}: SWAPS_PER_EDGE",
+    *(
+        FixedParameter(
+            name="Random graphs: swap attempts per tie",
+            value=SWAPS_PER_EDGE,
+            scope=scope,
+            affects="Each random graph that keeps the degrees only is rewired with this many × |E| "
+            "degree-preserving swap attempts (Maslov–Sneppen), so its wiring is randomised.",
+            source=f"{_SOURCE}: SWAPS_PER_EDGE",
+        )
+        for scope in ("robustness", "network_significance")
+    ),
+    *(
+        FixedParameter(
+            name="Random graphs: swap attempts per tie, reciprocity kept",
+            value=RECIPROCAL_SWAPS_PER_EDGE,
+            scope=scope,
+            affects=_RECIPROCAL_SWAPS_AFFECTS,
+            source=f"{_SOURCE}: RECIPROCAL_SWAPS_PER_EDGE",
+            note=_RECIPROCAL_SWAPS_NOTE,
+        )
+        for scope in ("robustness", "network_significance", "community_stats")
     ),
     FixedParameter(
         name="Null model: strength-fitting rounds",
@@ -126,26 +184,19 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Rounds of iterative proportional fitting that rescale each null graph's weights back onto "
         "the observed in/out strength sequence.",
         source=f"{_SOURCE}: _IPF_ITERATIONS",
+        note="Only the robustness analysis refits the weights. The modularity test and the whole-network "
+        "significance test hand each channel's own weights back instead, which leaves the weights as they are.",
     ),
-    FixedParameter(
-        name="Modularity significance: swap attempts per tie",
-        value=SWAPS_PER_EDGE,
-        scope="community_stats",
-        affects="Each random graph of the modularity significance test is rewired with this many × |E| swap "
-        "attempts, mutual pairs among mutual pairs and one-way ties among one-way ties, so who is tied to whom "
-        "is redrawn while every channel keeps its degrees and its reciprocity.",
-        source=f"{_SOURCE}: SWAPS_PER_EDGE",
-    ),
-    FixedParameter(
-        name="Modularity significance: weight classes of mutual ties",
-        value=MUTUAL_WEIGHT_CLASSES,
-        scope="community_stats",
-        affects="Each channel's mutual ties are sorted by weight into this many classes of equal size, and in the "
-        "random graphs two mutual pairs exchange partners only when they hold the same two classes, so a heavy "
-        "tie stays answered by a heavy one as often as in the data.",
-        source=f"{_SOURCE}: MUTUAL_WEIGHT_CLASSES",
-        note="Without it, group-less graphs in which the two members of a mutual pair give each other matching "
-        "weights, as weakly as in a real corpus, read about 1.4 sd too modular; with five classes within 0.3.",
+    *(
+        FixedParameter(
+            name="Random graphs: weight classes of mutual ties",
+            value=MUTUAL_WEIGHT_CLASSES,
+            scope=scope,
+            affects=_WEIGHT_CLASSES_AFFECTS,
+            source=f"{_SOURCE}: MUTUAL_WEIGHT_CLASSES",
+            note=_WEIGHT_CLASSES_NOTE,
+        )
+        for scope in ("community_stats", "network_significance")
     ),
 )
 
@@ -161,11 +212,14 @@ def rewire_strength_preserving(
     exactly and the in/out strength sequence approximately — a directed weighted
     configuration-model null.
 
-    Not the null of the modularity significance test, which uses
-    :func:`rewire_profile_preserving`: stage 2 below holds the in-strengths by
-    stretching the weights apart, and a graph with more unequal weights can
-    always be cut into a more modular partition, which made graphs without any
-    community structure read as *less* modular than their own random versions.
+    Not the null of the modularity significance test nor of the whole-network
+    significance test, which use :func:`rewire_profile_preserving`: stage 2
+    below holds the in-strengths by stretching the weights apart. A graph with
+    more unequal weights can always be cut into a more modular partition, which
+    made graphs without any community structure read as *less* modular than
+    their own random versions, and its HITS scores are more concentrated, which
+    made structure-free graphs read one to three standard deviations below
+    their own random versions on the HITS centralisations.
 
     Two stages:
 
@@ -259,10 +313,12 @@ def rewire_reciprocity_preserving(
     in/out degree, hence global reciprocity is exactly preserved (the
     reciprocal-configuration-model constraint of Squartini & Garlaschelli 2011,
     realised by rewiring).  Self-loops are held fixed, as in
-    :func:`rewire_strength_preserving`.  ``n_swaps`` defaults to ``10·|E|`` swap *attempts*,
-    split across the two classes in proportion to their edge counts.  The input
-    graph is never mutated; graphs with fewer than two edges are returned as a
-    plain copy.
+    :func:`rewire_strength_preserving`.  ``n_swaps`` defaults to
+    :data:`RECIPROCAL_SWAPS_PER_EDGE` ``·|E|`` swap *attempts*, each of one kind
+    or the other at random, in proportion to the numbers of reciprocated dyads
+    and of single edges (the two kinds are interleaved: see the module
+    docstring).  The input graph is never mutated; graphs with fewer than two
+    edges are returned as a plain copy.
     """
     H = G.copy()
     m = H.number_of_edges()
@@ -271,7 +327,7 @@ def rewire_reciprocity_preserving(
     if rng is None:
         rng = np.random.default_rng()
     if n_swaps is None:
-        n_swaps = SWAPS_PER_EDGE * m
+        n_swaps = RECIPROCAL_SWAPS_PER_EDGE * m
 
     # Partition the directed edges into reciprocated dyads (each unordered pair
     # once) and single edges.  Self-loops join neither class: they are held fixed,
@@ -290,12 +346,8 @@ def rewire_reciprocity_preserving(
         else:
             singles.append((u, v))
 
-    # ── Stage 1: dyad-class-preserving swaps ──────────────────────────────────
-    total = len(dyads) + len(singles)
-    if total > 0:
-        dyad_attempts = round(n_swaps * len(dyads) / total)
-        _swap_dyads(H, dyads, dyad_attempts, weight, rng)
-        _swap_singles(H, singles, n_swaps - dyad_attempts, weight, rng)
+    # ── Stage 1: dyad-class-preserving swaps, the two kinds interleaved ───────
+    _swap_within_dyad_classes(H, dyads, singles, n_swaps, weight, rng)
 
     # ── Stage 2: IPF rescaling onto the observed strength sequence ────────────
     _ipf_rescale(H, G, weight)
@@ -308,12 +360,14 @@ def rewire_profile_preserving(
     weight: str = "weight",
     n_swaps: int | None = None,
     rng: np.random.Generator | None = None,
+    reciprocity: bool = True,
 ) -> nx.DiGraph:
     """Return a randomised copy of *G* in which every node keeps its degrees, its reciprocity, its own weights
     and the way it deals them — only who is tied to whom is redrawn.
 
-    The null of the modularity significance test (``community_stats._null_modularities``): it keeps what a
-    node does on its own and what a pair does between its two members, and redraws everything above the pair.
+    The null of the modularity significance test (``community_stats._null_modularities``) and, in its two
+    modes, of the whole-network significance test (``network_nulls``): it keeps what a node does on its own and
+    — with ``reciprocity`` — what a pair does between its two members, and redraws everything above the pair.
 
     1. **Weight classes of the mutual ties.** Each node's mutual ties are sorted by weight into
        :data:`MUTUAL_WEIGHT_CLASSES` classes of equal size (equal weights in random order), so a mutual pair
@@ -322,24 +376,31 @@ def rewire_profile_preserving(
        targets without ever becoming mutual, and two mutual pairs exchange partners as wholes — here only when
        they hold the same two classes, so every new pair is again, say, a heaviest tie returned by a middling
        one. Each node's in- and out-degree and its mutual and one-way ties are exact; every tie stays with its
-       source, and a mutual tie with its class.
+       source, and a mutual tie with its class. Each attempt is a swap of two mutual pairs or of two one-way
+       ties at random, in proportion to their numbers (the two kinds are interleaved: see the module docstring).
     3. **Each node's weights go back in the order of its targets' in-degree**, among its one-way ties and
        within each class of its mutual ones: the weight it gave to the most cited of them goes to the most
        cited of its new ones, and so on down (equally cited targets in random order). A node's weights are
        its own — the local weight reshuffle of Opsahl et al. (2008) — so its out-strength and the weight
        distribution are exact.
 
-    Nothing is refitted: in-strengths are left to chance. Three habits a plain reshuffle loses are kept,
-    because each alone makes a graph without groups look modular or the reverse: heavier ties to the channels
-    everyone cites, heavier ties to the channels that cite back, and a heavy tie answered by a heavy one. On
-    group-less graphs with the degrees of a real corpus the test then read z between −0.2 and +0.5 at the
-    strength these habits have in that corpus, where random graphs that only carry the weights read −2 to +4
-    — see docs/whole-network-statistics.md § Modularity significance.
+    Nothing is refitted: in-strengths are left to chance (on a real corpus they came back at r = 0.81 with the
+    data's). Three habits a plain reshuffle loses are kept, because each alone makes a graph without groups
+    look modular or the reverse: heavier ties to the channels everyone cites, heavier ties to the channels that
+    cite back, and a heavy tie answered by a heavy one. On group-less graphs with the degrees of a real corpus
+    the modularity test then read z between −0.2 and +0.5 at the strength these habits have in that corpus,
+    where random graphs that only carry the weights read −2 to +4 — see docs/whole-network-statistics.md
+    § Modularity significance.
 
-    Self-loops are held in place with their weight; ``n_swaps`` defaults to ``10 · |E|`` swap attempts,
-    split between one-way ties and the classes of mutual pairs in proportion to their ties. Only ``weight``
-    is kept on the ties. The input graph is never mutated; graphs with fewer than two ties are returned as a
-    plain copy.
+    ``reciprocity=False`` keeps the degrees and each node's weights and dealing, and nothing of the pairs: every
+    tie is swapped as a one-way tie may be under :func:`rewire_strength_preserving` (a swap may make or unmake a
+    mutual pair), and a node's weights go back in the order of its targets' in-degree among all its ties. It is
+    the configuration baseline of the whole-network test, without the strength fitting.
+
+    Self-loops are held in place with their weight; ``n_swaps`` defaults to
+    :data:`RECIPROCAL_SWAPS_PER_EDGE` ``· |E|`` swap attempts (:data:`SWAPS_PER_EDGE` without ``reciprocity``:
+    plain swaps settle sooner). Only ``weight`` is kept on the ties. The input graph is never mutated; graphs
+    with fewer than two ties are returned as a plain copy.
     """
     H = nx.DiGraph()
     H.graph.update(G.graph)
@@ -351,7 +412,7 @@ def rewire_profile_preserving(
     if rng is None:
         rng = np.random.default_rng()
     if n_swaps is None:
-        n_swaps = SWAPS_PER_EDGE * len(ties)
+        n_swaps = (RECIPROCAL_SWAPS_PER_EDGE if reciprocity else SWAPS_PER_EDGE) * len(ties)
 
     index = {node: position for position, node in enumerate(G.nodes())}
     nodes = list(index)
@@ -363,7 +424,8 @@ def rewire_profile_preserving(
     loops = sources == old_target
     present = set(zip(source, target, strict=True))
     tie_of = {pair: position for position, pair in enumerate(zip(source, target, strict=True))}
-    mutual = np.array([a != b and (b, a) in present for a, b in zip(source, target, strict=True)])
+    # Without ``reciprocity`` no tie counts as mutual: all are swapped and dealt as one kind.
+    mutual = np.array([reciprocity and a != b and (b, a) in present for a, b in zip(source, target, strict=True)])
 
     def by_group(group: np.ndarray, members: np.ndarray) -> list[np.ndarray]:
         """``members`` (tie positions) split by their ``group`` value."""
@@ -376,10 +438,11 @@ def rewire_profile_preserving(
         ranked = members[np.lexsort((rng.random(len(members)), weights[members]))]
         weight_class[ranked] = ((np.arange(len(members)) + 0.5) * MUTUAL_WEIGHT_CLASSES / len(members)).astype(np.int64)
 
-    # ── Stage 2: swaps within dyad classes ────────────────────────────────────
+    # ── Stage 2: swaps within dyad classes, the two kinds interleaved ─────────
     # Mutual pairs as (tie, its return), the tie of the lower class first, grouped by their two classes;
     # one-way ties as single positions; self-loops in neither.
     pairs_by_class: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    classes_of_pair: list[tuple[int, int]] = []  # one entry per mutual pair: the group it exchanges partners in
     singles: list[int] = []
     for position, (a, b) in enumerate(zip(source, target, strict=True)):
         if mutual[position]:
@@ -387,55 +450,59 @@ def rewire_profile_preserving(
                 first, second = position, tie_of[(b, a)]
                 if weight_class[first] > weight_class[second]:
                     first, second = second, first
-                pairs_by_class.setdefault((int(weight_class[first]), int(weight_class[second])), []).append(
-                    (first, second)
-                )
+                classes = (int(weight_class[first]), int(weight_class[second]))
+                pairs_by_class.setdefault(classes, []).append((first, second))
+                classes_of_pair.append(classes)
         elif a != b:
             singles.append(position)
-    n_pairs = sum(len(pairs) for pairs in pairs_by_class.values())
+    n_pairs = len(classes_of_pair)
     movable = n_pairs + len(singles)
-    pair_attempts = round(n_swaps * n_pairs / movable) if movable else 0
-    for classes, pairs in pairs_by_class.items():
-        attempts = round(pair_attempts * len(pairs) / n_pairs)
-        if len(pairs) < 2 or attempts <= 0:
-            continue
-        draws = rng.integers(0, len(pairs), size=2 * attempts)
-        # Two pairs can exchange partners in two ways. Both keep the classes when the pair's two classes are
-        # equal, so a coin picks one (without it a move could not be undone and the pairings would not be drawn
-        # uniformly: see _swap_dyads); with two different classes only one of the two keeps them.
-        flips = rng.random(attempts) < 0.5 if classes[0] == classes[1] else np.zeros(attempts, dtype=bool)
-        for k in range(attempts):
-            i, j = int(draws[2 * k]), int(draws[2 * k + 1])
-            if i == j:
-                continue
-            tie_ab, tie_ba = pairs[i]
-            tie_cd, tie_dc = pairs[j][::-1] if flips[k] else pairs[j]
-            a, b, c, d = source[tie_ab], source[tie_ba], source[tie_cd], source[tie_dc]
-            if len({a, b, c, d}) < 4:
-                continue
-            if (a, d) in present or (d, a) in present or (b, c) in present or (c, b) in present:
-                continue
-            present.difference_update(((a, b), (b, a), (c, d), (d, c)))
-            present.update(((a, d), (d, a), (b, c), (c, b)))
-            target[tie_ab], target[tie_dc], target[tie_ba], target[tie_cd] = d, a, c, b
-            # a's tie (the lower class) is now returned by d's, c's by b's: each pair keeps its two classes.
-            pairs[i], pairs[j] = (tie_ab, tie_dc), (tie_cd, tie_ba)
-    single_attempts = n_swaps - pair_attempts
-    if len(singles) >= 2 and single_attempts > 0:
-        draws = rng.integers(0, len(singles), size=2 * single_attempts)
-        for k in range(single_attempts):
-            i, j = singles[int(draws[2 * k])], singles[int(draws[2 * k + 1])]
-            if i == j:
-                continue
-            a, b, c, d = source[i], target[i], source[j], target[j]
-            if a == c or b == d or a == d or c == b:
-                continue
-            # The new ties must be free, and so must their reverses: a one-way tie never becomes mutual.
-            if (a, d) in present or (c, b) in present or (d, a) in present or (b, c) in present:
-                continue
-            present.difference_update(((a, b), (c, d)))
-            present.update(((a, d), (c, b)))
-            target[i], target[j] = d, b
+    pair_share = n_pairs / movable if movable else 0.0
+    for start in range(0, n_swaps if movable else 0, _SWAP_BLOCK):
+        draws = rng.random((min(_SWAP_BLOCK, n_swaps - start), 5))
+        for kind, pick, first_draw, second_draw, coin in draws.tolist():
+            if kind < pair_share:
+                # A class group in proportion to its pairs, then two of its pairs.
+                classes = classes_of_pair[int(pick * n_pairs)]
+                pairs = pairs_by_class[classes]
+                if len(pairs) < 2:
+                    continue
+                i, j = int(first_draw * len(pairs)), int(second_draw * len(pairs))
+                if i == j:
+                    continue
+                tie_ab, tie_ba = pairs[i]
+                # Two pairs can exchange partners in two ways. Both keep the classes when the pair's two classes
+                # are equal, so a coin picks one (without it a move could not be undone and the pairings would
+                # not be drawn uniformly: see _swap_within_dyad_classes); with two different classes only one of
+                # the two keeps them.
+                tie_cd, tie_dc = pairs[j][::-1] if classes[0] == classes[1] and coin < 0.5 else pairs[j]
+                a, b, c, d = source[tie_ab], source[tie_ba], source[tie_cd], source[tie_dc]
+                if len({a, b, c, d}) < 4:
+                    continue
+                if (a, d) in present or (d, a) in present or (b, c) in present or (c, b) in present:
+                    continue
+                present.difference_update(((a, b), (b, a), (c, d), (d, c)))
+                present.update(((a, d), (d, a), (b, c), (c, b)))
+                target[tie_ab], target[tie_dc], target[tie_ba], target[tie_cd] = d, a, c, b
+                # a's tie (the lower class) is now returned by d's, c's by b's: each pair keeps its two classes.
+                pairs[i], pairs[j] = (tie_ab, tie_dc), (tie_cd, tie_ba)
+            else:
+                if len(singles) < 2:
+                    continue
+                i, j = singles[int(pick * len(singles))], singles[int(first_draw * len(singles))]
+                if i == j:
+                    continue
+                a, b, c, d = source[i], target[i], source[j], target[j]
+                if a == c or b == d or a == d or c == b:
+                    continue
+                if (a, d) in present or (c, b) in present:
+                    continue
+                # With reciprocity kept the reverses must be free too: a one-way tie never becomes mutual.
+                if reciprocity and ((d, a) in present or (b, c) in present):
+                    continue
+                present.difference_update(((a, b), (c, d)))
+                present.update(((a, d), (c, b)))
+                target[i], target[j] = d, b
 
     # ── Stage 3: each node's weights back in the order of its targets' in-degree ──
     new_target = np.array(target)
@@ -456,65 +523,77 @@ def rewire_profile_preserving(
     return H
 
 
-def _swap_dyads(H: nx.DiGraph, dyads: list[tuple], attempts: int, weight: str, rng: np.random.Generator) -> None:
-    if len(dyads) < 2 or attempts <= 0:
-        return
-    draws = rng.integers(0, len(dyads), size=2 * attempts)
-    # Two pairs can exchange partners in two ways ({a,d},{b,c} or {a,c},{b,d}); the dyads are stored with
-    # their smaller id first, so without a coin for the second pair's orientation only one of the two would
-    # ever be proposed, a move could not be undone, and the pairings would not be drawn uniformly.
-    flips = rng.random(attempts) < 0.5
-    for k in range(attempts):
-        i, j = int(draws[2 * k]), int(draws[2 * k + 1])
-        if i == j:
-            continue
-        a, b = dyads[i]
-        c, d = dyads[j][::-1] if flips[k] else dyads[j]
-        if len({a, b, c, d}) < 4:
-            continue
-        # New dyads {a,d} and {b,c}: reject if either already has an edge in
-        # any direction (would collide or merge dyads).
-        if H.has_edge(a, d) or H.has_edge(d, a) or H.has_edge(b, c) or H.has_edge(c, b):
-            continue
-        w_ab, w_ba = H.edges[a, b][weight], H.edges[b, a][weight]
-        w_cd, w_dc = H.edges[c, d][weight], H.edges[d, c][weight]
-        H.remove_edge(a, b)
-        H.remove_edge(b, a)
-        H.remove_edge(c, d)
-        H.remove_edge(d, c)
-        # Carry each node's *outgoing* weight to its new out-edge.
-        H.add_edge(a, d, **{weight: w_ab})
-        H.add_edge(d, a, **{weight: w_dc})
-        H.add_edge(b, c, **{weight: w_ba})
-        H.add_edge(c, b, **{weight: w_cd})
-        dyads[i] = (a, d) if a <= d else (d, a)
-        dyads[j] = (b, c) if b <= c else (c, b)
+def _swap_within_dyad_classes(
+    H: nx.DiGraph, dyads: list[tuple], singles: list[tuple], attempts: int, weight: str, rng: np.random.Generator
+) -> None:
+    """``attempts`` swap attempts on ``H`` that keep every node's mutual and one-way ties: each is a swap of two
+    reciprocated ``dyads`` or of two ``singles``, the kind drawn at random in proportion to their numbers.
 
-
-def _swap_singles(H: nx.DiGraph, singles: list[tuple], attempts: int, weight: str, rng: np.random.Generator) -> None:
-    if len(singles) < 2 or attempts <= 0:
+    The two kinds are interleaved because each is refused wherever a tie of the other kind is in the way: run one
+    after the other, the dyads settle among the single edges of the data and the single edges among the new dyads,
+    which is not the graph a long run of both gives. Every tie is carried with its weight, a node's outgoing
+    weight going to its new out-edge.
+    """
+    movable = len(dyads) + len(singles)
+    if movable == 0 or attempts <= 0:
         return
-    draws = rng.integers(0, len(singles), size=2 * attempts)
-    for k in range(attempts):
-        i, j = int(draws[2 * k]), int(draws[2 * k + 1])
-        if i == j:
-            continue
-        a, b = singles[i]
-        c, d = singles[j]
-        if a == c or b == d or a == d or c == b:
-            continue
-        # Target edges must be free, and their reverses must be absent so the
-        # swap never turns a single tie into a reciprocated one.
-        if H.has_edge(a, d) or H.has_edge(c, b) or H.has_edge(d, a) or H.has_edge(b, c):
-            continue
-        w_ab = H.edges[a, b][weight]
-        w_cd = H.edges[c, d][weight]
-        H.remove_edge(a, b)
-        H.remove_edge(c, d)
-        H.add_edge(a, d, **{weight: w_ab})
-        H.add_edge(c, b, **{weight: w_cd})
-        singles[i] = (a, d)
-        singles[j] = (c, b)
+    dyad_share = len(dyads) / movable
+    for start in range(0, attempts, _SWAP_BLOCK):
+        draws = rng.random((min(_SWAP_BLOCK, attempts - start), 4))
+        for kind, first, second, coin in draws.tolist():
+            if kind < dyad_share:
+                if len(dyads) < 2:
+                    continue
+                i, j = int(first * len(dyads)), int(second * len(dyads))
+                if i == j:
+                    continue
+                a, b = dyads[i]
+                # Two pairs can exchange partners in two ways ({a,d},{b,c} or {a,c},{b,d}); the dyads are stored
+                # with their smaller id first, so without a coin for the second pair's orientation only one of
+                # the two would ever be proposed, a move could not be undone, and the pairings would not be
+                # drawn uniformly.
+                c, d = dyads[j][::-1] if coin < 0.5 else dyads[j]
+                if len({a, b, c, d}) < 4:
+                    continue
+                # New dyads {a,d} and {b,c}: reject if either already has an edge in
+                # any direction (would collide or merge dyads).
+                if H.has_edge(a, d) or H.has_edge(d, a) or H.has_edge(b, c) or H.has_edge(c, b):
+                    continue
+                w_ab, w_ba = H.edges[a, b][weight], H.edges[b, a][weight]
+                w_cd, w_dc = H.edges[c, d][weight], H.edges[d, c][weight]
+                H.remove_edge(a, b)
+                H.remove_edge(b, a)
+                H.remove_edge(c, d)
+                H.remove_edge(d, c)
+                # Carry each node's *outgoing* weight to its new out-edge.
+                H.add_edge(a, d, **{weight: w_ab})
+                H.add_edge(d, a, **{weight: w_dc})
+                H.add_edge(b, c, **{weight: w_ba})
+                H.add_edge(c, b, **{weight: w_cd})
+                dyads[i] = (a, d) if a <= d else (d, a)
+                dyads[j] = (b, c) if b <= c else (c, b)
+            else:
+                if len(singles) < 2:
+                    continue
+                i, j = int(first * len(singles)), int(second * len(singles))
+                if i == j:
+                    continue
+                a, b = singles[i]
+                c, d = singles[j]
+                if a == c or b == d or a == d or c == b:
+                    continue
+                # Target edges must be free, and their reverses must be absent so the
+                # swap never turns a single tie into a reciprocated one.
+                if H.has_edge(a, d) or H.has_edge(c, b) or H.has_edge(d, a) or H.has_edge(b, c):
+                    continue
+                w_ab = H.edges[a, b][weight]
+                w_cd = H.edges[c, d][weight]
+                H.remove_edge(a, b)
+                H.remove_edge(c, d)
+                H.add_edge(a, d, **{weight: w_ab})
+                H.add_edge(c, b, **{weight: w_cd})
+                singles[i] = (a, d)
+                singles[j] = (c, b)
 
 
 def _ipf_rescale(H: nx.DiGraph, G: nx.DiGraph, weight: str) -> None:
