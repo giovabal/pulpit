@@ -706,6 +706,9 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
     if inst.name == "CONSENSUS":
         inputs = [i.label for i in opts.communities_strategy if consensus_eligible(i.name)]
         parts.append("inputs: " + (", ".join(inputs) or "none"))
+        # Inputs that turned out to be one and the same partition: one vote cast more than once.
+        for names in fit.get("identical_inputs") or []:
+            parts.append(f"{' and '.join(names)} are the same partition here and count as {len(names)} inputs")
     if fit.get("runs"):
         chosen = "lowest" if "description length" in str(fit.get("objective", "")) else "highest"
         fit_text = f"reported fit: {chosen} {fit.get('objective', 'quality')} of {fit['runs']} seeded fits"

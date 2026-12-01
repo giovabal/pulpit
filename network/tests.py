@@ -323,7 +323,9 @@ class DetectConsensusTests(TestCase):
         from network.community import consensus_eligible
 
         self.assertTrue(consensus_eligible("LEIDEN"))
-        self.assertTrue(consensus_eligible("SBM"))
+        self.assertTrue(consensus_eligible("SBM_ASSORTATIVE"))
+        # Its blocks group the channels that cite and are cited alike: they do not vote on the cohesive groups.
+        self.assertFalse(consensus_eligible("SBM"))
         self.assertFalse(consensus_eligible("KCORE"))
         self.assertFalse(consensus_eligible("CONSENSUS"))
         self.assertFalse(consensus_eligible("LABELGROUP3"))

@@ -7,13 +7,18 @@ import importlib.util
 import io
 from unittest import mock
 
-from django.core.management.base import CommandError
+from django.core.management.base import CommandError, OutputWrapper
 from django.test import TestCase
 
-from network import community, community_stats, data_dictionary, exporter, parameters
+from network import community, community_stats, data_dictionary, exporter, parameters, tables
 from network.community import parse_strategies
 from network.graph_builder import build_graph
-from network.management.commands.structural_analysis import Command, _fit_summary_text, _resolve_community_basis
+from network.management.commands.structural_analysis import (
+    Command,
+    _fit_summary_text,
+    _groups_text,
+    _resolve_community_basis,
+)
 from network.measures import parse_measures
 from network.measures._base import compute_neighbour_community_participation
 from network.measures._centrality import apply_in_degree_centrality, apply_module_role, apply_out_degree_centrality
@@ -561,6 +566,132 @@ class ConsensusMatrixRowsTests(TestCase):
             for channel in row["channels"]
         }
         self.assertEqual(marked, {"1": False, "2": False, "3": False, "4": True})
+
+
+def sources_amplifiers_and_a_clique() -> tuple[nx.DiGraph, dict]:
+    """Three amplifiers that each cite two sources, and a triangle one of whose channels cites a source; with
+    the partition that groups them so, and two channels citing nobody."""
+    graph = nx.DiGraph()
+    for amplifier in ("a1", "a2", "a3"):
+        for source in ("s1", "s2"):
+            graph.add_edge(amplifier, source, weight=1.0)
+    for source, target in (("c1", "c2"), ("c2", "c3"), ("c3", "c1"), ("c1", "s1")):
+        graph.add_edge(source, target, weight=1.0)
+    graph.add_nodes_from(["lone1", "lone2"])
+    groups = (
+        dict.fromkeys(("a1", "a2", "a3"), "1-sbm")
+        | dict.fromkeys(("s1", "s2"), "2-sbm")
+        | dict.fromkeys(("c1", "c2", "c3"), "3-sbm")
+        | dict.fromkeys(("lone1", "lone2"), "4-sbm")
+    )
+    return graph, groups
+
+
+class GroupKindTests(TestCase):
+    """What a method's groups are: cohesive or not, cited or citing; and the group of the channels without a tie."""
+
+    def _entry(self, key: str = "sbm") -> dict:
+        graph, groups = sources_amplifiers_and_a_clique()
+        labels = {node: label.replace("sbm", key) for node, label in groups.items()}
+        nodes = [{"id": node, "label": node, "communities": {key: labels[node]}} for node in graph]
+        listed = [
+            (str(n), sum(1 for v in labels.values() if v == f"{n}-{key}"), f"{n}-{key}", "#000000") for n in range(1, 5)
+        ]
+        with mock.patch.object(community_stats, "_modularity_significance", return_value={}):
+            return community_stats.compute_community_metrics(
+                {"nodes": nodes, "edges": []}, {key: {"groups": listed}}, graph, [key]
+            )["strategies"][key]
+
+    def test_a_group_is_read_by_its_ties_inside_and_across(self) -> None:
+        amplifiers, sources, clique, lone = (row["metrics"] for row in self._entry()["rows"])
+        # The amplifiers only cite, the sources are only cited: neither holds a tie inside.
+        self.assertEqual(
+            (amplifiers["ties_sent"], amplifiers["ties_received"], amplifiers["citation_balance"]), (6, 0, -1.0)
+        )
+        self.assertEqual((sources["ties_sent"], sources["ties_received"], sources["citation_balance"]), (0, 7, 1.0))
+        self.assertIsNone(amplifiers["cohesion"])  # chance gives a group that is never cited no tie inside
+        self.assertIsNone(sources["cohesion"])
+        # The triangle: 3 ties inside where its 4 ties sent and 3 received give 4 × 3 / 10 by chance.
+        self.assertAlmostEqual(clique["cohesion"], 3 / 1.2, places=3)
+        self.assertEqual((clique["ties_sent"], clique["ties_received"], clique["citation_balance"]), (1, 0, -1.0))
+        self.assertEqual((lone["ties_sent"], lone["ties_received"], lone["citation_balance"]), (0, 0, None))
+
+    def test_the_group_of_the_channels_without_a_tie_is_marked(self) -> None:
+        rows = self._entry()["rows"]
+        self.assertEqual([bool(row.get("residual")) for row in rows], [False, False, False, True])
+        # K-core keeps no such group: its channels without a tie sit in its outermost shell.
+        self.assertFalse(any(row.get("residual") for row in self._entry("kcore")["rows"]))
+
+    def test_who_cites_whom_between_the_groups_is_set_against_chance(self) -> None:
+        flows = self._entry()["flows"]
+        self.assertEqual(flows["labels"], ["1-sbm", "2-sbm", "3-sbm"])  # the group without ties is left out
+        self.assertEqual(flows["observed"], [[0, 6, 0], [0, 0, 0], [0, 1, 3]])
+        # Amplifiers → sources: 6 ties sent × 7 received / 10 ties.
+        self.assertAlmostEqual(flows["expected"][0][1], 4.2)
+        self.assertAlmostEqual(flows["expected"][2][2], 1.2)
+
+    def test_the_workbook_lists_the_groups_and_the_flows(self) -> None:
+        import os
+        import tempfile
+
+        import openpyxl
+
+        entry = self._entry()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "community_table.xlsx")
+            tables.write_community_table_xlsx({"strategies": {"sbm": entry}}, ["sbm"], path)
+            workbook = openpyxl.load_workbook(path)
+        sheet = [list(row) for row in workbook["Communities"].iter_rows(values_only=True)]
+        column = sheet[0].index
+        self.assertEqual([row[column("Without ties")] for row in sheet[1:]], [0, 0, 0, 1])
+        self.assertEqual([row[column("Citation balance")] for row in sheet[1:]], [-1, 1, -1, None])
+        flows = [list(row) for row in workbook["Group flows"].iter_rows(values_only=True)]
+        self.assertEqual(flows[0], tables.GROUP_FLOW_HEADERS)
+        by_pair = {(row[1], row[2]): row[3:] for row in flows[1:]}
+        self.assertEqual(by_pair[1, 2], [6, 4.2, round(6 / 4.2, 4)])
+        self.assertEqual(by_pair[3, 3][0], 3)
+        # A pair without a tie is listed when chance gives it one or more (triangle → sources: 4 × 7 / 10).
+        self.assertNotIn((2, 1), by_pair)
+        self.assertEqual(by_pair[3, 2][0], 1)
+
+    def test_the_log_counts_the_groups_and_names_them(self) -> None:
+        graph = two_blocs_and_leftovers()
+        leiden, _ = community.detect("LEIDEN", "viridis", graph, {n: {"data": {}} for n in graph})
+        self.assertEqual(_groups_text("LEIDEN", leiden, graph), "2 communities + 3 channels without a tie")
+        self.assertEqual(community.residual_group(graph, leiden, "LEIDEN"), (leiden["lone1"], 3))
+        kcore, _ = community.detect("KCORE", "viridis", graph, {n: {"data": {}} for n in graph})
+        self.assertEqual(community.residual_group(graph, kcore, "KCORE"), (None, 0))
+        self.assertEqual(_groups_text("SBM", {"a": 1, "b": 1}, nx.DiGraph([("a", "b")])), "1 block")
+        self.assertEqual(
+            (community.group_noun("SBM"), community.group_noun("SBM_ASSORTATIVE")), ("blocks", "communities")
+        )
+
+
+class ConsensusInputTests(TestCase):
+    def test_the_same_partition_twice_is_found_whatever_the_ids(self) -> None:
+        graph = two_blocs_and_leftovers()
+        one = dict.fromkeys("abc", 1) | dict.fromkeys("def", 2) | dict.fromkeys(TIE_LESS, 3)
+        renumbered = dict.fromkeys("abc", 7) | dict.fromkeys("def", 5) | {"lone1": 5, "lone2": 9, "self": 7}
+        other = dict.fromkeys("abcd", 1) | dict.fromkeys("ef", 2) | dict.fromkeys(TIE_LESS, 3)
+        same = community.identical_partitions({"first": one, "second": renumbered, "third": other}, graph)
+        self.assertEqual(same, [["first", "second"]])  # where the channels without a tie sit does not count
+        self.assertEqual(community.identical_partitions({"first": one, "third": other}, graph), [])
+
+    def test_the_consensus_says_when_two_inputs_are_one(self) -> None:
+        graph = two_blocs_and_leftovers()
+        for node in graph:
+            graph.nodes[node]["data"] = {}
+        channel_dict = {node: {"data": graph.nodes[node]["data"]} for node in graph}
+        strategies = parse_strategies(["LEIDEN", "LEIDEN_DIRECTED", "CONSENSUS"])
+        command = Command()
+        out = io.StringIO()
+        command.stdout = OutputWrapper(out)
+        fits: dict = {}
+        options = {"community_palette": "viridis", "community_palette_reversed": False, "community_backbone_alpha": 0.0}
+        command._compute_communities(graph, channel_dict, [], strategies, options, fits_out=fits)
+        self.assertEqual(fits[strategies[2].key]["identical_inputs"], [["Leiden", "Leiden directed"]])
+        self.assertIn("Leiden and Leiden directed are the same partition here", out.getvalue())
+        self.assertIn("2 communities + 3 channels without a tie", out.getvalue())
 
 
 class ModuleRoleEdgeTests(TestCase):

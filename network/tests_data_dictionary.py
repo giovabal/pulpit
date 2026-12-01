@@ -7,7 +7,16 @@ import tempfile
 
 from django.test import SimpleTestCase, TestCase
 
-from network import data_dictionary as dd, dominance, event_impact, exporter, label_mixing, link_layer, mrqap
+from network import (
+    data_dictionary as dd,
+    dominance,
+    event_impact,
+    exporter,
+    label_mixing,
+    link_layer,
+    mrqap,
+    tables as tables_module,
+)
 from webapp.audience.tables import TABLE_SECTIONS, section_table
 
 import openpyxl
@@ -46,6 +55,9 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
     channel_headers = [*channel_headers, "Label: A", "Label: B", "Label: Group", "Label: Страна", "Label: 国"]
     tables = [
         ("channel_table.xlsx", "Channels", channel_headers),
+        ("network_table.xlsx", "Modularity", list(tables_module.MODULARITY_SHEET_HEADERS)),
+        ("community_table.xlsx", "Communities", list(tables_module.COMMUNITY_SHEET_HEADERS)),
+        ("community_table.xlsx", "Group flows", list(tables_module.GROUP_FLOW_HEADERS)),
         ("network_table.xlsx", "Homophily", list(label_mixing.GROUP_COLUMNS)),
         ("network_table.xlsx", "Homophily by label", list(label_mixing.LABEL_COLUMNS)),
         ("network_table.xlsx", "Label flows", list(label_mixing.FLOW_COLUMNS)),

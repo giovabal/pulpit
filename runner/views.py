@@ -1043,19 +1043,20 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
                     )
 
         # The consensus matrix and the CONSENSUS strategy aggregate the same inputs: the
-        # algorithmic partitions minus KCORE (a shell decomposition) and minus CONSENSUS itself
+        # algorithmic partitions minus KCORE (a shell decomposition), SBM (blocks of channels that cite and are
+        # cited alike, not cohesive groups), LEIDEN_TEMPORAL and CONSENSUS itself
         # (a derived partition must not feed its own aggregation). net_community.consensus_eligible
         # is the single source of that rule.
         eligible = [inst for inst in parsed_strategies if net_community.consensus_eligible(inst.name)]
         if post.get("consensus_matrix") and len(eligible) < 2:
             raise ValueError(
                 "Consensus matrix requires at least two consensus-eligible community strategies "
-                f"(algorithmic, excluding K-core; currently: {len(eligible)})"
+                f"(algorithmic, excluding K-core, the stochastic block model and Leiden temporal; currently: {len(eligible)})"
             )
         if any(inst.name == "CONSENSUS" for inst in parsed_strategies) and len(eligible) < 2:
             raise ValueError(
                 "The Consensus strategy requires at least two other algorithmic community strategies "
-                f"(excluding K-core and Leiden temporal; currently: {len(eligible)})"
+                f"(excluding K-core, the stochastic block model and Leiden temporal; currently: {len(eligible)})"
             )
 
         # Leiden temporal couples consecutive timeline slices — meaningless without a timeline of disjoint periods.

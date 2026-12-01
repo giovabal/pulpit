@@ -1,5 +1,6 @@
 import { addSvgZoomPan as _addSvgZoomPan, showTip as _showTip, moveTip as _moveTip, hideTip as _hideTip } from './_zoom_pan.js';
 import { fetchJson, fetchJsonOrNull, loadFailed, plurality, scopeLine } from './utils.js';
+import { strategy_label as _strat_label, canonical_strategy_key } from './labels.js';
 
 // ── Pure helpers ───────────────────────────────────────────────────────────────
 // The community most of the methods put the channel in.
@@ -30,7 +31,8 @@ function _render(d) {
 
     // Exclude the manual LABELGROUP<id> partitions (metadata labels, keyed `labelgroup<id>`), the
     // structural decomposition KCORE — a shell partition, not community detection, that would
-    // bias the co-association count — the derived CONSENSUS partitions (keyed
+    // bias the co-association count — the block model SBM, whose blocks group the channels that cite
+    // and are cited alike rather than the cohesive groups, the derived CONSENSUS partitions (keyed
     // `consensus_threshold_*`), which summarise these very inputs and would double-count them,
     // and LEIDEN_TEMPORAL, whose full-range column is a plurality summary across timeline slices
     // rather than an independent detection of this graph.
@@ -38,6 +40,7 @@ function _render(d) {
     function _consensusExcluded(s) {
         var k = String(s).toLowerCase();
         return k === "kcore" || /^labelgroup\d+$/.test(k) ||
+            canonical_strategy_key(k) === "sbm" ||
             k === "consensus" || k.indexOf("consensus_") === 0 ||
             k === "leiden_temporal" || k.indexOf("leiden_temporal_") === 0;
     }
@@ -45,7 +48,7 @@ function _render(d) {
     if (nonOrgKeys.length < 2) {
         var msg = document.createElement("p");
         msg.className = "text-muted";
-        msg.textContent = "The consensus matrix needs at least two algorithmic grouping methods (label groups do not count).";
+        msg.textContent = "The consensus matrix needs at least two methods that detect cohesive communities (label groups, the k-core shells and the stochastic block model do not count).";
         container.appendChild(msg);
         return;
     }
@@ -72,6 +75,31 @@ function _render(d) {
             });
         });
         stratMaps[sk] = map;
+    });
+
+    // Two methods that returned one and the same partition are one opinion counted twice: say so.
+    var _bySignature = {};
+    var _allIds = Object.keys(idLabel).sort();
+    nonOrgKeys.forEach(function(sk) {
+        var map = stratMaps[sk];
+        if (!map) return;
+        var seen = {},
+            next = 0;
+        var signature = _allIds.map(function(id) {
+            var label = map[id];
+            if (!(label in seen)) seen[label] = next++;
+            return seen[label];
+        }).join(",");
+        (_bySignature[signature] = _bySignature[signature] || []).push(sk);
+    });
+    Object.keys(_bySignature).forEach(function(signature) {
+        var same = _bySignature[signature];
+        if (same.length < 2) return;
+        var note = document.createElement("p");
+        note.className = "text-muted small";
+        note.textContent = same.map(_strat_label).join(" and ") + " are the same partition here: they count as " +
+            same.length + " methods in the matrix.";
+        container.appendChild(note);
     });
 
     var channelList = Object.keys(idLabel);
@@ -114,7 +142,7 @@ function _render(d) {
     var noteEl = document.createElement("p");
     noteEl.className = "text-muted small mb-2";
     noteEl.textContent = n + " × " + n + " channels — " + maxCount + " partition" + (maxCount !== 1 ? "s" : "") +
-        " compared (label groups, k-core shells and the consensus partition itself left out). A circle's area grows with the number of methods putting the two channels together, and its colour shifts from blue to red as they agree. Lower triangle only; the diagonal is left out.";
+        " compared (label groups, k-core shells, the stochastic block model and the consensus partition itself left out). A circle's area grows with the number of methods putting the two channels together, and its colour shifts from blue to red as they agree. Lower triangle only; the diagonal is left out.";
     container.appendChild(noteEl);
 
     var legendDiv = document.createElement("div");

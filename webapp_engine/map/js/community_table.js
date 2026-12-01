@@ -328,6 +328,101 @@ function _build_strategy_sankey_section(stratKeys) {
     redraw();
 }
 
+// What a method's groups are called: the stochastic block model's are blocks, channels that cite and are
+// cited alike, which need not be cohesive (mirrors network.community.group_noun).
+function _groupNoun(strategyKey, count) {
+    var block = canonical_strategy_key(strategyKey) === "sbm";
+    return count === 1 ? (block ? "block" : "community") : (block ? "blocks" : "communities");
+}
+
+// The group a detection method puts its channels without a tie in is not a community: it is named for what
+// it is, and left out of the count.
+function _groupName(row) {
+    return row.residual ? "Without ties" : communityName(row.label);
+}
+
+// Who cites whom between the groups of a method, against chance (communities.json "flows": labels, observed
+// ties, ties expected from the channels' degrees). Drawn for the block model, whose blocks are read this way.
+function _buildFlowMatrix(flows, rowsByLabel) {
+    var details = document.createElement("details");
+    details.className = "community-channels mt-2 mb-4";
+    var summary = document.createElement("summary");
+    summary.className = "text-muted small";
+    summary.textContent = "Who cites whom between blocks";
+    details.appendChild(summary);
+    var note = document.createElement("p");
+    note.className = "text-muted small mt-2 mb-2";
+    note.textContent = "Each cell: ties from the row's block to the column's, divided by the ties their channels' in- and " +
+        "out-degrees give by chance. Above 1 the row cites the column more than chance, below 1 less; the diagonal is a " +
+        "block's cohesion. A dot: no tie, and chance gives less than one. Hover for the counts. No test goes with " +
+        "these figures: the blocks were found on the same ties.";
+    details.appendChild(note);
+    var wrap = document.createElement("div");
+    wrap.className = "table-responsive";
+    var table = document.createElement("table");
+    table.className = "table table-sm table-fit";
+    var thead = document.createElement("thead");
+    var htr = document.createElement("tr");
+    var corner = document.createElement("th");
+    corner.scope = "col";
+    corner.textContent = "From \\ to";
+    htr.appendChild(corner);
+
+    function swatched(el, label) {
+        var row = rowsByLabel[label];
+        if (row) {
+            var swatch = document.createElement("span");
+            swatch.className = "color-swatch color-swatch--sm";
+            swatch.style.background = row.hex_color;
+            swatch.setAttribute("aria-hidden", "true");
+            el.appendChild(swatch);
+        }
+        el.appendChild(document.createTextNode(communityName(label)));
+    }
+    flows.labels.forEach(function(label) {
+        var th = document.createElement("th");
+        th.scope = "col";
+        th.className = "number";
+        swatched(th, label);
+        htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    flows.labels.forEach(function(label, i) {
+        var tr = document.createElement("tr");
+        var th = document.createElement("th");
+        th.scope = "row";
+        th.className = "nowrap";
+        swatched(th, label);
+        tr.appendChild(th);
+        flows.labels.forEach(function(other, j) {
+            var observed = flows.observed[i][j],
+                expected = flows.expected[i][j];
+            var td = document.createElement("td");
+            td.className = "number";
+            td.title = "Block " + communityName(label) + " → block " + communityName(other) + ": " + fmtInt(observed) +
+                (observed === 1 ? " tie" : " ties") + ", " + sigFig(expected, 3) + " by chance";
+            if (!observed && expected < 1) {
+                td.textContent = "·";
+            } else {
+                var ratio = expected > 0 ? observed / expected : null;
+                td.textContent = isNil(ratio) ? MISSING : sigFig(ratio, 2);
+                // Tinted on a log scale, eight times chance or an eighth of it and beyond at full strength.
+                if (!isNil(ratio)) {
+                    td.setAttribute("style", divergingHeatmapBg(Math.log2(Math.max(ratio, 0.125)), 0, -3, 3));
+                }
+            }
+            tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    details.appendChild(wrap);
+    return details;
+}
+
 // What the seeded fits of a method say about the partition it reports (communities.json "fit",
 // the summary.json community_fits entry): how many channels the fits settle, and whether two halves
 // of the fits would have reported the same partition.
@@ -395,12 +490,14 @@ function _render(d) {
         });
 
         var COL_DEFS = [
-            { key: null, label: "Community", cls: "", fmt: null, tip: "The community and its colour on the map" },
+            { key: null, label: _groupNoun(strategyKey, 1) === "block" ? "Block" : "Community", cls: "", fmt: null, tip: "The group and its colour on the map" },
             { key: "node_count", label: "Channels", cls: "number", fmt: "int", tip: "Number of channels in this community" },
             { key: "internal_edges", label: "Internal ties", cls: "number", fmt: "int", tip: "Directed ties between channels of this community" },
             { key: "external_edges", label: "External ties", cls: "number", fmt: "int", tip: "Ties crossing the community's boundary, in either direction" },
             { key: "ei_index", label: "E-I index (−1 to 1)", cls: "number", fmt: "sig3", tip: "Krackhardt & Stern (1988): (external − internal) / (external + internal). −1 = no external ties; +1 = no internal ties" },
             { key: "_ext_frac", label: "External share", cls: "number", fmt: "share", tip: "Share of the community's ties that cross its boundary; 0% = closed, 100% = no internal tie" },
+            { key: "cohesion", label: "Cohesion (× chance)", cls: "number", fmt: "sig3", tip: "Ties inside the group divided by the ties inside that its channels' in- and out-degrees give by chance. Above 1 = more tied within than chance makes it; at or below 1 = not a cohesive group, whatever the method calls it" },
+            { key: "citation_balance", label: "Citation balance (−1 to 1)", cls: "number", fmt: "sig3", tip: "(Ties received from other groups − ties sent to them) / their sum. +1 = a group the others cite and that cites nobody outside; −1 = one that only cites others; 0 = the two balance. Hover a cell for the two counts" },
             { key: "density", label: "Internal density (0–1)", cls: "number", fmt: "sig3", tip: "Share of the possible directed ties inside the community that exist" },
             { key: "reciprocity", label: "Reciprocity (0–1)", cls: "number", fmt: "sig3", tip: "Share of the community's internal ties that are returned" },
             { key: "avg_clustering", label: "Mean clustering (0–1)", cls: "number", fmt: "sig3", tip: "Mean local clustering coefficient of the community's channels" },
@@ -441,7 +538,8 @@ function _render(d) {
 
         var stratNote = document.createElement("p");
         stratNote.className = "text-muted small mb-2";
-        var nComm = rows.length;
+        var residualRow = rows.filter(function(r) { return r.residual; })[0];
+        var nComm = rows.length - (residualRow ? 1 : 0);
         var modStr = (stratData.modularity !== null && stratData.modularity !== undefined) ?
             " Network modularity Q = " + sigFig(stratData.modularity, 3) +
             ((stratData.modularity_z !== null && stratData.modularity_z !== undefined) ?
@@ -450,7 +548,11 @@ function _render(d) {
                 "z = " + sigFig(stratData.modularity_z, 3) +
                 (isNil(stratData.modularity_z_se) ? "" : " ± " + sigFig(stratData.modularity_z_se, 2)) +
                 (isNil(stratData.modularity_p) ? "" : ", " + pText(stratData.modularity_p)) + ")" : "") + "." : "";
-        stratNote.textContent = fmtInt(nComm) + " " + (nComm === 1 ? "community" : "communities") + "." + modStr +
+        stratNote.textContent = fmtInt(nComm) + " " + _groupNoun(strategyKey, nComm) +
+            (residualRow ? ", and " + fmtInt(residualRow.node_count) + (residualRow.node_count === 1 ? " channel" : " channels") +
+                " without a tie, kept apart" : "") + "." +
+            (_groupNoun(strategyKey, 2) === "blocks" ? " A block holds the channels that cite and are cited alike: it need not be a cohesive group. Its cohesion and its citation balance say what it is." : "") +
+            modStr +
             _fitNote(stratData.fit) +
             " Mean path length and diameter are computed on each community's largest weakly connected component (undirected).";
         container.appendChild(stratNote);
@@ -489,13 +591,13 @@ function _render(d) {
                 if (col.key === null) {
                     var nameTd = document.createElement("td");
                     // Sorts on what is shown: the community's number, or the label's name.
-                    nameTd.setAttribute("data-sort-value", communityName(row.label));
+                    nameTd.setAttribute("data-sort-value", _groupName(row));
                     var swatch = document.createElement("span");
                     swatch.className = "color-swatch color-swatch--lg";
                     swatch.style.background = row.hex_color;
                     swatch.setAttribute("aria-hidden", "true");
                     nameTd.appendChild(swatch);
-                    nameTd.appendChild(document.createTextNode(communityName(row.label)));
+                    nameTd.appendChild(document.createTextNode(_groupName(row)));
                     tr.appendChild(nameTd);
                     return;
                 }
@@ -503,7 +605,13 @@ function _render(d) {
                 var td = document.createElement("td");
                 td.className = "number";
                 var range = hmRanges[col.key];
-                if (range) td.setAttribute("style", heatmapBg(val, range[0], range[1]));
+                if (col.key === "citation_balance") {
+                    td.setAttribute("style", divergingHeatmapBg(val, 0, -1, 1));
+                    if (!isNil(val)) {
+                        td.title = "Cited by other groups: " + fmtInt(row.metrics.ties_received) + " ties; cites them: " +
+                            fmtInt(row.metrics.ties_sent);
+                    }
+                } else if (range) td.setAttribute("style", heatmapBg(val, range[0], range[1]));
                 var sv = numSortVal(val);
                 if (sv) td.setAttribute("data-sort-value", sv);
                 td.textContent = col.fmt === "int" ? fmtInt(val) : (col.fmt === "share" ? fmtShare(val) : sigFig(val, 3));
@@ -526,6 +634,12 @@ function _render(d) {
             }
         }
 
+        if (stratData.flows && stratData.flows.labels && stratData.flows.labels.length > 1) {
+            var rowsByLabel = {};
+            rows.forEach(function(r) { rowsByLabel[r.label] = r; });
+            container.appendChild(_buildFlowMatrix(stratData.flows, rowsByLabel));
+        }
+
         // Channel list
         var details = document.createElement("details");
         details.className = "community-channels mt-2 mb-4";
@@ -544,7 +658,7 @@ function _render(d) {
             labelSwatch.style.background = row.hex_color;
             labelSwatch.setAttribute("aria-hidden", "true");
             labelSpan.appendChild(labelSwatch);
-            labelSpan.appendChild(document.createTextNode(communityName(row.label)));
+            labelSpan.appendChild(document.createTextNode(_groupName(row)));
             group.appendChild(labelSpan);
             var listSpan = document.createElement("span");
             listSpan.className = "community-channels-list";

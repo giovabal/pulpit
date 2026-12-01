@@ -15,6 +15,7 @@ from network.community import (
     best_modularity,
     canonical_strategy_key,
     labelgroup_display_labels,
+    merges_isolated,
 )
 from network.label_mixing import compute_label_mixing
 from network.measures._registry import BEHAVIOURAL_MEASURE_KEYS, CENTRALITY_MEASURE_KEYS, canonical_measure_key
@@ -140,6 +141,12 @@ MODULARITY_NULL_RULE = (
 MODULARITY_TEST_STATISTIC = (
     "the best modularity of MODULARITY_NULL_RUNS seeded runs of the strategy's own optimiser, on the data and on "
     "each random graph alike — not the modularity of the reported partition, which is the best of many more runs"
+)
+#: How a group's ties are set against chance (``_group_flows``): cohesion and the group-to-group flows.
+GROUP_FLOW_RULE = (
+    "ties from group g to group h expected by chance = (ties sent by g's channels) × (ties received by h's "
+    "channels) / (all ties): the count the channels' own in- and out-degrees give when who cites whom is random; "
+    "ties are counted once each, unweighted, self-citations left out"
 )
 #: Behavioural equivalence: how missing feature values are imputed before normalisation
 #: (``_compute_behavioural_equivalence``).
@@ -349,6 +356,16 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="community_stats",
         affects="Which channels the ARI / AMI / NMI / VI matrices compare.",
         source=f"{_SOURCE}: PARTITION_COMPARISON_NODE_RULE",
+    ),
+    FixedParameter(
+        name="Ties between groups expected by chance",
+        value=GROUP_FLOW_RULE,
+        scope="community_stats",
+        affects="A group's cohesion (ties inside ÷ expected) and the group-to-group flows of the community table "
+        "(observed ÷ expected): above 1 = more ties than the channels' degrees give, below 1 = fewer.",
+        source=f"{_SOURCE}: GROUP_FLOW_RULE",
+        note="The expectation of the directed configuration model, the one modularity subtracts (Leicht & Newman "
+        "2008). No test goes with it for a detected partition: the groups were fitted on these same ties.",
     ),
     FixedParameter(
         name="Modularity significance: random graphs",
@@ -1190,6 +1207,58 @@ def _modularity_significance(
     }
 
 
+def _group_flows(graph: nx.DiGraph, node_to_community: dict[str, str], order: list[str]) -> dict[str, Any]:
+    """Who cites whom between the groups of one partition, in ties, and what chance gives (:data:`GROUP_FLOW_RULE`).
+
+    ``order`` lists the groups (their labels); a tie with an endpoint in no listed group still counts in the
+    other endpoint's totals. Returns ``labels`` (= ``order``), ``observed`` (ties from row group to column
+    group), ``expected`` (sent × received / all ties) and, per group, ``sent`` and ``received`` (ties to and
+    from channels outside the group). Self-citations are left out throughout.
+    """
+    index = {label: position for position, label in enumerate(order)}
+    size = len(order)
+    observed = np.zeros((size, size))
+    out_total = np.zeros(size)
+    in_total = np.zeros(size)
+    ties = 0
+    for source, target in graph.edges():
+        if source == target:
+            continue
+        ties += 1
+        row = index.get(node_to_community.get(source, ""))
+        column = index.get(node_to_community.get(target, ""))
+        if row is not None:
+            out_total[row] += 1
+        if column is not None:
+            in_total[column] += 1
+        if row is not None and column is not None:
+            observed[row, column] += 1
+    expected = np.outer(out_total, in_total) / ties if ties else np.zeros((size, size))
+    inside = np.diag(observed)
+    return {
+        "labels": list(order),
+        "observed": observed,
+        "expected": expected,
+        "sent": out_total - inside,
+        "received": in_total - inside,
+    }
+
+
+def _flow_metrics(flows: dict[str, Any], position: int) -> dict[str, Any]:
+    """One group's reading of :func:`_group_flows`: ``ties_received`` from and ``ties_sent`` to the other
+    channels, ``citation_balance`` = (received − sent) / (received + sent) — +1 a group only cited by the
+    others, −1 one that only cites them, ``None`` without a tie across its boundary — and ``cohesion`` = ties
+    inside ÷ the ties inside its channels' degrees give by chance (``None`` when chance gives none)."""
+    received, sent = int(flows["received"][position]), int(flows["sent"][position])
+    expected = float(flows["expected"][position, position])
+    return {
+        "ties_received": received,
+        "ties_sent": sent,
+        "citation_balance": round((received - sent) / (received + sent), 4) if received + sent else None,
+        "cohesion": round(float(flows["observed"][position, position]) / expected, 4) if expected > 0 else None,
+    }
+
+
 def _compute_strategy_entry(
     strategy_key: str,
     strategy_data: dict[str, Any],
@@ -1240,9 +1309,14 @@ def _compute_strategy_entry(
     dead_leaves = dead_leaf_ids(graph)
     fit_stability = (graph.graph.get(COMMUNITY_STABILITY_KEY) or {}).get(strategy_key) or {}
     community_stability = fit_stability.get("communities") or {}
+    group_labels = [str(group[2]) for group in strategy_data["groups"]]
+    flows = _group_flows(
+        graph, {node: str(label) for label, nodes in label_to_nodes.items() for node in nodes}, group_labels
+    )
+    residual_expected = not is_labelgroup and merges_isolated(canonical_strategy_key(strategy_key))
 
     rows = []
-    for group in strategy_data["groups"]:
+    for position, group in enumerate(strategy_data["groups"]):
         community_id, _count, label, _hex_color = group
         nodes_set = label_to_nodes.get(str(label), set())
         metrics = (
@@ -1279,7 +1353,12 @@ def _compute_strategy_entry(
         if fit_stability:
             # None for the residual community of the channels without a tie: the fits are not compared on them.
             metrics["stability"] = community_stability.get(int(community_id)) if str(community_id).isdigit() else None
-        rows.append({"group": group, "node_count": len(nodes_set), "metrics": metrics, "channels": channels})
+        metrics.update(_flow_metrics(flows, position))
+        row = {"group": group, "node_count": len(nodes_set), "metrics": metrics, "channels": channels}
+        # The group a merging detector put its channels without a tie in: not a community, and shown apart.
+        if residual_expected and channels and all(channel.get("no_tie") for channel in channels):
+            row["residual"] = True
+        rows.append(row)
 
     modularity = None
     if label_to_nodes:
@@ -1331,6 +1410,17 @@ def _compute_strategy_entry(
     }
     if fit_stability.get("fit"):
         entry["fit"] = fit_stability["fit"]
+    # Who cites whom between the groups, against chance: for the detected partitions only (a label group's
+    # flows are in the network table, with a test, which a partition fitted on these ties cannot have). The
+    # residual group, which has no tie, is left out.
+    if not is_labelgroup:
+        kept = [position for position, row in enumerate(rows) if not row.get("residual")]
+        if len(kept) >= 2:
+            entry["flows"] = {
+                "labels": [group_labels[position] for position in kept],
+                "observed": flows["observed"][np.ix_(kept, kept)].astype(int).tolist(),
+                "expected": np.round(flows["expected"][np.ix_(kept, kept)], 3).tolist(),
+            }
     if modularity is not None and canonical_strategy_key(strategy_key) in MODULARITY_SIGNIFICANCE_STRATEGIES:
         with _swallow_metric(f"modularity significance (strategy {strategy_key})", ValueError):
             entry.update(

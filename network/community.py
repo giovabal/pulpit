@@ -154,21 +154,40 @@ def sbm_weights_error(instances: "Iterable[StrategyInstance]", edge_weight_strat
     return None
 
 
+#: Strategies whose partition does not feed consensus aggregation (:func:`consensus_eligible`).
+CONSENSUS_INELIGIBLE: frozenset[str] = frozenset({"KCORE", "CONSENSUS", "LEIDEN_TEMPORAL", "SBM"})
+
+
 def consensus_eligible(strategy_name: str) -> bool:
     """Whether a strategy's partition may feed consensus aggregation (the CONSENSUS strategy
     and the consensus-matrix balloon plot alike).
 
-    Eligible = a genuine algorithmic community detection *of the graph under analysis*: not a
+    Eligible = an algorithmic detection of the *cohesive groups* of the graph under analysis: not a
     manual ``LABELGROUP<id>`` partition, not the KCORE shell decomposition (a connectivity
     hierarchy, not a community detection), not CONSENSUS itself (a derived partition must not
-    feed its own input — nor double-count in the matrix it summarises), and not LEIDEN_TEMPORAL
+    feed its own input — nor double-count in the matrix it summarises), not LEIDEN_TEMPORAL
     (its full-range column is a plurality summary across timeline slices and its per-period
     partitions are deliberately coupled to neighbouring periods — neither is an independent
-    detection of the graph being aggregated). Mirrored by ``_consensusExcluded`` in
-    webapp_engine/map/js/consensus_matrix.js.
+    detection of the graph being aggregated), and not SBM: its blocks group the channels that cite
+    and are cited alike, which answers another question. On a real corpus they were finer than the
+    communities and held less than half as many of the ties, and two block-model instances among
+    five inputs moved the consensus to an Adjusted Rand Index of 0.5 from the cohesive methods'.
+    SBM_ASSORTATIVE, which looks for cohesive groups only, stays eligible. Mirrored by
+    ``_consensusExcluded`` in webapp_engine/map/js/consensus_matrix.js.
     """
     name = strategy_name.upper()
-    return name not in {"KCORE", "CONSENSUS", "LEIDEN_TEMPORAL"} and not is_metadata_strategy(name)
+    return name not in CONSENSUS_INELIGIBLE and not is_metadata_strategy(name)
+
+
+#: What a strategy's groups are called where they are counted or headed (:func:`group_noun`): the block
+#: model's are blocks — channels that cite and are cited alike, which need not be cohesive.
+_GROUP_NOUNS: dict[str, tuple[str, str]] = {"SBM": ("block", "blocks")}
+
+
+def group_noun(strategy_name: str, count: int = 2) -> str:
+    """``community`` / ``communities``, or ``block`` / ``blocks`` for the SBM, by ``count``."""
+    singular, plural = _GROUP_NOUNS.get(strategy_name.upper(), ("community", "communities"))
+    return singular if count == 1 else plural
 
 
 # ── Parameterised community strategies & strategy instances ────────────────────
@@ -528,6 +547,36 @@ def _merge_isolated_nodes(graph: nx.DiGraph, community_map: CommunityMap) -> Com
     for node_id in isolated:
         community_map[node_id] = residual
     return community_map
+
+
+def merges_isolated(strategy_name: str) -> bool:
+    """Whether a strategy puts the channels without a tie into one residual group of their own
+    (:func:`_merge_isolated_nodes`): the single-graph algorithmic detectors do; KCORE folds them into its
+    outermost shell, LEIDEN_TEMPORAL lets the coupling place them, a label group reads their label."""
+    return MERGE_ISOLATED_NODES and strategy_name.upper() in _MERGING_STRATEGIES
+
+
+def residual_group(graph: nx.DiGraph, community_map: CommunityMap, strategy_name: str) -> tuple[int | None, int]:
+    """``(id of the residual group, its number of channels)`` in a partition of ``graph`` by ``strategy_name``:
+    the group its channels without a tie were put in, which is not a community and is not counted as one.
+    ``(None, 0)`` when the strategy keeps no such group or every channel has a tie."""
+    if not merges_isolated(strategy_name):
+        return None, 0
+    tie_less = [node_id for node_id in community_map if node_id in graph and not has_tie(graph, node_id)]
+    return (community_map[tie_less[0]], len(tie_less)) if tie_less else (None, 0)
+
+
+def identical_partitions(partitions: dict[str, CommunityMap], graph: nx.DiGraph) -> list[list[str]]:
+    """Sets of keys of ``partitions`` that are one and the same partition of the channels with a tie in ``graph``
+    (two keys or more each, in the order given). Read by the CONSENSUS strategy to say when two of its inputs
+    are one vote cast twice."""
+    nodes = [node_id for node_id in graph if has_tie(graph, node_id)]
+    seen: dict[tuple, list[str]] = {}
+    for key, community_map in partitions.items():
+        relabel: dict[Any, int] = {}
+        signature = tuple(relabel.setdefault(community_map.get(node_id), len(relabel)) for node_id in nodes)
+        seen.setdefault(signature, []).append(key)
+    return [keys for keys in seen.values() if len(keys) > 1]
 
 
 def _tied_indices(graph: nx.DiGraph, node_ids: list[str]) -> list[int]:
@@ -1938,7 +1987,8 @@ def detect_consensus(
     """Consensus partition over the other selected algorithmic strategies (Lancichinetti & Fortunato 2012).
 
     ``input_maps`` holds one :type:`CommunityMap` per consensus-eligible strategy instance
-    (see :func:`consensus_eligible`) — the partitions this run already computed. The
+    (see :func:`consensus_eligible`: the methods that look for cohesive groups, so not the SBM)
+    — the partitions this run already computed. The
     co-assignment matrix ``D_ij`` = the fraction of input partitions placing ``i`` and ``j``
     in the same community; pairs with ``D_ij ≥ threshold`` become the weighted, undirected
     *consensus graph*, which is clustered with Leiden modularity (best of :data:`LEIDEN_RUNS`
@@ -1969,7 +2019,7 @@ def detect_consensus(
     if len(input_maps) < 2:
         raise ValueError(
             "CONSENSUS needs at least two consensus-eligible input partitions "
-            "(algorithmic strategies other than KCORE) in --community-strategies."
+            "(algorithmic strategies other than KCORE, SBM and LEIDEN_TEMPORAL) in --community-strategies."
         )
     node_ids, node_id_map = _node_id_index(graph)
     n_partitions = len(input_maps)

@@ -263,6 +263,18 @@ def _fit_summary_text(fit: dict[str, Any], *, unit: str = "channels") -> str:
     return text
 
 
+def _groups_text(strategy_name: str, community_map: dict, detected_on: nx.DiGraph) -> str:
+    """How many groups a partition holds, for the run log: ``12 communities + 11 channels without a tie``, or
+    ``27 blocks`` for the block model. The residual group of the channels without a tie is not a community
+    (:func:`community.residual_group`) and is counted apart."""
+    residual, tie_less = community.residual_group(detected_on, community_map, strategy_name)
+    groups = len(set(community_map.values()) - {residual})
+    text = f"{groups} {community.group_noun(strategy_name, groups)}"
+    if tie_less:
+        text += f" + {tie_less} {'channel' if tie_less == 1 else 'channels'} without a tie"
+    return text
+
+
 def _date_window_filter(start_date: datetime.date | None, end_date: datetime.date | None) -> dict[str, Any]:
     """Build ORM filter kwargs for ``Message.date`` from the export window.
 
@@ -1616,14 +1628,14 @@ class Command(BaseCommand):
                 "--interest-structural requires at least one community strategy in --community-strategies."
             )
         # CONSENSUS aggregates the other algorithmic partitions — fail up-front when fewer than two
-        # eligible inputs are selected, mirroring detect_consensus (KCORE, LEIDEN_TEMPORAL, and the
+        # eligible inputs are selected, mirroring detect_consensus (KCORE, SBM, LEIDEN_TEMPORAL, and the
         # manual label-group partitions don't count; neither does another CONSENSUS instance).
         if any(i.name == "CONSENSUS" for i in communities_strategy):
             eligible = [i for i in communities_strategy if community.consensus_eligible(i.name)]
             if len(eligible) < 2:
                 raise CommandError(
                     "CONSENSUS needs at least two consensus-eligible input strategies in "
-                    "--community-strategies (algorithmic strategies other than KCORE and "
+                    "--community-strategies (algorithmic strategies other than KCORE, SBM and "
                     f"LEIDEN_TEMPORAL; currently: {len(eligible)})."
                 )
         weights_error = community.sbm_weights_error(communities_strategy, edge_weight_strategy)
@@ -1783,7 +1795,7 @@ class Command(BaseCommand):
             community.write_assignment_stability(graph, channel_dict, instance.key, stability, fit)
             community.apply_to_graph(graph, channel_dict, community_map, community_palette, instance)
             strategy_results[instance.key] = (community_map, community_palette)
-            n_communities = len(set(community_map.values()))
+            groups = _groups_text(instance.name, community_map, detect_on)
             note = ""
             if instance.name == "LEIDEN_CPM":
                 # Same γ detect() used: explicit, else the density of the graph it ran on.
@@ -1794,7 +1806,7 @@ class Command(BaseCommand):
                     resolutions_out[instance.key] = gamma
             elif fit:
                 note = f" ({_fit_note(fit)[2:]})"
-            self.stdout.write(f"{n_communities} communities{note}")
+            self.stdout.write(f"{groups}{note}")
             self.stdout.flush()
         for instance in temporal_instances:
             entry = (temporal_results or {}).get(instance.key)
@@ -1858,13 +1870,26 @@ class Command(BaseCommand):
                 )
             except ValueError as e:
                 raise CommandError(str(e)) from e
+            # Two inputs that are one and the same partition are one vote cast twice: say so, here and in the
+            # fit summary (summary.json community_fits, PARAMETERS.md), and leave the choice of inputs to the analyst.
+            labels = {inst.key: inst.label for inst in direct}
+            same = [[labels[key] for key in keys] for keys in community.identical_partitions(input_maps, detect_on)]
+            if same:
+                fit["identical_inputs"] = same
             if fit and fits_out is not None:
                 fits_out[instance.key] = fit
             community.write_assignment_stability(graph, channel_dict, instance.key, stability, fit)
             community.apply_to_graph(graph, channel_dict, community_map, community_palette, instance)
             strategy_results[instance.key] = (community_map, community_palette)
-            n_communities = len(set(community_map.values()))
-            self.stdout.write(f"{n_communities} communities (from {len(input_maps)} partitions)")
+            groups = _groups_text(instance.name, community_map, detect_on)
+            self.stdout.write(f"{groups} (from {len(input_maps)} partitions)")
+            for names in same:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"  {' and '.join(names)} are the same partition here: in the consensus they count as "
+                        f"{len(names)} inputs"
+                    )
+                )
             self.stdout.flush()
         community.apply_edge_colors(graph, edge_list, channel_dict)
         return strategy_results, detection_graph

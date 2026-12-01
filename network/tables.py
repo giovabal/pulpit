@@ -9,7 +9,7 @@ from django.conf import settings
 from django.template.loader import render_to_string
 
 from network import label_mixing, mrqap, pages
-from network.community import labelgroup_display_labels, strategy_display_label
+from network.community import canonical_strategy_key, labelgroup_display_labels, strategy_display_label
 from network.community_stats import (
     MODULARITY_SIGNIFICANCE_KEYS,
     PARTITION_COMPARISON_METRICS,
@@ -333,6 +333,34 @@ def write_network_table_html(
     )
 
 
+#: Columns of the community workbook's ``Communities`` sheet.
+COMMUNITY_SHEET_HEADERS = [
+    "Method",
+    "Community",
+    "Colour",
+    "Channels",
+    "Internal ties",
+    "External ties",
+    "Ties received",
+    "Ties sent",
+    "Citation balance",
+    "Cohesion",
+    "E-I index",
+    "Internal density",
+    "Reciprocity",
+    "Mean clustering",
+    "Mean path length",
+    "Diameter",
+    "Modularity contribution",
+    "Stability",
+    "Without ties",
+    "Members",
+]
+#: Columns of the community workbook's ``Group flows`` sheet: who cites whom between the groups of each
+#: detected partition, against what the channels' degrees give by chance.
+GROUP_FLOW_HEADERS = ["Method", "From group", "To group", "Ties", "Expected ties", "Ratio to expected"]
+#: A pair of groups without a tie is listed in that sheet only when chance gives it at least this many.
+FLOW_LISTING_MIN_EXPECTED = 1.0
 #: Columns of the network workbook's ``Modularity`` sheet.
 MODULARITY_SHEET_HEADERS = [
     "Method",
@@ -626,23 +654,6 @@ def write_community_table_xlsx(
     year_data: "list[tuple[int, CommunityTableData]] | None" = None,
 ) -> None:
     """community_table.xlsx: one row per community of every grouping method (and period), in one sheet."""
-    headers = [
-        "Method",
-        "Community",
-        "Colour",
-        "Channels",
-        "Internal ties",
-        "External ties",
-        "E-I index",
-        "Internal density",
-        "Reciprocity",
-        "Mean clustering",
-        "Mean path length",
-        "Diameter",
-        "Modularity contribution",
-        "Stability",
-        "Members",
-    ]
 
     def _rows(ctd: CommunityTableData) -> list[list[Any]]:
         rows = []
@@ -661,6 +672,10 @@ def write_community_table_xlsx(
                         entry["node_count"],
                         metrics["internal_edges"],
                         metrics["external_edges"],
+                        metrics.get("ties_received"),
+                        metrics.get("ties_sent"),
+                        metrics.get("citation_balance"),
+                        metrics.get("cohesion"),
                         metrics.get("ei_index"),
                         metrics["density"],
                         metrics["reciprocity"],
@@ -669,15 +684,41 @@ def write_community_table_xlsx(
                         metrics["diameter"],
                         metrics.get("modularity_contribution"),
                         metrics.get("stability"),
+                        bool(entry.get("residual")),
                         ", ".join(c["label"] for c in entry.get("channels", [])),
                     ]
                 )
         return rows
 
+    def _flow_rows(ctd: CommunityTableData) -> list[list[Any]]:
+        """One row per ordered pair of groups of a detected partition that holds a tie or that chance gives at
+        least :data:`FLOW_LISTING_MIN_EXPECTED` ties: the many empty pairs of small groups are left out."""
+        rows = []
+        for strategy_key in strategies:
+            flows = (ctd["strategies"].get(strategy_key) or {}).get("flows")
+            if not flows:
+                continue
+            names = [community_value(label, strategy_key) for label in flows["labels"]]
+            for source, observed_row, expected_row in zip(names, flows["observed"], flows["expected"], strict=True):
+                for target, observed, expected in zip(names, observed_row, expected_row, strict=True):
+                    if not observed and expected < FLOW_LISTING_MIN_EXPECTED:
+                        continue
+                    rows.append(
+                        [
+                            strategy_display_label(strategy_key),
+                            source,
+                            target,
+                            observed,
+                            expected,
+                            round(observed / expected, 4) if expected > 0 else None,
+                        ]
+                    )
+        return rows
+
     wb = _new_workbook(project_title)
-    ws = _table_sheet(
-        wb, "Communities", headers, [(p, _rows(ctd)) for p, ctd in _scopes(community_table_data, year_data)]
-    )
+    scopes = _scopes(community_table_data, year_data)
+    ws = _table_sheet(wb, "Communities", COMMUNITY_SHEET_HEADERS, [(p, _rows(ctd)) for p, ctd in scopes])
+    _table_sheet(wb, "Group flows", GROUP_FLOW_HEADERS, [(p, _flow_rows(ctd)) for p, ctd in scopes])
     # The Colour cell shows the community's colour on the map.
     colour_col = list(next(ws.iter_rows(min_row=1, max_row=1, values_only=True))).index("Colour") + 1
     for (cell,) in ws.iter_rows(min_row=2, min_col=colour_col, max_col=colour_col):
@@ -714,6 +755,7 @@ def write_community_metrics_json(
                     "node_count": row["node_count"],
                     "metrics": row["metrics"],
                     "channels": row.get("channels", []),
+                    **({"residual": True} if row.get("residual") else {}),
                 }
             )
         strategy_entry = communities_file["strategies"].get(strategy_key)
@@ -725,6 +767,10 @@ def write_community_metrics_json(
                 strategy_entry[key] = entry.get(key)
             if entry.get("fit"):
                 strategy_entry["fit"] = entry["fit"]
+            # The group-to-group flows are drawn on the page for the block model only, whose blocks are read
+            # by who cites whom; the workbook's Group flows sheet holds them for every detected partition.
+            if entry.get("flows") and canonical_strategy_key(strategy_key) == "sbm":
+                strategy_entry["flows"] = entry["flows"]
             icr = entry.get("inter_community_edge_ratio")
             strategy_entry["inter_community_edge_ratio"] = round(icr, 6) if icr is not None else None
             mei = entry.get("mean_ei_index")

@@ -462,6 +462,7 @@ TABLES: tuple[tuple[str, str, str], ...] = (
     ("network_table.xlsx", "MRQAP models", "mrqap_models"),
     ("network_table.xlsx", "MRQAP coefficients", "mrqap_coefficients"),
     ("community_table.xlsx", "Communities", "communities"),
+    ("community_table.xlsx", "Group flows", "group_flows"),
     ("robustness_table.xlsx", "Summary", "robustness_summary"),
     ("robustness_table.xlsx", "Curves", "robustness_curves"),
     ("robustness_table.xlsx", "Efficiency", "robustness_efficiency"),
@@ -764,6 +765,43 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (
             r"reciprocity",
             "Share of the ties inside the community that are returned (channels that are only cited left out).",
+        ),
+        (
+            r"ties_received",
+            "Ties to the community's channels from channels outside it (self-citations never counted).",
+        ),
+        (r"ties_sent", "Ties from the community's channels to channels outside it."),
+        (
+            r"citation_balance",
+            "(Ties received − ties sent) / (ties received + ties sent): +1 for a group the others cite and that "
+            "cites nobody outside, −1 for one that only cites others, 0 when the two balance. Empty without a "
+            "tie across the group's boundary.",
+        ),
+        (
+            r"cohesion",
+            "Ties inside the group divided by the ties inside that its channels' in- and out-degrees give by "
+            "chance (ties sent by them × ties received by them / all ties): above 1 the group is more tied "
+            "within than chance makes it, at or below 1 it is not a cohesive group, whatever the method calls it.",
+        ),
+        (
+            r"without_ties",
+            "1 for the group a detection method puts its channels without a tie in: not a community, and not "
+            "counted as one.",
+        ),
+    ),
+    "group_flows": (
+        (r"from_group", "The group whose channels cite: its number under the method."),
+        (r"to_group", "The group whose channels are cited."),
+        (r"ties", "Ties from the channels of the first group to those of the second (a tie counts once)."),
+        (
+            r"expected_ties",
+            "Ties that chance gives the pair: ties sent by the first group's channels × ties received by the "
+            "second's / all ties.",
+        ),
+        (
+            r"ratio_to_expected",
+            "Ties divided by expected ties: above 1 the first group cites the second more than their degrees "
+            "give, below 1 less. No test goes with it: the groups were found on these same ties.",
         ),
     ),
     "robustness_summary": (
@@ -1559,6 +1597,11 @@ SHEETS: dict[tuple[str, str], str] = {
     ("network_table.xlsx", "MRQAP models"): "The dyadic regression models: fit and size.",
     ("network_table.xlsx", "MRQAP coefficients"): "The dyadic regression coefficients, with permutation p-values.",
     ("community_table.xlsx", "Communities"): "One row per community of every grouping method.",
+    (
+        "community_table.xlsx",
+        "Group flows",
+    ): "Who cites whom between the groups of each detection method, against what the channels' degrees give by "
+    "chance: one row per ordered pair of groups holding a tie, or to which chance gives at least one.",
     (
         "robustness_table.xlsx",
         "Summary",
