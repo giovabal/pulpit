@@ -12,7 +12,7 @@ from django.utils.text import slugify
 
 from network.parameters import FixedParameter
 from network.tokens import TokenInstance, TokenParam, TokenSpec, base_keys_for, canonical_key, parse_tokens
-from network.utils import has_tie, tie_weight_key, to_undirected_sum
+from network.utils import COMMUNITY_FITS_KEY, has_tie, tie_weight_key, to_undirected_sum
 from webapp.models import Label, LabelGroup
 from webapp.utils.colors import (
     DEFAULT_FALLBACK_COLOR,
@@ -1259,10 +1259,17 @@ class AssignmentStability:
     other fits that put it in the community reported for it. ``communities`` maps each reported community (its
     final id) to its stability: its mean Jaccard similarity with the most similar community of each other fit.
     Both stay empty for a deterministic strategy or a single fit.
+
+    ``fit_nodes`` and ``fits`` keep the other fits themselves: the compared channel ids and, per fit, its community
+    labels in that order (labels mean nothing across fits). They let a figure read off the reported partition be
+    read again off each fit — the role stability of ``MODULEROLE`` — and reach the graph through
+    :func:`write_assignment_stability`.
     """
 
     channels: dict[str, float] = field(default_factory=dict)
     communities: dict[int, float] = field(default_factory=dict)
+    fit_nodes: list[str] = field(default_factory=list)
+    fits: list[list[Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -1271,7 +1278,8 @@ class _FitAgreement:
 
     ``stability`` is the mean Adjusted Rand Index of the fits to the reported partition (``None`` without a fit),
     ``identical`` the number of fits equal to it; ``channel`` and ``community`` hold, per compared position, the
-    two figures of :func:`_assignment_stability` (empty without a fit).
+    two figures of :func:`_assignment_stability` (empty without a fit), and ``fits`` each fit's labels at those
+    positions.
     """
 
     positions: list[int]
@@ -1279,6 +1287,7 @@ class _FitAgreement:
     identical: int = 0
     channel: list[float] = field(default_factory=list)
     community: list[float] = field(default_factory=list)
+    fits: list[list[Any]] = field(default_factory=list)
 
 
 def _assignment_stability(reported: Sequence[Any], fits: Sequence[Sequence[Any]]) -> tuple[list[float], list[float]]:
@@ -1341,6 +1350,7 @@ def _agreement(reported: Any, fits: "list[Any]", compare_on: "list[int] | None")
         identical=sum(1 for score in scores if score >= 1.0 - 1e-12),
         channel=channel,
         community=community,
+        fits=others,
     )
 
 
@@ -1457,6 +1467,8 @@ def _publish_stability(
             continue
         stability_out.channels[node_id] = round(share, 4)
         stability_out.communities.setdefault(community_map[node_id], round(community_share, 4))
+    stability_out.fit_nodes = [node_ids[position] for position in agreement.positions]
+    stability_out.fits = agreement.fits
 
 
 def _best_leiden_membership(
@@ -2204,6 +2216,8 @@ def detect_leiden_temporal(
         for year, ids, period_agreement in zip(years, slice_ids, within, strict=True):
             for node_id, share in zip(ids, period_agreement.channel, strict=True):
                 stability_out[year].channels[node_id] = round(share, 4)
+            stability_out[year].fit_nodes = list(ids)
+            stability_out[year].fits = period_agreement.fits
 
     # A community that never holds two channels in any period is a channel alone throughout: no palette colour.
     grouped = {
@@ -2836,10 +2850,17 @@ def write_assignment_stability(
     Each channel's assignment stability rides on the node data like a measure column, under
     :func:`assignment_stability_key`; each community's stability and the fit summary go to
     ``graph.graph[COMMUNITY_STABILITY_KEY][strategy_key]`` as ``{"communities": {id: value}, "fit": {…}}`` for
-    the community table. No-op without per-channel figures (a deterministic strategy, a single fit).
+    the community table. The other fits' partitions go to ``graph.graph[COMMUNITY_FITS_KEY][strategy_key]`` as
+    ``{"nodes": [channel ids], "fits": [labels per fit]}`` (:func:`network.utils.fit_partitions` reads them back). No-op
+    without per-channel figures (a deterministic strategy, a single fit).
     """
     if stability is None or not stability.channels:
         return
+    if stability.fits:
+        graph.graph.setdefault(COMMUNITY_FITS_KEY, {})[strategy_key] = {
+            "nodes": list(stability.fit_nodes),
+            "fits": stability.fits,
+        }
     key = assignment_stability_key(strategy_key)
     for node_id, value in stability.channels.items():
         if node_id in graph.nodes:

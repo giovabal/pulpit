@@ -1021,6 +1021,7 @@ def write_summary_json(
     community_resolutions: dict[str, Any] | None = None,
     community_fits: dict[str, Any] | None = None,
     homophily: list[dict[str, Any]] | None = None,
+    module_roles: dict[str, Any] | None = None,
     image_copies: int | None = None,
     message_span: tuple[str, str] | None = None,
     selection_criteria: str = "",
@@ -1056,6 +1057,11 @@ def write_summary_json(
     ``worst`` objective value, ``stability`` (mean Adjusted Rand Index of the other fits to the reported
     partition) and ``identical_share``; LEIDEN_TEMPORAL's adds the absolute ``interslice_weight``. The
     per-year summaries travel in each ``data/timeline.json`` entry.
+    ``module_roles`` — per ``MODULEROLE`` instance (its token with the basis resolved), the full-range count of
+    each role and of the firm ones (``measures.apply_module_role``'s ``summary_out``): ``channels``, ``firm``,
+    ``fits`` (the basis's other fits the roles were read under, 0 for a label group), ``firm_at``, ``roles``
+    ``{role: {channels, firm}}`` and, under a label-group basis, ``inside_share`` ``{tested, above, below,
+    alpha}``. ``{}`` when the measure was not computed.
     ``homophily`` — per partition label group, the headline label-mixing tests of the full range
     (nominal assortativity on ties and citations, E-I over labelled ties, each with its label-permutation
     null mean, z and p; ``network.label_mixing``); ``[]`` when the HOMOPHILY group was not computed.
@@ -1159,6 +1165,7 @@ def write_summary_json(
         "image_copies": image_copies,
         "community_resolutions": community_resolutions or {},
         "community_fits": community_fits or {},
+        "module_roles": module_roles or {},
         "homophily": homophily or [],
         "options": opts,
     }

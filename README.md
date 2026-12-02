@@ -159,7 +159,7 @@ Each channel receives a score for up to 12 measures. All can be used to size nod
 | [Burt's constraint](docs/network-measures.md#burts-constraint) | Structural hole brokers — the only bridges between otherwise disconnected groups |
 | [Local clustering](docs/network-measures.md#local-clustering) | Whether the channel's immediate contacts also cite each other — a tight mutual-amplification neighbourhood vs. an open star of independent sources (Fagiolo 2007) |
 | [Reciprocity](docs/network-measures.md#reciprocity) | The share of a channel's citation partners that cite it back — two-way alliances vs. one-way audience (Garlaschelli & Loffredo 2004) |
-| [Within-module role](docs/network-measures.md#within-module-role) | Within-community hub vs. cross-community connector — within-module z, the participation coefficient, and the Guimerà-Amaral role label |
+| [Within-module role](docs/network-measures.md#within-module-role) | Within-community hub vs. cross-community connector — within-module z, the participation coefficient and the Guimerà-Amaral role label, with the inside share and how firm each role is |
 
 **Content and dynamics**
 

@@ -60,6 +60,8 @@ More seeds do not make the best fit unique. On a real corpus of 388 channels, th
 
 On the corpus above, directed Leiden settled 340 of the 377 channels with a tie; one community of 31 channels had stability 1.00, one of 8 channels 0.50.
 
+The same fits are read once more by the [within-module role](network-measures.md#within-module-role): a channel's role is computed again under the partition of each fit, and its *role stability* is the share of the fits that give the role reported for it.
+
 With `refine=MCMC` the stabilities are measured against the posterior partition, and the confidence column stays beside them. The two answer different questions: the sampler starts from the best fit and explores around it, so its confidence does not see a second answer of nearly equal description length; the independent fits do.
 
 `LEIDEN_TEMPORAL` gives its stabilities per period, and its fits are compared twice: within each period, and across the periods with the communities' identities included. A channel's assignment stability is the within-period one; a community's stability covers all the periods it spans. Its full-range column, a summary of the periods, has none. See [Leiden temporal](#leiden-temporal).

@@ -10,7 +10,15 @@ from unittest import mock
 from django.core.management.base import CommandError, OutputWrapper
 from django.test import TestCase
 
-from network import community, community_stats, data_dictionary, exporter, parameters, tables
+from network import (
+    community,
+    community_stats,
+    data_dictionary,
+    exporter,
+    measures as measures_module,
+    parameters,
+    tables,
+)
 from network.community import parse_strategies
 from network.graph_builder import build_graph
 from network.management.commands.structural_analysis import (
@@ -19,14 +27,15 @@ from network.management.commands.structural_analysis import (
     _groups_text,
     _resolve_community_basis,
 )
-from network.measures import parse_measures
+from network.measures import _centrality as centrality, canonical_measure_key, parse_measures
 from network.measures._base import compute_neighbour_community_participation
 from network.measures._centrality import apply_in_degree_centrality, apply_module_role, apply_out_degree_centrality
 from network.robustness.null_model import (
     MUTUAL_WEIGHT_CLASSES,
+    bh_adjust,
     rewire_profile_preserving,
 )
-from network.utils import has_tie
+from network.utils import COMMUNITY_FITS_KEY, fit_partitions, has_tie
 from webapp.models import Message, MessagePicture, MessageVideo
 from webapp.test_helpers import make_channel, make_label
 
@@ -1117,6 +1126,225 @@ class ModuleRoleEdgeTests(TestCase):
         apply_out_degree_centrality(graph_data, graph)
         self.assertEqual(graph_data["nodes"][0]["in_degree_centrality"], 0.0)
         self.assertEqual(graph_data["nodes"][0]["out_degree_centrality"], 0.0)
+
+
+def bridged_groups() -> tuple[nx.DiGraph, dict]:
+    """Two groups of four channels, each a ring, joined by the ties of ``a1`` to ``b1`` and ``b2``; ``lone``
+    cites nobody. Returns the graph, its node data carrying the two groups as partition ``basis``, and the map."""
+    graph = nx.DiGraph()
+    groups = {"1": ["a1", "a2", "a3", "a4"], "2": ["b1", "b2", "b3", "b4"]}
+    for members in groups.values():
+        for source, target in zip(members, members[1:] + members[:1], strict=True):
+            graph.add_edge(source, target, weight=1.0)
+    graph.add_edge("a1", "b1", weight=1.0)
+    graph.add_edge("b2", "a1", weight=1.0)
+    graph.add_node("lone")
+    partition = {node: group for group, members in groups.items() for node in members} | {"lone": "1"}
+    for node, group in partition.items():
+        graph.nodes[node]["data"] = {"communities": {"basis": group}}
+    return graph, partition
+
+
+def role_rows(graph: nx.DiGraph, key: str = "basis", **kwargs) -> tuple[dict, list]:
+    graph_data: dict = {"nodes": [{"id": node} for node in graph], "edges": []}
+    labels = apply_module_role(graph_data, graph, key, **kwargs)
+    return {node["id"]: node for node in graph_data["nodes"]}, labels
+
+
+class RoleFirmnessTests(TestCase):
+    """What a role rests on: the inside share, the other fits of the basis, any one neighbour."""
+
+    def test_the_detectors_leave_their_other_fits_on_the_graph(self) -> None:
+        graph = two_blocs_and_leftovers()
+        channel_dict = {node: {"data": {}} for node in graph}
+        stability, fit = community.AssignmentStability(), {}
+        with mock.patch.object(community, "LEIDEN_RUNS", 5):
+            community.detect_leiden(graph, "viridis", diagnostics_out=fit, stability_out=stability)
+        community.write_assignment_stability(graph, channel_dict, "leiden", stability, fit)
+        fits = fit_partitions(graph, "leiden")
+        self.assertEqual(len(fits), 4)  # every fit but the reported one
+        self.assertTrue(all(sorted(partition) == list("abcdef") for partition in fits))  # the channels with a tie
+        self.assertEqual(fit_partitions(graph, "kcore"), [])
+
+    def test_the_temporal_detector_leaves_each_period_its_fits(self) -> None:
+        periods = {"2023": two_blocs_and_leftovers(), "2024": two_blocs_and_leftovers()}
+        stability: dict = {}
+        with mock.patch.object(community, "LEIDEN_RUNS", 4):
+            community.detect_leiden_temporal(periods, "viridis", 0.5, 1.0, stability_out=stability)
+        for key, graph in periods.items():
+            self.assertEqual(sorted(stability[key].fit_nodes), sorted(graph), key)
+            self.assertEqual([len(labels) for labels in stability[key].fits], [len(graph)] * 3, key)
+
+    def test_role_stability_is_the_share_of_the_fits_giving_the_role(self) -> None:
+        graph, partition = bridged_groups()
+        tied = [node for node in partition if node != "lone"]
+        same = [partition[node] for node in tied]
+        renamed = ["x" if group == "1" else "y" for group in same]  # the reported partition under other labels
+        merged = ["one"] * len(tied)  # a fit that sees a single group: nobody bridges anything
+        graph.graph[COMMUNITY_FITS_KEY] = {"basis": {"nodes": tied, "fits": [same, renamed, renamed, merged]}}
+        rows, labels = role_rows(graph)
+        self.assertIn(("role_stability", "Role stability"), labels)
+        # a1 has two neighbours in each group: Peripheral, and Ultra-peripheral in the merged fit.
+        self.assertEqual((rows["a1"]["module_role"], rows["a1"]["role_stability"]), ("Peripheral", 0.75))
+        # a3 has both its neighbours inside under every fit.
+        self.assertEqual((rows["a3"]["module_role"], rows["a3"]["role_stability"]), ("Ultra-peripheral", 1.0))
+        self.assertIsNone(rows["lone"]["role_stability"])
+
+    def test_a_channel_outside_the_fits_keeps_its_reported_group(self) -> None:
+        # b2 was not among the channels the fits were compared on (no tie in the graph the detection ran on):
+        # under each fit it stays where it is reported, so a1's two neighbours of group 2 fall in two groups.
+        graph, partition = bridged_groups()
+        tied = [node for node in partition if node not in ("lone", "b2")]
+        graph.graph[COMMUNITY_FITS_KEY] = {"basis": {"nodes": tied, "fits": [[partition[node] for node in tied]]}}
+        rows, _labels = role_rows(graph)
+        self.assertEqual(rows["a3"]["role_stability"], 1.0)
+        self.assertEqual(rows["a1"]["role_stability"], 0.0)  # 2 / 1 / 1 over three groups: P = 0.625, a Connector
+
+    def test_no_stability_column_without_fits(self) -> None:
+        graph, _partition = bridged_groups()
+        rows, labels = role_rows(graph)
+        self.assertEqual(
+            [key for key, _label in labels],
+            ["within_module_z", "participation", "participation_weighted", "inside_share", "role_leave_one_out"],
+        )
+        self.assertNotIn("role_stability", rows["a1"])
+        self.assertNotIn("inside_share_q", rows["a1"])
+
+    def test_one_neighbour_less_is_the_tie_removed_from_the_graph(self) -> None:
+        # Against the definition itself: take the tie out of the graph, read the role again.
+        for seed in range(6):
+            graph = nx.relabel_nodes(nx.gnm_random_graph(40, 110, seed=seed, directed=True), str)
+            graph.add_edge("0", "leaf")  # a channel with a single neighbour
+            rng = np.random.default_rng(seed)
+            partition = {node: str(rng.integers(0, 4)) for node in graph}
+            for node in ("3", "7"):
+                del partition[node]  # channels holding no group
+            graph.graph["dead_leaves"] = frozenset({"5"})
+            for node, group in partition.items():
+                graph.nodes[node]["data"] = {"communities": {"basis": group}}
+            rows, _labels = role_rows(graph)
+            censored = frozenset({"5"})
+            for node, row in rows.items():
+                if row["module_role"] is None:
+                    self.assertIsNone(row["role_leave_one_out"], (seed, node))
+                    continue
+                neighbours = centrality._neighbour_map(graph)[node]
+                kept = 0
+                for neighbour in neighbours:
+                    without = graph.copy()
+                    without.remove_edges_from([(node, neighbour), (neighbour, node)])
+                    roles = centrality._standings(centrality._neighbour_map(without), partition, censored).roles
+                    kept += roles.get(node) == row["module_role"]
+                self.assertEqual(row["role_leave_one_out"], round(kept / len(neighbours), 4), (seed, node))
+            self.assertEqual(rows["leaf"]["role_leave_one_out"], 0.0)
+
+    def test_the_inside_share_says_where_the_neighbours_are(self) -> None:
+        graph, _partition = bridged_groups()
+        rows, _labels = role_rows(graph)
+        self.assertEqual(rows["a1"]["inside_share"], 0.5)  # a2, a4 inside; b1, b2 outside
+        self.assertEqual(rows["a3"]["inside_share"], 1.0)
+        self.assertIsNone(rows["lone"]["inside_share"])
+        # All the neighbours in one group that is not the channel's own: P = 0, and nothing inside.
+        graph.nodes["a3"]["data"]["communities"]["basis"] = "3"
+        rows, _labels = role_rows(graph)
+        self.assertEqual((rows["a3"]["participation"], rows["a3"]["inside_share"]), (0.0, 0.0))
+        self.assertEqual(rows["a3"]["module_role"], "Ultra-peripheral")
+
+    def test_a_label_group_is_tested_against_the_composition(self) -> None:
+        from scipy.stats import hypergeom
+
+        graph, partition = bridged_groups()
+        rows, labels = role_rows(graph, composition_test=True)
+        self.assertEqual(
+            [key for key, _label in labels][3:6], ["inside_share", "inside_share_expected", "inside_share_q"]
+        )
+        # Nine channels hold a label; a3's group has five (lone included), so four of the other eight share it.
+        self.assertEqual(rows["a3"]["inside_share_expected"], 0.5)
+        self.assertEqual(rows["b3"]["inside_share_expected"], round(3 / 8, 4))
+        # a3: both its neighbours inside. One tail is 6/28, the other 1: doubled, then corrected over 8 channels.
+        self.assertAlmostEqual(float(hypergeom.sf(1, 8, 4, 2)), 6 / 28)
+        p_values = {}
+        for node in rows:
+            if node == "lone":
+                continue
+            same = sum(1 for other in partition if partition[other] == partition[node]) - 1
+            neighbours = centrality._neighbour_map(graph)[node]
+            inside = sum(1 for other in neighbours if partition[other] == partition[node])
+            upper = hypergeom.sf(inside - 1, 8, same, len(neighbours))
+            lower = hypergeom.cdf(inside, 8, same, len(neighbours))
+            p_values[node] = min(1.0, 2 * min(upper, lower))
+        expected = dict(zip(p_values, bh_adjust(list(p_values.values())), strict=True))
+        for node, q in expected.items():
+            self.assertAlmostEqual(rows[node]["inside_share_q"], q, msg=node)
+        self.assertIsNone(rows["lone"]["inside_share_q"])
+
+    def test_a_dead_leaf_has_no_role_and_stays_out_of_its_group_statistics(self) -> None:
+        graph, _partition = bridged_groups()
+        graph.add_edge("a1", "a3", weight=1.0)  # a1 and a3 now have three neighbours inside, a2 and a4 two
+        rows, _labels = role_rows(graph)
+        before = rows["a2"]["within_module_z"]
+        graph.graph["dead_leaves"] = frozenset({"a3"})
+        rows, _labels = role_rows(graph)
+        for key in ("within_module_z", "participation", "inside_share", "role_leave_one_out", "module_role"):
+            self.assertIsNone(rows["a3"][key], key)
+        # It is still a neighbour of a2 and a4, but its own degree no longer enters the group's mean and SD.
+        self.assertEqual(rows["a2"]["inside_share"], 1.0)
+        self.assertNotEqual(rows["a2"]["within_module_z"], before)
+        self.assertIn("MODULEROLE", centrality._DEAD_LEAF_CENSORED_MEASURES)
+
+    def test_the_summary_counts_the_roles_and_the_firm_ones(self) -> None:
+        graph, partition = bridged_groups()
+        tied = [node for node in partition if node != "lone"]
+        same = [partition[node] for node in tied]
+        graph.graph[COMMUNITY_FITS_KEY] = {"basis": {"nodes": tied, "fits": [same, same, same, ["one"] * len(tied)]}}
+        summary: dict = {}
+        rows, _labels = role_rows(graph, summary_out=summary, composition_test=True)
+        self.assertEqual((summary["channels"], summary["fits"], summary["firm_at"]), (8, 4, 0.75))
+        counted = {role: sum(1 for row in rows.values() if row["module_role"] == role) for role in summary["roles"]}
+        self.assertEqual({role: entry["channels"] for role, entry in summary["roles"].items()}, counted)
+        firm = sum(
+            1
+            for row in rows.values()
+            if row["module_role"] and row["role_leave_one_out"] == 1.0 and row["role_stability"] >= 0.75
+        )
+        self.assertEqual(summary["firm"], firm)
+        self.assertEqual(summary["firm"], sum(entry["firm"] for entry in summary["roles"].values()))
+        self.assertEqual(summary["inside_share"]["tested"], 8)
+        self.assertEqual(centrality.ROLE_FIRM_STABILITY, community.SETTLED_STABILITY)
+
+    def test_the_new_columns_keep_their_names_under_a_basis(self) -> None:
+        for base in ("inside_share", "inside_share_expected", "inside_share_q", "role_stability", "role_leave_one_out"):
+            self.assertEqual(canonical_measure_key(f"{base}_basis_labelgroup2"), base)
+
+    def test_the_command_tests_a_label_group_only_and_records_the_roles(self) -> None:
+        graph, _partition = bridged_groups()
+        for data in dict(graph.nodes(data="data")).values():
+            data["communities"]["labelgroup7"] = data["communities"]["basis"]
+        graph_data: dict = {"nodes": [{"id": node} for node in graph], "edges": []}
+        channel_dict = {node: {"data": graph.nodes[node]["data"]} for node in graph}
+        out, notes, roles = io.StringIO(), {}, {}
+        strategies = [mock.Mock(key="basis", label="Basis"), mock.Mock(key="labelgroup7", label="Guild")]
+        with mock.patch.object(measures_module, "apply_base_node_measures", return_value=[]):
+            Command(stdout=out)._compute_measures(
+                graph,
+                graph_data,
+                channel_dict,
+                parse_measures(["MODULEROLE(basis=LABELGROUP7)"]),
+                None,
+                None,
+                False,
+                False,
+                strategy_instances=strategies,
+                notes_out=notes,
+                roles_out=roles,
+            )
+        self.assertEqual(list(roles), ["MODULEROLE(basis=LABELGROUP7)"])
+        self.assertIn("inside_share", roles["MODULEROLE(basis=LABELGROUP7)"])
+        self.assertIn("roles firm (the same without any one neighbour)", out.getvalue())
+        self.assertIn("inside share above the composition's for", notes["MODULEROLE(basis=LABELGROUP7)"])
+        node = next(node for node in graph_data["nodes"] if node["id"] == "a1")
+        self.assertIn("inside_share_q_basis_labelgroup7", node)
+        self.assertIn("role_leave_one_out_basis_labelgroup7", node)
 
 
 class CopiedPostTests(TestCase):

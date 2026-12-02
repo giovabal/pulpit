@@ -1,10 +1,13 @@
 import logging
-from math import isnan
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from math import isnan, sqrt
 from typing import Any
 
 from network.measures._base import PARTICIPATION_WEIGHT, apply_measure, compute_neighbour_community_participation
 from network.parameters import FixedParameter
-from network.utils import GraphData, dead_leaf_ids, without_self_loops
+from network.utils import GraphData, dead_leaf_ids, fit_partitions, without_self_loops
 
 import networkx as nx
 import numpy as np
@@ -53,10 +56,43 @@ GA_P_CONNECTOR = 0.80
 #: Hub participation upper bounds: provincial hub ≤ 0.30 < connector hub ≤ 0.75 < kinless hub.
 GA_P_PROVINCIAL_HUB = 0.30
 GA_P_CONNECTOR_HUB = 0.75
-#: Delta degrees of freedom of the within-module degree standard deviation: 0 = population SD (NumPy default).
+#: The seven roles, in the order of Guimerà & Amaral's regions (non-hubs by rising participation, then hubs).
+GA_ROLES = (
+    "Ultra-peripheral",
+    "Peripheral",
+    "Connector",
+    "Kinless",
+    "Provincial hub",
+    "Connector hub",
+    "Kinless hub",
+)
+#: Delta degrees of freedom of the within-module degree standard deviation: 0 = population SD.
 MODULE_Z_STD_DDOF = 0
-#: Decimal places the within-module z-score and participation coefficient are reported to (roles use exact values).
+#: Decimal places the within-module z-score, the participation coefficient and the figures beside them are
+#: reported to (the role is read from z and P as reported).
 MODULE_ROLE_DECIMALS = 4
+#: Share of the basis's other fits that must give a channel its reported role for the role to count as firm: the
+#: threshold at which a channel's community counts as settled (``network.community.SETTLED_STABILITY``).
+ROLE_FIRM_STABILITY = 0.75
+#: How a role is checked against the other fits of its basis.
+ROLE_STABILITY_RULE = (
+    "the role is read again under the partition of each of the basis's other seeded fits; the share of them "
+    "that give the reported role"
+)
+#: How a role is checked against the loss of one tie.
+ROLE_ONE_LESS_RULE = (
+    "each neighbour in turn is taken away (the tie in both directions, the partition as it is) and the role read "
+    "again; the share of the neighbours without which the role is the same, 0 for a channel with one neighbour"
+)
+#: What the inside share is, and what it is compared with under a label-group basis.
+INSIDE_SHARE_RULE = (
+    "neighbours in the channel's own group / its neighbours that hold a group; under a label-group basis, against "
+    "the share of the other labelled channels holding its label (labels permuted, the graph fixed: an exact "
+    "hypergeometric test, two-sided by doubling the smaller tail, Benjamini-Hochberg over the channels)"
+)
+#: q-value under which a channel's inside share counts as above or below what the composition gives, in the
+#: counts of the run log and PARAMETERS.md (the column itself carries every q).
+INSIDE_SHARE_ALPHA = 0.05
 
 
 def _censor_dead_leaves(graph: nx.DiGraph, values: dict) -> dict:
@@ -396,7 +432,222 @@ def _ga_role(z: float, participation: float) -> str:
     return "Kinless hub"
 
 
-def apply_module_role(graph_data: GraphData, graph: nx.DiGraph, strategy_key: str) -> list[tuple[str, str]]:
+def _neighbour_map(graph: nx.DiGraph) -> dict[Any, tuple[Any, ...]]:
+    """Each channel's distinct neighbours — predecessors ∪ successors, itself excluded — for the channels that
+    have at least one."""
+    neighbours: dict[Any, tuple[Any, ...]] = {}
+    for node in graph.nodes():
+        adjacent = (set(graph.predecessors(node)) | set(graph.successors(node))) - {node}
+        if adjacent:
+            neighbours[node] = tuple(adjacent)
+    return neighbours
+
+
+def _participation(counts: Mapping[Any, int]) -> float | None:
+    """Participation coefficient ``1 − Σ_c (k_c / k)²`` of a channel with ``counts[c]`` neighbours in each
+    community: ``None`` without a neighbour holding a community, 0 when they all hold one. Whole numbers up to
+    the last division, so the value does not depend on the order of the neighbours."""
+    total = sum(counts.values())
+    if total == 0:
+        return None
+    if sum(1 for count in counts.values() if count) <= 1:
+        return 0.0
+    return 1.0 - sum(count * count for count in counts.values()) / (total * total)
+
+
+def _module_z(inside: int, members: int, total: int, squares: int) -> float:
+    """z-score of a within-module degree ``inside`` in a module whose ``members`` degrees sum to ``total`` and
+    their squares to ``squares``; 0 where the degrees do not vary (one member, or all alike)."""
+    spread = members * squares - total * total  # members² × the population variance, a whole number
+    freedom = members - MODULE_Z_STD_DDOF
+    if spread <= 0 or freedom <= 0:
+        return 0.0
+    return (inside * members - total) / sqrt(spread * members / freedom)
+
+
+@dataclass
+class _Standings:
+    """Where the channels stand against one partition: what the roles are read from.
+
+    Over the channels that hold a community, have a neighbour and are not censored: ``counts`` their neighbours
+    per community, ``inside`` those in their own, ``z`` (rounded) and ``participation`` (as computed), ``roles``
+    the role or ``None`` where the participation is undefined. ``modules`` maps each community to
+    ``[members, Σ inside, Σ inside²]`` over those channels.
+    """
+
+    counts: dict[Any, Counter]
+    inside: dict[Any, int]
+    modules: dict[Any, list[int]]
+    z: dict[Any, float]
+    participation: dict[Any, float | None]
+    roles: dict[Any, str | None]
+
+
+def _standings(
+    neighbours: Mapping[Any, tuple[Any, ...]], community_map: Mapping[Any, Any], censored: frozenset = frozenset()
+) -> _Standings:
+    """The within-module z, participation and role of every channel under ``community_map``.
+
+    A channel in ``censored`` (a dead leaf) gets none and stays out of its module's mean and SD, but still
+    counts as a neighbour of the channels citing it.
+    """
+    counts: dict[Any, Counter] = {}
+    inside: dict[Any, int] = {}
+    modules: dict[Any, list[int]] = {}
+    for node, adjacent in neighbours.items():
+        module = community_map.get(node)
+        if module is None or node in censored:
+            continue
+        tally: Counter = Counter()
+        for neighbour in adjacent:
+            community = community_map.get(neighbour)
+            if community is not None:
+                tally[community] += 1
+        degree = tally[module]
+        counts[node] = tally
+        inside[node] = degree
+        sums = modules.setdefault(module, [0, 0, 0])
+        sums[0] += 1
+        sums[1] += degree
+        sums[2] += degree * degree
+    z: dict[Any, float] = {}
+    participation: dict[Any, float | None] = {}
+    roles: dict[Any, str | None] = {}
+    for node, degree in inside.items():
+        z[node] = round(_module_z(degree, *modules[community_map[node]]), MODULE_ROLE_DECIMALS)
+        participation[node] = _participation(counts[node])
+        roles[node] = (
+            None if participation[node] is None else _ga_role(z[node], round(participation[node], MODULE_ROLE_DECIMALS))
+        )
+    return _Standings(counts, inside, modules, z, participation, roles)
+
+
+def _role_stability(
+    neighbours: Mapping[Any, tuple[Any, ...]],
+    community_map: Mapping[Any, Any],
+    roles: Mapping[Any, str | None],
+    fits: list[dict[Any, Any]],
+    censored: frozenset,
+) -> dict[Any, float]:
+    """Per channel with a role, the share of ``fits`` under whose partition it has the same role.
+
+    Each fit is one of the basis's other seeded fits (:func:`network.utils.fit_partitions`), over the channels
+    the fits were compared on; a channel outside them — without a tie in the graph the detection ran on —
+    keeps its reported group, where every fit would have left it. Empty without a fit.
+    """
+    kept = dict.fromkeys((node for node, role in roles.items() if role is not None), 0)
+    if not fits or not kept:
+        return {}
+    for fit in fits:
+        partition = dict(community_map)
+        # Labels mean nothing across fits: namespaced, so that none can equal a reported group's.
+        partition.update((node, ("fit", label)) for node, label in fit.items() if node in partition)
+        fitted = _standings(neighbours, partition, censored).roles
+        for node in kept:
+            kept[node] += fitted.get(node) == roles[node]
+    return {node: round(count / len(fits), MODULE_ROLE_DECIMALS) for node, count in kept.items()}
+
+
+def _role_without(tally: Mapping[Any, int], community: Any, z: float) -> str | None:
+    """The role read from ``z`` and the participation of ``tally`` with one neighbour of ``community`` less;
+    ``None`` when no neighbour holding a community is left."""
+    total = sum(tally.values()) - 1
+    if total <= 0:
+        return None
+    groups = sum(1 for key, count in tally.items() if count - (key == community) > 0)
+    if groups <= 1:
+        participation = 0.0
+    else:
+        squares = sum(count * count for count in tally.values()) - (2 * tally[community] - 1)
+        participation = 1.0 - squares / (total * total)
+    return _ga_role(z, round(participation, MODULE_ROLE_DECIMALS))
+
+
+def _roles_one_neighbour_less(
+    neighbours: Mapping[Any, tuple[Any, ...]], community_map: Mapping[Any, Any], standings: _Standings
+) -> dict[Any, float]:
+    """Per channel with a role, the share of its neighbours without which its role would be the same.
+
+    Taking a neighbour away removes the tie between the two channels, in both directions, with the partition
+    left as it is: the channel loses one neighbour in that neighbour's community, and when the two share a
+    community both lose a within-module degree, which moves the module's mean and SD (a neighbour left without
+    any tie leaves them altogether). A channel with a single neighbour has no role without it: 0.
+    """
+    shares: dict[Any, float] = {}
+    for node, role in standings.roles.items():
+        if role is None:
+            continue
+        adjacent = neighbours[node]
+        if len(adjacent) < 2:
+            shares[node] = 0.0
+            continue
+        module = community_map[node]
+        tally = standings.counts[node]
+        degree = standings.inside[node]
+        members, total, squares = standings.modules[module]
+        elsewhere: dict[Any, bool] = {}  # a neighbour of another community changes the participation alone
+        kept = 0
+        for neighbour in adjacent:
+            community = community_map.get(neighbour)
+            if community is None:
+                kept += 1  # it counts for neither figure
+            elif community != module:
+                if community not in elsewhere:
+                    elsewhere[community] = _role_without(tally, community, standings.z[node]) == role
+                kept += elsewhere[community]
+            else:
+                n, s1, s2 = members, total - 1, squares - (2 * degree - 1)
+                other = standings.inside.get(neighbour)
+                if other is not None:  # the neighbour is in the module's statistics too
+                    if len(neighbours[neighbour]) == 1:
+                        n, s1, s2 = n - 1, s1 - other, s2 - other * other
+                    else:
+                        s1, s2 = s1 - 1, s2 - (2 * other - 1)
+                z = round(_module_z(degree - 1, n, s1, s2), MODULE_ROLE_DECIMALS)
+                kept += _role_without(tally, community, z) == role
+        shares[node] = round(kept / len(adjacent), MODULE_ROLE_DECIMALS)
+    return shares
+
+
+def _inside_share_test(
+    community_map: Mapping[Any, Any], standings: _Standings
+) -> tuple[dict[Any, float], dict[Any, float]]:
+    """Each channel's inside share against the composition of the labelled channels: ``(expected, q)``.
+
+    With the labels permuted over the channels and the graph fixed — the null of the HOMOPHILY statistics — the
+    number of a channel's neighbours that hold its own label is hypergeometric: its neighbours holding a label
+    are that many draws from the other labelled channels, of which those holding its label are the successes.
+    ``expected`` is their share; the p-value doubles the smaller tail (capped at 1), Benjamini–Hochberg over the
+    channels tested. Meant for a label-group basis: a detected partition was fitted on these very ties.
+    """
+    from network.robustness.null_model import bh_adjust
+
+    from scipy.stats import hypergeom
+
+    sizes = Counter(community_map.values())
+    population = len(community_map) - 1
+    nodes = [node for node, tally in standings.counts.items() if sum(tally.values()) > 0]
+    if population < 1 or not nodes:
+        return {}, {}
+    draws = np.array([sum(standings.counts[node].values()) for node in nodes])
+    same = np.array([sizes[community_map[node]] - 1 for node in nodes])
+    observed = np.array([standings.inside[node] for node in nodes])
+    upper = hypergeom.sf(observed - 1, population, same, draws)
+    lower = hypergeom.cdf(observed, population, same, draws)
+    p_values = np.minimum(1.0, 2.0 * np.minimum(upper, lower))
+    q_values = bh_adjust([float(p) for p in p_values])
+    expected = {node: float(count) / population for node, count in zip(nodes, same, strict=True)}
+    return expected, dict(zip(nodes, q_values, strict=True))
+
+
+def apply_module_role(
+    graph_data: GraphData,
+    graph: nx.DiGraph,
+    strategy_key: str,
+    *,
+    composition_test: bool = False,
+    summary_out: "dict[str, Any] | None" = None,
+) -> list[tuple[str, str]]:
     """Add the Guimerà & Amaral (2005) within-module role to each node, relative to the
     community partition named by ``strategy_key``.
 
@@ -424,62 +675,119 @@ def apply_module_role(graph_data: GraphData, graph: nx.DiGraph, strategy_key: st
     neighbour convention. Nodes with no community assignment (e.g. dead leaves under a
     label-group basis) and nodes with no neighbour at all receive ``None`` — an isolated
     channel holds no position inside or across modules — and isolated nodes are left out of
-    their module's degree mean and standard deviation. A channel with neighbours none of
-    which has a community (it cites only dead leaves, under a label-group basis) keeps its
-    ``z`` but gets no ``P`` and no role: the coefficient is undefined there.
+    their module's degree mean and standard deviation. So is a dead leaf under any basis
+    (:data:`DEAD_LEAF_RULE`): its neighbours are only the channels citing it, so its figures
+    would be read off half its ties; it still counts as a neighbour of those channels. A channel
+    with neighbours none of which has a community (it cites only dead leaves, under a label-group
+    basis) keeps its ``z`` but gets no ``P`` and no role: the coefficient is undefined there.
 
     The role is read from ``z`` and ``P`` as reported, rounded to ``MODULE_ROLE_DECIMALS``, so
     the label always agrees with the two numbers beside it and a value that sits exactly on
     a threshold (P = 0.62) is not pushed across it by floating-point noise.
+
+    A role is a bin on two coordinates, and many channels sit next to a boundary, so three more
+    columns say what the name rests on:
+
+    * ``inside_share`` — the channel's neighbours in its own community over its neighbours that
+      hold one: the plain figure the role names talk about (*most links within its module*),
+      which ``P`` does not give — ``P`` is 0 for a channel whose neighbours all sit in one
+      community, its own or another. With ``composition_test`` (a label-group basis)
+      ``inside_share_expected`` is what the composition of the labelled channels gives and
+      ``inside_share_q`` the test of the difference (:func:`_inside_share_test`).
+    * ``role_stability`` — the share of the basis's other seeded fits under which the channel
+      has the same role (:func:`_role_stability`); only where the basis left its fits on the
+      graph (``network.utils.fit_partitions``), so not for a label group.
+    * ``role_leave_one_out`` — the share of the channel's neighbours without which its role
+      would be the same (:func:`_roles_one_neighbour_less`).
+
+    ``summary_out`` receives the count of each role and how many of them are *firm* — the same
+    without any one neighbour and, where the basis has fits, under at least
+    :data:`ROLE_FIRM_STABILITY` of them — and, with ``composition_test``, how many channels'
+    inside share is above or below the composition's at :data:`INSIDE_SHARE_ALPHA`.
     """
     community_map: dict[str, str] = {
         node_id: node_data["communities"][strategy_key]
         for node_id, node_data in graph.nodes(data="data")
         if node_data and strategy_key in (node_data.get("communities") or {})
     }
-    module_degree: dict[str, int] = {}
-    for node in graph.nodes():
-        module = community_map.get(node)
-        if module is None:
-            continue
-        neighbours = (set(graph.predecessors(node)) | set(graph.successors(node))) - {node}
-        if not neighbours:
-            continue  # isolated: no role, and kept out of its module's degree statistics
-        module_degree[node] = sum(1 for nb in neighbours if community_map.get(nb) == module)
-
-    by_module: dict[str, list[int]] = {}
-    for node, deg in module_degree.items():
-        by_module.setdefault(community_map[node], []).append(deg)
-    module_stats: dict[str, tuple[float, float]] = {
-        m: (float(np.mean(degs)), float(np.std(degs, ddof=MODULE_Z_STD_DDOF))) for m, degs in by_module.items()
-    }
-    participation = compute_neighbour_community_participation(graph, community_map)
+    censored = dead_leaf_ids(graph)
+    neighbours = _neighbour_map(graph)
+    standings = _standings(neighbours, community_map, censored)
     participation_weighted = compute_neighbour_community_participation(
         graph, community_map, weight=PARTICIPATION_WEIGHT
     )
+    fits = fit_partitions(graph, strategy_key)
+    stability = _role_stability(neighbours, community_map, standings.roles, fits, censored)
+    one_less = _roles_one_neighbour_less(neighbours, community_map, standings)
+    expected, q_values = _inside_share_test(community_map, standings) if composition_test else ({}, {})
 
-    for node in graph_data["nodes"]:
-        nid = node["id"]
-        if nid not in module_degree:
-            node["within_module_z"] = None
-            node["participation"] = None
-            node["participation_weighted"] = None
-            node["module_role"] = None
-            continue
-        mean, std = module_stats[community_map[nid]]
-        z = (module_degree[nid] - mean) / std if std > 0 else 0.0
-        z = round(z, MODULE_ROLE_DECIMALS)
-        p = participation.get(nid)
-        weighted = participation_weighted.get(nid)
-        node["within_module_z"] = z
-        node["participation"] = None if p is None else round(p, MODULE_ROLE_DECIMALS)
-        node["participation_weighted"] = None if weighted is None else round(weighted, MODULE_ROLE_DECIMALS)
-        node["module_role"] = None if p is None else _ga_role(z, round(p, MODULE_ROLE_DECIMALS))
-    return [
+    labels = [
         ("within_module_z", "Within-module z"),
         ("participation", "Participation coefficient"),
         ("participation_weighted", "Participation (weighted)"),
+        ("inside_share", "Inside share"),
     ]
+    if composition_test:
+        labels += [("inside_share_expected", "Inside share, expected"), ("inside_share_q", "Inside share q")]
+    if fits:
+        labels.append(("role_stability", "Role stability"))
+    labels.append(("role_leave_one_out", "Role kept, one neighbour less"))
+
+    def rounded(value: float | None) -> float | None:
+        return None if value is None else round(value, MODULE_ROLE_DECIMALS)
+
+    for node in graph_data["nodes"]:
+        nid = node["id"]
+        node.update(dict.fromkeys((key for key, _ in labels), None))
+        node["module_role"] = None
+        if nid not in standings.inside:
+            continue
+        tagged = sum(standings.counts[nid].values())
+        node["within_module_z"] = standings.z[nid]
+        node["participation"] = rounded(standings.participation[nid])
+        node["participation_weighted"] = rounded(participation_weighted.get(nid))
+        node["inside_share"] = rounded(standings.inside[nid] / tagged) if tagged else None
+        node["module_role"] = standings.roles[nid]
+        node["role_leave_one_out"] = one_less.get(nid)
+        if fits:
+            node["role_stability"] = stability.get(nid)
+        if composition_test:
+            node["inside_share_expected"] = rounded(expected.get(nid))
+            node["inside_share_q"] = q_values.get(nid)
+
+    if summary_out is not None:
+        tally = {role: {"channels": 0, "firm": 0} for role in GA_ROLES}
+        for nid, role in standings.roles.items():
+            if role is None:
+                continue
+            tally[role]["channels"] += 1
+            tally[role]["firm"] += one_less.get(nid) == 1.0 and (
+                not fits or stability.get(nid, 0.0) >= ROLE_FIRM_STABILITY
+            )
+        summary_out.update(
+            {
+                "channels": sum(entry["channels"] for entry in tally.values()),
+                "firm": sum(entry["firm"] for entry in tally.values()),
+                "fits": len(fits),
+                "firm_at": ROLE_FIRM_STABILITY,
+                "roles": {role: entry for role, entry in tally.items() if entry["channels"]},
+            }
+        )
+        if composition_test:
+            above = sum(
+                1
+                for nid, q in q_values.items()
+                if q < INSIDE_SHARE_ALPHA
+                and standings.inside[nid] / sum(standings.counts[nid].values()) > expected[nid]
+            )
+            below = sum(1 for q in q_values.values() if q < INSIDE_SHARE_ALPHA) - above
+            summary_out["inside_share"] = {
+                "tested": len(q_values),
+                "above": above,
+                "below": below,
+                "alpha": INSIDE_SHARE_ALPHA,
+            }
+    return labels
 
 
 _SOURCE = "network/measures/_centrality.py"
@@ -527,7 +835,14 @@ SELF_LOOP_RULE = "self-citations (--self-references) are removed before the meas
 #: Rule of the measures left undefined on dead leaves (``_censor_dead_leaves``).
 DEAD_LEAF_RULE = "None on dead leaves (their own outgoing citations are outside the analysis)"
 _SELF_LOOP_FREE_MEASURES = ("PAGERANK", "HITSHUB", "HITSAUTH", "INDEGCENTRALITY", "OUTDEGCENTRALITY", "BURTCONSTRAINT")
-_DEAD_LEAF_CENSORED_MEASURES = ("OUTDEGCENTRALITY", "HITSHUB", "BURTCONSTRAINT", "LOCALCLUSTERING", "RECIPROCITY")
+_DEAD_LEAF_CENSORED_MEASURES = (
+    "OUTDEGCENTRALITY",
+    "HITSHUB",
+    "BURTCONSTRAINT",
+    "LOCALCLUSTERING",
+    "RECIPROCITY",
+    "MODULEROLE",
+)
 
 
 def _rule_parameters() -> tuple[FixedParameter, ...]:
@@ -705,7 +1020,6 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="The within-module degree is z-scored against the module's population standard deviation "
         "(ddof 0); ddof 1 would use the sample SD, shrinking every z-score and so the set of hubs.",
         source=f"{_SOURCE}: MODULE_Z_STD_DDOF",
-        note="NumPy default, passed explicitly.",
     ),
     FixedParameter(
         name="Module-role decimals",
@@ -714,5 +1028,52 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Decimal places the within-module z-score and participation coefficient are reported to; "
         "the role labels are assigned from the values as reported, so a label always agrees with its numbers.",
         source=f"{_SOURCE}: MODULE_ROLE_DECIMALS",
+    ),
+    FixedParameter(
+        name="Role stability",
+        value=ROLE_STABILITY_RULE,
+        scope="measure:MODULEROLE",
+        affects="The best fit of a detected basis is one of several near-equal partitions, and a role read off "
+        "it can be another under the next: the column says for each channel how far its role depends on which "
+        "fit was reported. Not computed under a label-group basis, which has no fits.",
+        source=f"{_SOURCE}: ROLE_STABILITY_RULE",
+    ),
+    FixedParameter(
+        name="Role kept, one neighbour less",
+        value=ROLE_ONE_LESS_RULE,
+        scope="measure:MODULEROLE",
+        affects="A role is a bin on two figures counted in neighbours, and one citation makes a neighbour: the "
+        "column says whether a channel's role would survive the loss of any single tie (1) or hangs on some of "
+        "them. A leave-one-out check of this export's own making, not a published index.",
+        source=f"{_SOURCE}: ROLE_ONE_LESS_RULE",
+    ),
+    FixedParameter(
+        name="Firm role: share of the other fits",
+        value=ROLE_FIRM_STABILITY,
+        scope="measure:MODULEROLE",
+        affects="In the counts of firm roles a role is firm when it is the same without any one neighbour and, "
+        "where the basis has fits, under at least this share of them; the columns carry the figures themselves.",
+        source=f"{_SOURCE}: ROLE_FIRM_STABILITY",
+        note="The threshold at which a channel's community counts as settled.",
+    ),
+    FixedParameter(
+        name="Inside share",
+        value=INSIDE_SHARE_RULE,
+        scope="measure:MODULEROLE",
+        affects="The participation coefficient does not say how much of a channel's contacts are inside its "
+        "own group (it is 0 when they all sit in one group, whichever it is) and it falls with the size of the "
+        "group; the inside share says it, and under a label-group basis the composition gives the level a "
+        "channel with no preference would show. No test under a detected basis: its groups were fitted on "
+        "these ties.",
+        source=f"{_SOURCE}: INSIDE_SHARE_RULE",
+        note="Label permutation as in the HOMOPHILY statistics; Benjamini & Hochberg 1995.",
+    ),
+    FixedParameter(
+        name="Inside share: level of the counts",
+        value=INSIDE_SHARE_ALPHA,
+        scope="measure:MODULEROLE",
+        affects="q-value under which a channel is counted as citing its own group more, or less, than the "
+        "composition gives; the column carries every q-value.",
+        source=f"{_SOURCE}: INSIDE_SHARE_ALPHA",
     ),
 )

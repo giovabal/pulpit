@@ -235,6 +235,23 @@ def without_self_loops(graph: nx.DiGraph) -> nx.DiGraph:
 DEAD_LEAVES_KEY = "dead_leaves"
 # ``graph.graph`` key of the analysed messages' span, ``(first, last)`` ISO local days, ``None`` without messages.
 MESSAGE_SPAN_KEY = "message_span"
+#: ``graph.graph`` key under which a best-of-N community detection leaves the partitions of its other fits, per
+#: partition key: ``{"nodes": [channel ids], "fits": [labels per fit, aligned with the ids]}``. Written by
+#: ``network.community.write_assignment_stability``, read by the measures that say how far a figure depends on which
+#: of the near-equal fits was reported (the role stability of ``MODULEROLE``).
+COMMUNITY_FITS_KEY = "community_fit_partitions"
+
+
+def fit_partitions(graph: "nx.DiGraph", strategy_key: str) -> list[dict[Any, Any]]:
+    """The partitions of the other fits of one community detection, as left on ``graph`` under
+    :data:`COMMUNITY_FITS_KEY`: one ``{channel id: label}`` map per fit, over the channels the fits were compared
+    on (those with a tie in the graph the detection ran on). Labels mean nothing from one fit to the next. Empty
+    for a deterministic strategy, a single fit, a label group, and LEIDEN_TEMPORAL's full-range summary."""
+    entry = (graph.graph.get(COMMUNITY_FITS_KEY) or {}).get(strategy_key)
+    if not entry:
+        return []
+    nodes = entry["nodes"]
+    return [dict(zip(nodes, labels, strict=True)) for labels in entry["fits"]]
 
 
 def has_tie(graph: "nx.DiGraph | nx.Graph", node: Any) -> bool:

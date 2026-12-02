@@ -1565,6 +1565,33 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
         r"module_role.*",
         "The channel's role in its community, from its z-score and participation (Guimerà & Amaral 2005).",
     ),
+    (
+        r"inside_share_expected.*",
+        "The inside share a channel with no preference for its own label would show: the share of the other "
+        "labelled channels that hold its label. Only for a label group.",
+    ),
+    (
+        r"inside_share_q.*",
+        "Benjamini–Hochberg q-value of the difference between the channel's inside share and the expected one: "
+        "labels permuted with the graph fixed (an exact hypergeometric test, two-sided), corrected over the "
+        "channels. Only for a label group.",
+    ),
+    (
+        r"inside_share.*",
+        "Share of the channel's neighbours that are in its own group, of the method in the column's name; the "
+        "neighbours holding no group are left out.",
+    ),
+    (
+        r"role_stability.*",
+        "Share of the method's other seeded fits under whose partition the channel has the role reported for "
+        "it: 1 when every fit gives it, under 0.75 the role depends on which fit is reported. Empty for a label "
+        "group, which has no fits.",
+    ),
+    (
+        r"role_kept_one_neighbour_less.*",
+        "Share of the channel's neighbours without which its role would be the same, each taken away in turn: 1 "
+        "when the role survives the loss of any one tie, 0 for a channel with a single neighbour.",
+    ),
     (r".*confidence.*", "Share of the SBM posterior samples that put the channel in the community reported for it."),
     (
         r"assignment_stability_.+",

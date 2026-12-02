@@ -161,7 +161,16 @@ PARAMETERISED_MEASURES: dict[str, MeasureSpec] = {
         "MODULEROLE",
         "Module Role",
         params=(_basis_param(""),),
-        primary_keys=("within_module_z", "participation", "participation_weighted"),
+        primary_keys=(
+            "within_module_z",
+            "participation",
+            "participation_weighted",
+            "inside_share",
+            "inside_share_expected",
+            "inside_share_q",
+            "role_stability",
+            "role_leave_one_out",
+        ),
         aux_keys=("module_role",),
     ),
 }

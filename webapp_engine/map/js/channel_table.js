@@ -6,11 +6,13 @@ import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed
 // ── Column definitions ─────────────────────────────────────────────────────────
 var BASE_KEYS = ["fans", "messages_count", "in_deg", "out_deg"];
 var INFLUENCE_KEYS = { "pagerank": 1, "hits_hub": 1, "hits_authority": 1, "in_degree_centrality": 1, "out_degree_centrality": 1 };
-var STRUCTURAL_KEYS = { "burt_constraint": 1, "within_module_z": 1, "participation": 1, "participation_weighted": 1, "reciprocity": 1, "david_score": 1 };
+var STRUCTURAL_KEYS = { "burt_constraint": 1, "within_module_z": 1, "participation": 1, "participation_weighted": 1, "inside_share": 1, "inside_share_expected": 1, "inside_share_q": 1, "role_stability": 1, "role_leave_one_out": 1, "reciprocity": 1, "david_score": 1 };
 var CONTENT_KEYS = { "content_originality": 1, "visual_originality": 1, "amplification_factor": 1, "diffusion_lag": 1 };
 var LINK_KEYS = { "link_share": 1, "distinct_sites": 1, "platform_diversity": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1 };
 // Columns named as shares: written as percentages, like every share of the export pages.
-var SHARE_KEYS = { "link_share": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1 };
+var SHARE_KEYS = { "link_share": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1, "inside_share": 1, "inside_share_expected": 1 };
+// Columns holding a q-value: written like every p and q of the export pages.
+var P_KEYS = { "inside_share_q": 1 };
 var POSITION_ORDER = ["in_deg", "out_deg", "fans", "messages_count"];
 var POSITION_LABELS = { "in_deg": "In-strength", "out_deg": "Out-strength", "fans": "Subscribers", "messages_count": "Messages" };
 var COL_TOOLTIPS = {
@@ -27,6 +29,11 @@ var COL_TOOLTIPS = {
     "within_module_z": "Within-module degree z-score (Guimerà & Amaral 2005): how much of a hub the channel is inside its own community; read it with the Module role column",
     "participation": "Participation coefficient (0–1, Guimerà & Amaral 2005): how evenly the channel's neighbours spread across communities, each neighbour counted once; 0 → all inside one community, → 1 → a cross-community bridge. The continuous score behind the connector roles of the Module role column",
     "participation_weighted": "Weighted participation coefficient (0–1): as Participation, but each neighbour counts its tie weight (both directions summed), so it follows the way ties are weighted — how evenly the channel's citation volume spreads across communities. It does not decide the Module role",
+    "inside_share": "Inside share: share of the channel's neighbours that are in its own group (those holding no group left out). The plain figure the role names speak of; the participation coefficient is 0 whenever all the neighbours sit in one group, its own or another",
+    "inside_share_expected": "Expected inside share: the share of the other labelled channels that hold the channel's label — what its inside share would be if it chose its neighbours without regard to the label. Only for a label group",
+    "inside_share_q": "Inside share q: Benjamini–Hochberg q-value of the difference between the inside share and the expected one (labels permuted, the graph fixed; exact, two-sided). Low and above the expected → the channel cites its own label more than the composition gives; high → the two cannot be told apart, which for a channel with few neighbours is the rule",
+    "role_stability": "Role stability (0–1): share of the method's other seeded fits under whose partition the channel has the role reported for it; below 0.75 → the role depends on which of the near-equal fits is reported. No value for a label group",
+    "role_leave_one_out": "Role kept, one neighbour less (0–1): share of the channel's neighbours without which its role would be the same; 1 → the role survives the loss of any one tie, 0 → a channel with a single neighbour",
     "david_score": "David's score (dominance): sum of the channel's dyadic dominance proportions over its citation partners — each pair's citations split in proportion to the dependence each side places on the other, corrected for sparse dyads (de Vries et al. 2006); positive → its partners rely on it more than it relies on them, negative → dependent; no value for channels with no pair of enough citations. From the Dominance analysis",
     "reciprocity": "Reciprocity (0–1): share of the channel's citation partners that are mutual; 1 → every partner is a two-way alliance, 0 → purely one-way ties; no value for channels with no tie",
     "content_originality": "Content originality (0–1): share of messages that are not forwards",
@@ -51,7 +58,7 @@ var COL_TOOLTIPS = {
 // base wins; these are the numeric measure keys that can carry a suffix. "sbm_confidence" and
 // "assignment_stability" are not measures — they are companion columns of a community column — but
 // their suffixed keys canonicalise the same way for tooltip lookup.)
-var PARAM_BASE_KEYS = ["within_module_z", "participation_weighted", "participation", "diffusion_lag", "sbm_confidence", "assignment_stability"]
+var PARAM_BASE_KEYS = ["within_module_z", "participation_weighted", "participation", "inside_share_expected", "inside_share_q", "inside_share", "role_stability", "role_leave_one_out", "diffusion_lag", "sbm_confidence", "assignment_stability"]
     .sort(function(a, b) { return b.length - a.length; });
 
 function canonicalKey(key) {
@@ -394,7 +401,8 @@ function _render(d) {
 
         cols.forEach(function(col) {
             var val = node[col.key];
-            var displayStr = col.isBase ? fmtInt(val) : (SHARE_KEYS[canonicalKey(col.key)] ? fmtShare(val) : sigFig(val, 3));
+            var canon = canonicalKey(col.key);
+            var displayStr = col.isBase ? fmtInt(val) : (SHARE_KEYS[canon] ? fmtShare(val) : (P_KEYS[canon] ? fmtP(val) : sigFig(val, 3)));
             var sortV = col.isBase ? (val !== null && val !== undefined ? String(val) : "") : numSortVal(val);
             var td = addTd(displayStr, "number", sortV, colBg(col, val), "", col.groupStart || false);
             if (has_spark && !_SPARK_SKIP[col.key]) {
@@ -423,6 +431,7 @@ function _render(d) {
         if (!vals.length) return MISSING;
         var mean = vals.reduce(function(a, b) { return a + b; }, 0) / vals.length;
         var sd = Math.sqrt(vals.reduce(function(a, b) { return a + (b - mean) * (b - mean); }, 0) / vals.length);
+        if (P_KEYS[canonicalKey(key)]) return MISSING; // a mean of q-values says nothing
         if (SHARE_KEYS[canonicalKey(key)]) return fmtShare(mean) + " ± " + fmtShare(sd);
         return sigFig(mean, 3) + " ± " + sigFig(sd, 3);
     }

@@ -276,6 +276,28 @@ def _fit_summary_text(fit: dict[str, Any], *, unit: str = "channels") -> str:
     return text
 
 
+def _roles_text(summary: dict[str, Any]) -> str:
+    """One MODULEROLE instance's roles for the run log and PARAMETERS.md: how many channels hold each role and
+    how many of those roles are firm (``measures.apply_module_role``'s ``summary_out``); under a label-group
+    basis also how many channels' inside share departs from what the composition gives. Empty without a role."""
+    if not summary.get("channels"):
+        return ""
+    roles = ", ".join(
+        f"{entry['channels']} {role.lower()} ({entry['firm']} firm)" for role, entry in summary["roles"].items()
+    )
+    held = "the same without any one neighbour"
+    if summary.get("fits"):
+        held += f" and under at least {summary['firm_at']:.0%} of the basis's {summary['fits']} other fits"
+    text = f"{roles}; {summary['firm']} of {summary['channels']} roles firm ({held})"
+    inside = summary.get("inside_share")
+    if inside:
+        text += (
+            f"; inside share above the composition's for {inside['above']} of {inside['tested']} channels, below "
+            f"for {inside['below']} (q < {inside['alpha']:g})"
+        )
+    return text
+
+
 def _starts_text(fit: dict[str, Any]) -> str:
     """Which starting partition gave each fit of a temporal partition, for the run log: ``fits by start: each
     period's own partition 98, one community per channel 2`` (:data:`community.TEMPORAL_STARTS`). Fits divided
@@ -2040,6 +2062,7 @@ class Command(BaseCommand):
         strategy_instances: "list[community.StrategyInstance] | None" = None,
         environment_depth: int | None = None,
         notes_out: "dict[str, str] | None" = None,
+        roles_out: "dict[str, Any] | None" = None,
     ) -> list[tuple[str, str]]:
         """Compute every requested measure instance in order, returning suffixed (key, label) pairs.
 
@@ -2049,7 +2072,9 @@ class Command(BaseCommand):
         columns. HITS is computed at most once.
 
         ``notes_out``, when given, receives ``{instance token: note}`` for PARAMETERS.md: the
-        community basis a MODULEROLE instance resolved to, or why an instance was skipped.
+        community basis a MODULEROLE instance resolved to and its roles, or why an instance was skipped.
+        ``roles_out`` receives each MODULEROLE instance's role summary, keyed by its resolved token
+        (``measures.apply_module_role``'s ``summary_out``; summary.json ``module_roles``).
         """
         notes: dict[str, str] = notes_out if notes_out is not None else {}
         self.stdout.write("\nCalculations on the graph")
@@ -2132,6 +2157,7 @@ class Command(BaseCommand):
 
             self.stdout.write(f"- {_MEASURE_PROGRESS.get(m, m.lower())}{resolved.label_annotation()} … ", ending="")
             self.stdout.flush()
+            done = "done"
 
             if m in step_fn:
                 labels = getattr(measures, step_fn[m])(graph_data, graph)
@@ -2185,13 +2211,28 @@ class Command(BaseCommand):
                     notes[inst.token()] = "skipped — HITS could not be computed"
                     continue
             elif m == "MODULEROLE":
-                labels = measures.apply_module_role(graph_data, graph, resolved.params_dict["basis"].lower())
+                basis_key = resolved.params_dict["basis"].lower()
+                role_summary: dict[str, Any] = {}
+                # Only a label group is tested against the composition: a detected partition was fitted on
+                # the very ties the test would count.
+                labels = measures.apply_module_role(
+                    graph_data,
+                    graph,
+                    basis_key,
+                    composition_test=community.is_metadata_strategy(basis_key),
+                    summary_out=role_summary,
+                )
+                if roles_text := _roles_text(role_summary):
+                    done += f" ({roles_text})"
+                    notes[inst.token()] += f"; roles: {roles_text}"
+                    if roles_out is not None:
+                        roles_out[resolved.token()] = role_summary
             else:  # defensive — parse_measures already rejected unknown tokens
                 self.stdout.write(self.style.WARNING("unknown measure, skipped"))
                 continue
 
             measures_labels += _rebind_measure_keys(graph_data, resolved, labels)
-            self.stdout.write("done")
+            self.stdout.write(done)
 
         if do_graph or do_3dgraph:
             self.stdout.write("- small components")
@@ -3235,6 +3276,7 @@ class Command(BaseCommand):
             strategy_instances=opts.communities_strategy,
             environment_depth=opts.environment_depth,
             notes_out=run_facts.measure_notes,
+            roles_out=run_facts.module_roles,
         )
 
         # Dominance runs on the finished graph_data (it reads the channel labels) and before the
@@ -4033,6 +4075,7 @@ class Command(BaseCommand):
             image_copies=image_copy_count,
             community_resolutions=community_resolutions,
             community_fits=community_fits,
+            module_roles=run_facts.module_roles,
             homophily=(community_table_data or {}).get("network_summary", {}).get("homophily"),
             message_span=graph.graph.get(MESSAGE_SPAN_KEY),
             selection_criteria=project.criteria,

@@ -570,7 +570,8 @@ class RunFacts:
     ``timeline_periods`` the exported periods as ``(key, label)``; ``community_fits`` the
     full-range ``{partition key: fit summary}`` of the stochastic strategies (best of N seeded fits, their
     agreement with the reported partition — ``community.detect``'s ``diagnostics_out``); ``measure_notes``
-    maps a measure token to what became of it (``MODULEROLE``'s resolved basis, a skipped instance).
+    maps a measure token to what became of it (``MODULEROLE``'s resolved basis and its roles, a skipped
+    instance) and ``module_roles`` each resolved ``MODULEROLE`` token to its role summary (summary.json).
     The ``fa2_iterations`` values are the resolved run lengths, ``coordination_ties`` the number of
     full-range coordination ties (``None`` = not computed), ``interest_*`` the automatically chosen
     structural-interest basis and authority attribute, ``audience_commenters`` the commenters the Audience
@@ -583,6 +584,7 @@ class RunFacts:
     community_fits: dict[str, Any] = field(default_factory=dict)
     year_resolutions: dict[Any, dict[str, Any]] = field(default_factory=dict)
     measure_notes: dict[str, str] = field(default_factory=dict)
+    module_roles: dict[str, Any] = field(default_factory=dict)
     fa2_iterations: int | None = None
     coordination_fa2_iterations: int | None = None
     coordination_ties: int | None = None
@@ -613,7 +615,7 @@ _MEASURE_DESCRIPTIONS: dict[str, str] = {
     "LOCALCLUSTERING": "Directed local clustering coefficient (Fagiolo 2007).",
     "RECIPROCITY": "Share of a channel's citation partners that cite it back.",
     "MODULEROLE": "Guimerà–Amaral within-module degree z, participation coefficient and role, read against the "
-    "basis partition.",
+    "basis partition, with the share of the channel's neighbours inside its own group and how firm the role is.",
     "AMPLIFICATION": "Forwards received from channels in scope per own message.",
     "CONTENTORIGINALITY": "1 − the share of the channel's messages that are forwards.",
     "VISUALORIGINALITY": "Share of the channel's picture posts whose images are not copies of another channel's "

@@ -4255,6 +4255,8 @@ class ApplyModuleRoleTests(TestCase):
                 ("within_module_z", "Within-module z"),
                 ("participation", "Participation coefficient"),
                 ("participation_weighted", "Participation (weighted)"),
+                ("inside_share", "Inside share"),
+                ("role_leave_one_out", "Role kept, one neighbour less"),
             ],
         )
         for node in graph_data["nodes"]:
