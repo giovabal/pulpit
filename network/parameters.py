@@ -1165,7 +1165,7 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                         "Null model",
                         _code(opts.robustness_null_model),
                         _code("--robustness-null-model"),
-                        "What the rewired networks preserve: degrees and strengths, or also the reciprocated dyads.",
+                        "What the rewired networks preserve: degrees and each channel's own weights, or also the reciprocated dyads.",
                     ),
                     (
                         "Seed",

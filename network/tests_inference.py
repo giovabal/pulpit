@@ -203,10 +203,7 @@ class NetworkNullsTests(TestCase):
             drawn.append((bool(kwargs.get("reciprocity", True)), random_graph))
             return random_graph
 
-        with (
-            patch.object(network_nulls, "rewire_profile_preserving", side_effect=spy),
-            patch.object(null_model, "_ipf_rescale") as refit,
-        ):
+        with patch.object(network_nulls, "rewire_profile_preserving", side_effect=spy):
             network_nulls.network_significance(
                 self.graph,
                 self.dead,
@@ -216,7 +213,6 @@ class NetworkNullsTests(TestCase):
                 centrality_keys=["pagerank", "hits_authority"],
                 samples=4,
             )
-        refit.assert_not_called()
         # Four random graphs for the configuration baseline, without reciprocity, then four that keep it.
         self.assertEqual([kept for kept, _graph in drawn], [False] * 4 + [True] * 4)
         weights = sorted(data["weight"] for _, _, data in self.graph.edges(data=True))

@@ -25,7 +25,6 @@ from network.measures._centrality import apply_in_degree_centrality, apply_modul
 from network.robustness.null_model import (
     MUTUAL_WEIGHT_CLASSES,
     rewire_profile_preserving,
-    rewire_reciprocity_preserving,
 )
 from network.utils import has_tie
 from webapp.models import Message, MessagePicture, MessageVideo
@@ -459,18 +458,16 @@ class ProfilePreservingRewiringTests(TestCase):
     def test_mutual_pairs_are_re_paired_every_way_equally(self) -> None:
         # Four channels in two mutual pairs can be paired three ways, each as likely as the others. The swaps
         # used to propose only one of the two re-pairings, so the pairing they started from never came back.
-        for rewire in (rewire_profile_preserving, rewire_reciprocity_preserving):
-            pairings: dict = {}
-            for seed in range(600):
-                graph = nx.DiGraph()
-                for source, target in (("1", "2"), ("2", "1"), ("3", "4"), ("4", "3")):
-                    graph.add_edge(source, target, weight=1.0)
-                random_graph = rewire(graph, rng=np.random.default_rng(seed))
-                pairing = tuple(sorted(tuple(sorted(tie)) for tie in random_graph.to_undirected().edges()))
-                pairings[pairing] = pairings.get(pairing, 0) + 1
-            with self.subTest(rewire.__name__):
-                self.assertEqual(len(pairings), 3)
-                self.assertGreater(min(pairings.values()), 150)
+        pairings: dict = {}
+        for seed in range(600):
+            graph = nx.DiGraph()
+            for source, target in (("1", "2"), ("2", "1"), ("3", "4"), ("4", "3")):
+                graph.add_edge(source, target, weight=1.0)
+            random_graph = rewire_profile_preserving(graph, rng=np.random.default_rng(seed))
+            pairing = tuple(sorted(tuple(sorted(tie)) for tie in random_graph.to_undirected().edges()))
+            pairings[pairing] = pairings.get(pairing, 0) + 1
+        self.assertEqual(len(pairings), 3)
+        self.assertGreater(min(pairings.values()), 150)
 
     def test_a_graph_of_one_tie_is_returned_as_it_is(self) -> None:
         graph = nx.DiGraph([("a", "b")])
@@ -501,25 +498,22 @@ class InterleavedSwapTests(TestCase):
     def test_a_pair_swap_that_needs_a_one_way_swap_first_is_reached(self) -> None:
         graph = self._blocked()
         start = self._mutual_pairs(graph)
-        for rewire in (rewire_profile_preserving, rewire_reciprocity_preserving):
-            moved = 0
-            for seed in range(40):
-                random_graph = rewire(graph, rng=np.random.default_rng(seed))
-                pairs = self._mutual_pairs(random_graph)
-                self.assertEqual(len(pairs), 2)
-                self.assertEqual(dict(random_graph.out_degree()), dict(graph.out_degree()))
-                self.assertEqual(dict(random_graph.in_degree()), dict(graph.in_degree()))
-                moved += pairs != start
-            # With all the pair swaps tried before any one-way swap, the pairs could never move in one call.
-            with self.subTest(rewire.__name__):
-                self.assertGreater(moved, 10)
+        moved = 0
+        for seed in range(40):
+            random_graph = rewire_profile_preserving(graph, rng=np.random.default_rng(seed))
+            pairs = self._mutual_pairs(random_graph)
+            self.assertEqual(len(pairs), 2)
+            self.assertEqual(dict(random_graph.out_degree()), dict(graph.out_degree()))
+            self.assertEqual(dict(random_graph.in_degree()), dict(graph.in_degree()))
+            moved += pairs != start
+        # With all the pair swaps tried before any one-way swap, the pairs could never move in one call.
+        self.assertGreater(moved, 10)
 
     def test_each_rewiring_has_its_own_number_of_attempts(self) -> None:
         graph = with_returned_ties(structureless(3), 0.3, seed=3)
         ties = set(graph.edges())
         with mock.patch("network.robustness.null_model.RECIPROCAL_SWAPS_PER_EDGE", 0):
             self.assertEqual(set(rewire_profile_preserving(graph, rng=np.random.default_rng(1)).edges()), ties)
-            self.assertEqual(set(rewire_reciprocity_preserving(graph, rng=np.random.default_rng(1)).edges()), ties)
             plain = rewire_profile_preserving(graph, rng=np.random.default_rng(1), reciprocity=False)
             self.assertNotEqual(set(plain.edges()), ties)
         with mock.patch("network.robustness.null_model.SWAPS_PER_EDGE", 0):
@@ -555,9 +549,8 @@ class DegreeKeepingProfileTests(TestCase):
         )
 
     def test_the_weights_are_not_refitted(self) -> None:
-        with mock.patch("network.robustness.null_model._ipf_rescale") as refit:
-            rewire_profile_preserving(self.graph, rng=np.random.default_rng(5), reciprocity=False)
-        refit.assert_not_called()
+        weights = sorted(data["weight"] for _, _, data in self.graph.edges(data=True))
+        self.assertEqual(sorted(data["weight"] for _, _, data in self.random_graph.edges(data=True)), weights)
 
     def test_a_channel_keeps_giving_its_heavier_ties_to_the_more_cited(self) -> None:
         graph = structureless(2)
@@ -581,9 +574,13 @@ class ModularityNullTests(TestCase):
     """The modularity test: like-for-like best modularity on the data and on random graphs that keep its habits."""
 
     def test_the_weights_are_not_refitted(self) -> None:
-        with mock.patch("network.robustness.null_model._ipf_rescale") as refit:
-            community_stats._null_modularities(structureless(1), directed=True)
-        refit.assert_not_called()
+        graph = structureless(1)
+        weights = sorted(data["weight"] for _, _, data in graph.edges(data=True))
+        tested: list = []
+        with mock.patch.object(community_stats, "best_modularity", side_effect=lambda g, **_: tested.append(g) or 0.3):
+            community_stats._null_modularities(graph, directed=True)
+        for random_graph in tested[1:4]:
+            self.assertEqual(sorted(data["weight"] for _, _, data in random_graph.edges(data=True)), weights)
 
     def test_the_data_get_the_same_optimiser_runs_as_the_random_graphs(self) -> None:
         graph = structureless(1)

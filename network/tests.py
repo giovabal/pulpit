@@ -5986,7 +5986,10 @@ class RemovalOrderTests(TestCase):
         self.assertEqual(order, ["B", "A", "C", "D"])
 
 
-class RewireStrengthPreservingTests(TestCase):
+class ConfigurationNullTests(TestCase):
+    """The configuration null of the robustness analysis: degrees and every node's own weights, the wiring
+    redrawn, nothing refitted."""
+
     def _gnp(self, n: int = 30, p: float = 0.15, seed: int = 42) -> nx.DiGraph:
         g = nx.gnp_random_graph(n, p, seed=seed, directed=True)
         rng = np.random.default_rng(seed)
@@ -5994,88 +5997,94 @@ class RewireStrengthPreservingTests(TestCase):
             g.edges[u, v]["weight"] = float(rng.uniform(0.5, 5.0))
         return g
 
-    def test_degree_sequence_preserved_exactly(self) -> None:
-        from network.robustness import rewire_strength_preserving
+    @staticmethod
+    def _rewire(g: nx.DiGraph, **kwargs: Any) -> nx.DiGraph:
+        from network.robustness import rewire_profile_preserving
 
+        return rewire_profile_preserving(g, reciprocity=False, **kwargs)
+
+    def test_degree_sequence_preserved_exactly(self) -> None:
         g = self._gnp()
-        h = rewire_strength_preserving(g, rng=np.random.default_rng(0))
+        h = self._rewire(g, rng=np.random.default_rng(0))
         self.assertEqual(set(g.nodes()), set(h.nodes()))
         self.assertEqual(dict(g.in_degree()), dict(h.in_degree()))
         self.assertEqual(dict(g.out_degree()), dict(h.out_degree()))
 
-    def test_strength_sequence_preserved(self) -> None:
-        # IPF restores each node's in/out strength onto the observed values.
-        from network.robustness import rewire_strength_preserving
-
+    def test_every_node_keeps_its_own_weights(self) -> None:
+        # Nothing is refitted: a node's weights are handed back to it, so its out-strength is exact and the
+        # weights of the graph are the data's. In-strengths are left to chance.
         g = self._gnp()
-        h = rewire_strength_preserving(g, rng=np.random.default_rng(0))
-        for n, s in dict(g.out_degree(weight="weight")).items():
-            self.assertAlmostEqual(s, h.out_degree(n, weight="weight"), places=4)
-        for n, s in dict(g.in_degree(weight="weight")).items():
-            self.assertAlmostEqual(s, h.in_degree(n, weight="weight"), places=4)
+        h = self._rewire(g, rng=np.random.default_rng(0))
+        for n in g:
+            self.assertEqual(
+                sorted(d["weight"] for _, _, d in h.out_edges(n, data=True)),
+                sorted(d["weight"] for _, _, d in g.out_edges(n, data=True)),
+            )
+            self.assertAlmostEqual(g.out_degree(n, weight="weight"), h.out_degree(n, weight="weight"), places=9)
+        self.assertNotEqual(
+            [round(s, 6) for _, s in g.in_degree(weight="weight")],
+            [round(s, 6) for _, s in h.in_degree(weight="weight")],
+        )
 
     def test_total_weight_preserved(self) -> None:
-        from network.robustness import rewire_strength_preserving
-
         g = self._gnp()
         before = sum(d["weight"] for _, _, d in g.edges(data=True))
-        h = rewire_strength_preserving(g, rng=np.random.default_rng(0))
+        h = self._rewire(g, rng=np.random.default_rng(0))
         after = sum(d["weight"] for _, _, d in h.edges(data=True))
-        self.assertAlmostEqual(before, after, places=4)
+        self.assertAlmostEqual(before, after, places=9)
 
     def test_topology_is_randomised(self) -> None:
         # Same edge count, but the wiring changes (that is the point of the null).
-        from network.robustness import rewire_strength_preserving
-
         g = self._gnp()
-        h = rewire_strength_preserving(g, rng=np.random.default_rng(0))
+        h = self._rewire(g, rng=np.random.default_rng(0))
         self.assertEqual(g.number_of_edges(), h.number_of_edges())
         self.assertNotEqual(set(g.edges()), set(h.edges()))
 
     def test_reproducible_with_same_seed(self) -> None:
-        from network.robustness import rewire_strength_preserving
-
         g = self._gnp()
-        h1 = rewire_strength_preserving(g, rng=np.random.default_rng(7))
-        h2 = rewire_strength_preserving(g, rng=np.random.default_rng(7))
+        h1 = self._rewire(g, rng=np.random.default_rng(7))
+        h2 = self._rewire(g, rng=np.random.default_rng(7))
         self.assertEqual(set(h1.edges()), set(h2.edges()))
         for e in h1.edges():
             self.assertEqual(h1.edges[e]["weight"], h2.edges[e]["weight"])
 
     def test_does_not_mutate_input(self) -> None:
-        from network.robustness import rewire_strength_preserving
-
         g = self._gnp()
         edges_before = set(g.edges())
         weights_before = {e: g.edges[e]["weight"] for e in g.edges()}
-        rewire_strength_preserving(g, rng=np.random.default_rng(0))
+        self._rewire(g, rng=np.random.default_rng(0))
         self.assertEqual(set(g.edges()), edges_before)
         for e, w in weights_before.items():
             self.assertEqual(g.edges[e]["weight"], w)
 
     def test_small_graph_returns_copy_unchanged(self) -> None:
-        from network.robustness import rewire_strength_preserving
-
         g = nx.DiGraph()
         g.add_edge("A", "B", weight=3.0)  # only 1 edge → nothing to swap
-        h = rewire_strength_preserving(g, rng=np.random.default_rng(0))
+        h = self._rewire(g, rng=np.random.default_rng(0))
         self.assertEqual(h.edges["A", "B"]["weight"], 3.0)
         # And empty graph
-        h2 = rewire_strength_preserving(nx.DiGraph(), rng=np.random.default_rng(0))
+        h2 = self._rewire(nx.DiGraph(), rng=np.random.default_rng(0))
         self.assertEqual(h2.number_of_nodes(), 0)
+
+    def test_node_data_is_kept(self) -> None:
+        # The subscribers attack ranks by a node attribute, which every random graph must still carry.
+        g = self._gnp()
+        for n in g:
+            g.nodes[n]["data"] = {"fans": n}
+        h = self._rewire(g, rng=np.random.default_rng(0))
+        self.assertEqual({n: h.nodes[n]["data"] for n in h}, {n: {"fans": n} for n in g})
 
     def test_self_loops_held_fixed(self) -> None:
         # --include-self-references: a swap can destroy a self-loop but never create one, so with
         # self-loops in the pool they would drain away over K swaps (their degree and weight moving
         # onto inter-channel ties). They must stay put, as in the reciprocal null.
-        from network.robustness import rewire_strength_preserving
-
         g = self._gnp()
         loops = [0, 3, 7, 12]
         for n in loops:
             g.add_edge(n, n, weight=4.0)
-        h = rewire_strength_preserving(g, n_swaps=20 * g.number_of_edges(), rng=np.random.default_rng(0))
+        h = self._rewire(g, n_swaps=20 * g.number_of_edges(), rng=np.random.default_rng(0))
         self.assertEqual(set(nx.selfloop_edges(h)), {(n, n) for n in loops})
+        self.assertEqual([h.edges[n, n]["weight"] for n in loops], [4.0] * 4)
         self.assertEqual(dict(g.in_degree()), dict(h.in_degree()))
         self.assertEqual(dict(g.out_degree()), dict(h.out_degree()))
         self.assertNotEqual(set(g.edges()), set(h.edges()))  # the rest is still rewired
@@ -6091,7 +6100,7 @@ class NullDistributionTests(TestCase):
         result = list(null_distribution(g, n_simulations=5, rng=np.random.default_rng(0)))
         self.assertEqual(len(result), 5)
         for h in result:
-            # Strength-preserving null randomises wiring but keeps the degree sequence.
+            # The null randomises the wiring but keeps the degree sequence.
             self.assertEqual(g.number_of_edges(), h.number_of_edges())
             self.assertEqual(dict(g.in_degree()), dict(h.in_degree()))
             self.assertEqual(dict(g.out_degree()), dict(h.out_degree()))
@@ -6749,10 +6758,10 @@ class ReciprocalNullTests(TestCase):
         return g
 
     def test_preserves_degree_and_reciprocity(self) -> None:
-        from network.robustness.null_model import rewire_reciprocity_preserving
+        from network.robustness.null_model import rewire_profile_preserving
 
         g = self._mixed_graph()
-        h = rewire_reciprocity_preserving(g, rng=np.random.default_rng(1))
+        h = rewire_profile_preserving(g, rng=np.random.default_rng(1))
         self.assertEqual(dict(g.out_degree()), dict(h.out_degree()))
         self.assertEqual(dict(g.in_degree()), dict(h.in_degree()))
         recip = lambda G: {n: sum(1 for w in G.successors(n) if G.has_edge(w, n)) for n in G.nodes()}  # noqa: E731
@@ -6761,12 +6770,12 @@ class ReciprocalNullTests(TestCase):
 
     def test_self_loops_held_fixed(self) -> None:
         # Self-loops join neither dyad class, so both nulls agree on keeping them in place.
-        from network.robustness.null_model import rewire_reciprocity_preserving
+        from network.robustness.null_model import rewire_profile_preserving
 
         g = self._mixed_graph()
         g.add_edge("a", "a", weight=5.0)
         g.add_edge("h", "h", weight=1.0)
-        h = rewire_reciprocity_preserving(g, rng=np.random.default_rng(1))
+        h = rewire_profile_preserving(g, rng=np.random.default_rng(1))
         self.assertEqual(set(nx.selfloop_edges(h)), {("a", "a"), ("h", "h")})
         self.assertEqual(dict(g.out_degree()), dict(h.out_degree()))
         self.assertEqual(dict(g.in_degree()), dict(h.in_degree()))
@@ -6775,8 +6784,19 @@ class ReciprocalNullTests(TestCase):
         from network.robustness.null_model import null_distribution
 
         g = self._mixed_graph()
-        draws = list(null_distribution(g, 2, rng=np.random.default_rng(0), model="reciprocal"))
-        self.assertEqual(len(draws), 2)
+        mutual = lambda G: sum(1 for u, v in G.edges() if G.has_edge(v, u))  # noqa: E731
+        weights = sorted(d["weight"] for _, _, d in g.edges(data=True))
+        draws = list(null_distribution(g, 6, rng=np.random.default_rng(0), model="reciprocal"))
+        self.assertEqual(len(draws), 6)
+        for h in draws:
+            self.assertEqual(mutual(h), mutual(g))
+            self.assertEqual(sorted(d["weight"] for _, _, d in h.edges(data=True)), weights)
+        # The configuration null keeps the degrees and the weights, and lets the mutual pairs go.
+        plain = list(null_distribution(g, 6, rng=np.random.default_rng(0), model="configuration"))
+        for h in plain:
+            self.assertEqual(dict(h.out_degree()), dict(g.out_degree()))
+            self.assertEqual(sorted(d["weight"] for _, _, d in h.edges(data=True)), weights)
+        self.assertTrue(any(mutual(h) != mutual(g) for h in plain))
         with self.assertRaises(ValueError):
             list(null_distribution(g, 1, model="bogus"))
 
@@ -7375,10 +7395,12 @@ class AnalysisLayerFixedParametersTests(TestCase):
 
         g = nx.DiGraph([(0, 1), (2, 3), (4, 5)])
         nx.set_edge_attributes(g, 1.0, "weight")
-        rng = MagicMock()
-        rng.integers.return_value = np.zeros(2 * null_model.SWAPS_PER_EDGE * 3, dtype=int)
-        null_model.rewire_strength_preserving(g, rng=rng)
-        self.assertEqual(rng.integers.call_args.kwargs["size"], 2 * null_model.SWAPS_PER_EDGE * 3)
+        for reciprocity, rate in ((False, null_model.SWAPS_PER_EDGE), (True, null_model.RECIPROCAL_SWAPS_PER_EDGE)):
+            rng = MagicMock(wraps=np.random.default_rng(0))
+            null_model.rewire_profile_preserving(g, rng=rng, reciprocity=reciprocity)
+            # One row of draws per swap attempt: rate × |E| attempts on a graph of three ties.
+            attempts = sum(call.args[0][0] for call in rng.random.call_args_list if isinstance(call.args[0], tuple))
+            self.assertEqual(attempts, rate * 3)
 
     def test_dominance_uses_the_declared_constants(self) -> None:
         import inspect

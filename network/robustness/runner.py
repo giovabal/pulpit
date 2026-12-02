@@ -100,7 +100,8 @@ class RobustnessConfig:
     ``n_null``          number of weight-rewiring null simulations per
                         strategy; ``0`` disables the null model
     ``null_model``      which null to rewire against: ``"configuration"``
-                        (degree/strength) or ``"reciprocal"`` (also reciprocity)
+                        (degrees and each node's own weights) or ``"reciprocal"``
+                        (also reciprocity); neither refits the weights
     ``seed``            single seed driving every stochastic component
     ``reach_sample``    source-sample size for ``"REACH"`` curves on graphs
                         larger than this many nodes

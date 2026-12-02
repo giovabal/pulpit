@@ -1368,7 +1368,8 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Which null model the z-score/empirical-p compare against. "
-                "'configuration' (default) preserves in/out degree and strength; "
+                "'configuration' (default) preserves every channel's in/out degree and its own tie "
+                "weights (in-strengths are not held); "
                 "'reciprocal' additionally preserves each node's reciprocated degree and the "
                 "network's global reciprocity (Squartini & Garlaschelli 2011) — pick it when "
                 "mutual citation is itself the structure under test."

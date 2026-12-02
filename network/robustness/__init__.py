@@ -33,8 +33,6 @@ from network.robustness.null_model import (
     empirical_p,
     null_distribution,
     rewire_profile_preserving,
-    rewire_reciprocity_preserving,
-    rewire_strength_preserving,
     z_score,
 )
 from network.robustness.replay import FIXED_PARAMETERS as _REPLAY_FIXED, ban_replay_rows
@@ -79,8 +77,6 @@ __all__ = [
     "removal_order",
     "residual_sizes",
     "rewire_profile_preserving",
-    "rewire_reciprocity_preserving",
-    "rewire_strength_preserving",
     "run_robustness",
     "strategy_label",
     "weighted_global_efficiency",
