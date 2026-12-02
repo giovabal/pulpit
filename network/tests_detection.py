@@ -415,6 +415,61 @@ class ProfilePreservingRewiringTests(TestCase):
             {(u, v): data["weight"] for u, v, data in self.random_graph.edges(data=True)},
         )
 
+    def test_groups_keep_every_tie_inside_or_between_them(self) -> None:
+        # Three groups; one node in seven is in none, so all its ties are between groups.
+        groups = {node: int(node) % 3 for node in self.graph if int(node) % 7}
+
+        def sent_inside(graph: nx.DiGraph, node: str) -> int:
+            return sum(
+                1
+                for target in graph.successors(node)
+                if target != node and groups.get(node, -1) == groups.get(target, -2)
+            )
+
+        def flows(graph: nx.DiGraph) -> dict[tuple, int]:
+            counts: dict[tuple, int] = {}
+            for source, target in graph.edges():
+                if source != target:
+                    pair = (groups.get(source), groups.get(target))
+                    counts[pair] = counts.get(pair, 0) + 1
+            return counts
+
+        random_graph = rewire_profile_preserving(self.graph, rng=np.random.default_rng(1), groups=groups)
+        self.assertEqual(dict(random_graph.in_degree()), dict(self.graph.in_degree()))
+        self.assertEqual(dict(random_graph.out_degree()), dict(self.graph.out_degree()))
+        for node in self.graph:
+            self.assertEqual(mutual_ties(random_graph, node), mutual_ties(self.graph, node), node)
+            self.assertEqual(sent_inside(random_graph, node), sent_inside(self.graph, node), node)
+        before, after = flows(self.graph), flows(random_graph)
+        for group in (0, 1, 2):
+            self.assertEqual(after[group, group], before[group, group])  # the ties inside each group
+            for side in (0, 1):  # the ties it sends to the other groups, and those it receives from them
+                self.assertEqual(
+                    sum(n for pair, n in after.items() if pair[side] == group and pair[1 - side] != group),
+                    sum(n for pair, n in before.items() if pair[side] == group and pair[1 - side] != group),
+                )
+        self.assertNotEqual(after, before)  # which other group a tie reaches is redrawn
+        self.assertNotEqual(set(random_graph.edges()), set(self.graph.edges()))
+
+    def test_three_groups_are_enough_for_a_tie_to_reach_another_group(self) -> None:
+        # Every tie between groups goes to the next group. A swap of two ties cannot send one elsewhere without
+        # turning a tie between groups into one inside a group; a rotation of three can.
+        graph = nx.DiGraph()
+        groups = {f"{side}{i}": side for side in "abc" for i in range(12)}
+        following = {"a": "b", "b": "c", "c": "a"}
+        for node, side in groups.items():
+            i = int(node[1:])
+            graph.add_edge(node, f"{side}{(i + 1) % 12}", weight=1.0)
+            graph.add_edge(node, f"{following[side]}{i}", weight=1.0)
+            graph.add_edge(node, f"{following[side]}{(i + 5) % 12}", weight=1.0)
+        random_graph = rewire_profile_preserving(graph, rng=np.random.default_rng(3), groups=groups)
+        self.assertEqual(dict(random_graph.out_degree()), dict(graph.out_degree()))
+        self.assertEqual(dict(random_graph.in_degree()), dict(graph.in_degree()))
+        to_the_other = sum(1 for u, v in random_graph.edges() if groups[v] not in (groups[u], following[groups[u]]))
+        inside = sum(1 for u, v in random_graph.edges() if groups[u] == groups[v])
+        self.assertEqual(inside, 36)
+        self.assertGreater(to_the_other, 10)  # of 72 ties between groups, about half once settled
+
     def test_a_channel_keeps_giving_its_heavier_ties_to_the_more_cited(self) -> None:
         # Every tie weighs its target's in-degree, so each channel's weights rise with its targets' in-degree.
         # Its new targets are other channels, but among its one-way ties the more cited must still get the more.

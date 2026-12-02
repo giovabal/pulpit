@@ -111,7 +111,11 @@ FILES: tuple[tuple[str, str, str], ...] = (
         "as they stood when the analysis ran.",
     ),
     ("edges.csv", CSV_GROUP, "One row per tie: citing channel, cited channel, weight and its components."),
-    ("network_label_flows.csv", CSV_GROUP, "Citations from label to label, against chance, for every label group."),
+    (
+        "network_label_flows.csv",
+        CSV_GROUP,
+        "Citations from label to label, against what the channels' degrees give, for every label group.",
+    ),
     ("dominance_channels.csv", CSV_GROUP, "Dominance ranking and role of each channel."),
     ("dominance_pairs.csv", CSV_GROUP, "Dependence of each pair of channels with a citation between them."),
     ("event_impact.csv", CSV_GROUP, "Level and slope change of each metric around each event."),
@@ -700,6 +704,16 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "Two-sided p-value of the assortativity: the share of random relabellings at least as extreme "
             "(add-one corrected).",
         ),
+        (
+            r"z_ties_inside_labels",
+            "Ties inside labels minus their expected number, over their spread across the random graphs that "
+            "keep every channel's ties. Not read against a normal curve: see its p.",
+        ),
+        (
+            r"p_ties_inside_labels",
+            "Two-sided p-value of that z: the share of random relabellings whose ties inside labels lie at least "
+            "as far from their own expected number (add-one corrected).",
+        ),
         (r"z_e_i", "z-score of the E-I index against the random relabellings."),
         (
             r"p_e_i",
@@ -724,14 +738,60 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "label_flows": (
         (r"ties", "Ties from a channel of the citing label to a channel of the cited label."),
         (r"citations", "Citations behind those ties: forwards, mentions and copies counted as citations."),
-        (r"ratio", "Observed ties over expected ties: above 1, the citing label cites the cited one more than chance."),
-        (r"z", "z-score of the observed ties against the random relabellings; given for the cells tested."),
+        (
+            r"expected_ties",
+            "Mean number of those ties over random graphs in which every labelled channel sends and receives as "
+            "many ties as in the data: what the channels' activity and popularity give, whatever their labels.",
+        ),
+        (
+            r"expected_citations",
+            "Mean number of those citations over the same random graphs, each channel keeping its own citation counts.",
+        ),
+        (
+            r"ratio",
+            "Observed ties over expected ties: above 1, the citing label cites the cited one more than its "
+            "channels' activity and the cited channels' popularity give.",
+        ),
+        (
+            r"z",
+            "Observed ties minus expected ties, over the spread of the flow across the random graphs; given for "
+            "the flows tested. Not read against a normal curve: see p.",
+        ),
         (
             r"p",
-            "Two-sided p-value of the observed ties: the share of random relabellings at least as extreme (add-one "
-            "corrected); given for the cells with enough ties, observed or expected.",
+            "Two-sided p-value of that z: the share of random relabellings of the channels whose flow lies at "
+            "least as far from its own expectation (add-one corrected); given for the tested flows, those the "
+            "sizes of the two labels alone would give at least three ties and each label's own from three "
+            "channels on.",
         ),
-        (r"q", "Benjamini–Hochberg q-value of that p, over the cells tested in the label group."),
+        (r"q", "Benjamini–Hochberg q-value of that p, over the flows tested in the label group."),
+        (
+            r"expected_ties_leaving",
+            "Second reading, for a flow between two labels: mean number of those ties over random graphs in which "
+            "every channel also keeps the ties it sends inside its label and those it sends outside it. The labels "
+            "keep to themselves as much as they do; only which other label a tie reaches follows the degrees.",
+        ),
+        (
+            r"ratio_leaving",
+            "Observed ties over the expected ties of the second reading: above 1, among the ties that leave the "
+            "citing label, more reach the cited one than the channels' activity and popularity give.",
+        ),
+        (
+            r"z_leaving",
+            "Observed ties minus the expected ties of the second reading, over the spread of the flow across those "
+            "random graphs; given for the flows tested: those between two labels that are tested in the first "
+            "reading and expect at least three ties in this one. Not read against a normal curve: see its p.",
+        ),
+        (
+            r"p_leaving",
+            "Two-sided p-value of that z: the share of random relabellings of the channels whose flow lies at "
+            "least as far from its own expected ties (the first reading's z: under random labels no label keeps "
+            "to itself and the two readings are one), add-one corrected.",
+        ),
+        (
+            r"q_leaving",
+            "Benjamini–Hochberg q-value of that p, over the flows between two labels tested in the label group.",
+        ),
     ),
     "mrqap_models": (
         (
@@ -1376,8 +1436,12 @@ COLUMNS: dict[str, str] = {
     "citations_received": "Citations the label's channels receive from labelled channels.",
     "citing_label": "The label held by the citing channels of the row, in the row's label group.",
     "cited_label": "The label held by the cited channels of the row, in the row's label group.",
-    "expected_ties": "Mean number of those ties over random relabellings of the same channels.",
-    "expected_citations": "Mean number of those citations over random relabellings of the same channels.",
+    "ties_inside_labels": "Ties between two channels holding the same label of the group.",
+    "expected_ties_inside_labels": "Mean number of such ties over random graphs in which every labelled channel "
+    "sends and receives as many ties as in the data. Above it, the ties kept inside labels are missing from the "
+    "flows between labels, which then lie below their own expected ties on average.",
+    "expected_ties": "Mean number of those ties over random graphs that keep every channel's ties.",
+    "expected_citations": "Mean number of those citations over random graphs that keep every channel's ties.",
     "ratio": "The observed count over the count expected by chance.",
     # Dyadic regression
     "dependent": "Dependent variable of the model: a tie (0/1, linear probability model) or log(1 + citations).",
@@ -1627,7 +1691,7 @@ SHEETS: dict[tuple[str, str], str] = {
     ): "Agreement between every pair of grouping methods, under four indices.",
     ("network_table.xlsx", "Homophily"): "Per label group: assortativity and E-I index against random relabellings.",
     ("network_table.xlsx", "Homophily by label"): "Per label: how much of its ties stay inside it, against chance.",
-    ("network_table.xlsx", "Label flows"): "Citations from label to label, observed against random relabellings.",
+    ("network_table.xlsx", "Label flows"): "Citations from label to label, against what the channels' degrees give.",
     ("network_table.xlsx", "MRQAP models"): "The dyadic regression models: fit and size.",
     ("network_table.xlsx", "MRQAP coefficients"): "The dyadic regression coefficients, with permutation p-values.",
     ("community_table.xlsx", "Communities"): "One row per community of every grouping method.",

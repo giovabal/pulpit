@@ -87,7 +87,8 @@ References:
         9(1), Article 39. https://doi.org/10.2202/1544-6115.1585
 """
 
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator, Mapping
+from itertools import repeat
 from typing import Literal
 
 from network.parameters import FixedParameter
@@ -113,6 +114,12 @@ _SWAP_BLOCK = 200_000
 #: in a real corpus the modularity test read about 1.4 sd too high without classes and within 0.3 sd with
 #: five, three and four falling in between — but leave fewer pairs to exchange in each.
 MUTUAL_WEIGHT_CLASSES = 5
+
+#: With ``groups`` (every tie keeps its status, inside a group or between two), the share of the attempts that
+#: are rotations of three ties instead of swaps of two. A swap of two ties can move a tie from one group to
+#: another only where four different groups meet, so with three groups nothing moved at all, and with four to
+#: seven the random graphs took five to twenty times the swap budget to settle; a rotation needs three.
+GROUP_ROTATION_SHARE = 0.5
 
 #: What a random graph does with the weights once the ties are rewired (:func:`rewire_profile_preserving`).
 WEIGHTS_RULE = (
@@ -167,7 +174,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
             source=f"{_SOURCE}: RECIPROCAL_SWAPS_PER_EDGE",
             note=_RECIPROCAL_SWAPS_NOTE,
         )
-        for scope in ("robustness", "network_significance", "community_stats")
+        for scope in ("robustness", "network_significance", "community_stats", "homophily")
     ),
     *(
         FixedParameter(
@@ -183,7 +190,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
             "out-strength attack 3 to 5 sd too robust. With the weights handed back every attack reads within "
             "0.6 sd of zero.",
         )
-        for scope in ("robustness", "network_significance", "community_stats")
+        for scope in ("robustness", "network_significance", "community_stats", "homophily")
     ),
     *(
         FixedParameter(
@@ -194,7 +201,17 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
             source=f"{_SOURCE}: MUTUAL_WEIGHT_CLASSES",
             note=_WEIGHT_CLASSES_NOTE,
         )
-        for scope in ("robustness", "community_stats", "network_significance")
+        for scope in ("robustness", "community_stats", "network_significance", "homophily")
+    ),
+    FixedParameter(
+        name="Random graphs: share of rotations when every tie keeps its status",
+        value=GROUP_ROTATION_SHARE,
+        scope="homophily",
+        affects="In the random graphs of the label flows read among the ties that leave a label, this share of "
+        "the attempts rotate three ties between labels (a→b, c→d, e→f to a→d, c→f, e→b) instead of swapping two.",
+        source=f"{_SOURCE}: GROUP_ROTATION_SHARE",
+        note="A swap of two ties moves a tie to another label only where four labels meet: with three labels "
+        "nothing moved, and with four to seven the graphs took five to twenty times the attempts to settle.",
     ),
 )
 
@@ -206,6 +223,7 @@ def rewire_profile_preserving(
     n_swaps: int | None = None,
     rng: np.random.Generator | None = None,
     reciprocity: bool = True,
+    groups: Mapping[Hashable, Hashable] | None = None,
 ) -> nx.DiGraph:
     """Return a randomised copy of *G* in which every node keeps its degrees, its reciprocity, its own weights
     and the way it deals them — only who is tied to whom is redrawn.
@@ -246,6 +264,20 @@ def rewire_profile_preserving(
     pair), and a node's weights go back in the order of its targets' in-degree among all its ties. It is the
     configuration null of the robustness analysis and the configuration baseline of the whole-network test.
 
+    ``groups`` (node → group) keeps one thing more: the status of every tie, inside a group or between two. A
+    swap is refused when it would turn a tie between two nodes of one group into a tie between groups, or the
+    reverse, so every node keeps the ties it sends inside its group and those it sends outside it, and every
+    group the ties inside it and the ties it sends to, and receives from, the other groups. Which other group
+    a tie reaches is redrawn. A node the mapping leaves out is in no group: all its ties are between groups.
+    Under this constraint a swap of two ties changes how many ties go from one group to another only when the
+    four nodes are in four different groups, so a share of the attempts (:data:`GROUP_ROTATION_SHARE`) are
+    rotations of three ties among six nodes, ``a→b, c→d, e→f`` to ``a→d, c→f, e→b`` or the other way round,
+    and of three mutual pairs alike, under the same rules as a swap; they are drawn among the ties between
+    groups, the only ones whose rotation can move a tie to another group. The weights are dealt as without
+    groups.
+    Without ``groups`` the random draws, and so a seeded call, are unchanged. It is the reference of the label
+    flows read among the ties that leave a label (``network.label_mixing``).
+
     Self-loops are held in place with their weight — a swap can destroy a self-loop but never create one, so
     with self-loops in the pool their degree and weight would drain onto inter-channel ties and leave the
     random graph more connected than the data; ``n_swaps`` defaults to
@@ -275,6 +307,8 @@ def rewire_profile_preserving(
     loops = sources == old_target
     present = set(zip(source, target, strict=True))
     tie_of = {pair: position for position, pair in enumerate(zip(source, target, strict=True))}
+    # With ``groups``, a node outside the mapping gets a group no other node has: its ties are all between groups.
+    group_of = None if groups is None else [groups[node] if node in groups else object() for node in nodes]
     # Without ``reciprocity`` no tie counts as mutual: all are swapped and dealt as one kind.
     mutual = np.array([reciprocity and a != b and (b, a) in present for a, b in zip(source, target, strict=True)])
 
@@ -309,9 +343,104 @@ def rewire_profile_preserving(
     n_pairs = len(classes_of_pair)
     movable = n_pairs + len(singles)
     pair_share = n_pairs / movable if movable else 0.0
+    # With groups, the rotations are drawn among the ties between groups, the only ones whose rotation can move
+    # a tie from one group to another. A tie's status never changes, so these lists hold for the whole run: the
+    # one-way ties between groups, and per class group the positions of its mutual pairs between groups.
+    outside_singles: list[int] = []
+    outside_pairs: dict[tuple[int, int], list[int]] = {}
+    outside_classes: list[tuple[int, int]] = []
+    if group_of is not None:
+        outside_singles = [tie for tie in singles if group_of[source[tie]] != group_of[target[tie]]]
+        for classes, pairs in pairs_by_class.items():
+            positions = [
+                position
+                for position, (first, _second) in enumerate(pairs)
+                if group_of[source[first]] != group_of[target[first]]
+            ]
+            outside_pairs[classes] = positions
+            outside_classes.extend([classes] * len(positions))
+    outside = len(outside_classes) + len(outside_singles)
+    outside_pair_share = len(outside_classes) / outside if outside else 0.0
     for start in range(0, n_swaps if movable else 0, _SWAP_BLOCK):
-        draws = rng.random((min(_SWAP_BLOCK, n_swaps - start), 5))
-        for kind, pick, first_draw, second_draw, coin in draws.tolist():
+        block = min(_SWAP_BLOCK, n_swaps - start)
+        draws = rng.random((block, 5)).tolist()
+        # The rotations of the status-keeping mode draw apart, so that the draws without groups are unchanged.
+        turns = repeat(None) if group_of is None else rng.random((block, 3)).tolist()
+        for (kind, pick, first_draw, second_draw, coin), turn in zip(draws, turns, strict=False):
+            if turn is not None and turn[0] < GROUP_ROTATION_SHARE:
+                # ── A rotation of three ties, or of three mutual pairs, among six nodes ──
+                third_draw, backwards = turn[1], turn[2] < 0.5
+                if kind < outside_pair_share:
+                    classes = outside_classes[int(pick * len(outside_classes))]
+                    pairs, positions = pairs_by_class[classes], outside_pairs[classes]
+                    if len(positions) < 3:
+                        continue
+                    count = len(positions)
+                    i, j = positions[int(first_draw * count)], positions[int(second_draw * count)]
+                    k = positions[int(third_draw * count)]
+                    if i == j or j == k or i == k:
+                        continue
+                    if backwards:
+                        j, k = k, j
+                    # As in a swap, a pair of two equal classes can be taken either way round: two more coins,
+                    # read off the one already drawn.
+                    free = classes[0] == classes[1]
+                    tie_ab, tie_ba = pairs[i]
+                    tie_cd, tie_dc = pairs[j][::-1] if free and coin < 0.5 else pairs[j]
+                    tie_ef, tie_fe = pairs[k][::-1] if free and (coin * 2.0) % 1.0 < 0.5 else pairs[k]
+                    a, b, c = source[tie_ab], source[tie_ba], source[tie_cd]
+                    d, e, f = source[tie_dc], source[tie_ef], source[tie_fe]
+                    if len({a, b, c, d, e, f}) < 6:
+                        continue
+                    # {a⇄b}, {c⇄d}, {e⇄f} become {a⇄d}, {c⇄f}, {e⇄b}.
+                    if (a, d) in present or (d, a) in present or (c, f) in present or (f, c) in present:
+                        continue
+                    if (e, b) in present or (b, e) in present:
+                        continue
+                    inside = group_of[a] == group_of[b]
+                    if (
+                        (group_of[c] == group_of[d]) != inside
+                        or (group_of[e] == group_of[f]) != inside
+                        or (group_of[a] == group_of[d]) != inside
+                        or (group_of[c] == group_of[f]) != inside
+                        or (group_of[e] == group_of[b]) != inside
+                    ):
+                        continue
+                    present.difference_update(((a, b), (b, a), (c, d), (d, c), (e, f), (f, e)))
+                    present.update(((a, d), (d, a), (c, f), (f, c), (e, b), (b, e)))
+                    target[tie_ab], target[tie_dc], target[tie_cd] = d, a, f
+                    target[tie_fe], target[tie_ef], target[tie_ba] = c, b, e
+                    pairs[i], pairs[j], pairs[k] = (tie_ab, tie_dc), (tie_cd, tie_fe), (tie_ef, tie_ba)
+                else:
+                    if len(outside_singles) < 3:
+                        continue
+                    count = len(outside_singles)
+                    i, j = outside_singles[int(pick * count)], outside_singles[int(first_draw * count)]
+                    k = outside_singles[int(third_draw * count)]
+                    if i == j or j == k or i == k:
+                        continue
+                    if backwards:
+                        j, k = k, j
+                    a, b, c, d, e, f = source[i], target[i], source[j], target[j], source[k], target[k]
+                    if a == c or a == e or c == e or b == d or b == f or d == f:
+                        continue
+                    if a == d or a == f or c == b or c == f or e == b or e == d:
+                        continue
+                    # a→b, c→d, e→f become a→d, c→f, e→b.
+                    if (a, d) in present or (c, f) in present or (e, b) in present:
+                        continue
+                    if reciprocity and ((d, a) in present or (f, c) in present or (b, e) in present):
+                        continue
+                    if (
+                        (group_of[a] == group_of[d]) != (group_of[a] == group_of[b])
+                        or (group_of[c] == group_of[f]) != (group_of[c] == group_of[d])
+                        or (group_of[e] == group_of[b]) != (group_of[e] == group_of[f])
+                    ):
+                        continue
+                    present.difference_update(((a, b), (c, d), (e, f)))
+                    present.update(((a, d), (c, f), (e, b)))
+                    target[i], target[j], target[k] = d, f, b
+                continue
             if kind < pair_share:
                 # A class group in proportion to its pairs, then two of its pairs.
                 classes = classes_of_pair[int(pick * n_pairs)]
@@ -331,6 +460,15 @@ def rewire_profile_preserving(
                     continue
                 if (a, d) in present or (d, a) in present or (b, c) in present or (c, b) in present:
                     continue
+                if group_of is not None:
+                    # Both old pairs and both new ones must have one status: all inside a group, or all between.
+                    inside = group_of[a] == group_of[b]
+                    if (
+                        (group_of[c] == group_of[d]) != inside
+                        or (group_of[a] == group_of[d]) != inside
+                        or (group_of[b] == group_of[c]) != inside
+                    ):
+                        continue
                 present.difference_update(((a, b), (b, a), (c, d), (d, c)))
                 present.update(((a, d), (d, a), (b, c), (c, b)))
                 target[tie_ab], target[tie_dc], target[tie_ba], target[tie_cd] = d, a, c, b
@@ -349,6 +487,11 @@ def rewire_profile_preserving(
                     continue
                 # With reciprocity kept the reverses must be free too: a one-way tie never becomes mutual.
                 if reciprocity and ((d, a) in present or (b, c) in present):
+                    continue
+                if group_of is not None and (
+                    (group_of[a] == group_of[d]) != (group_of[a] == group_of[b])
+                    or (group_of[c] == group_of[b]) != (group_of[c] == group_of[d])
+                ):
                     continue
                 present.difference_update(((a, b), (c, d)))
                 present.update(((a, d), (c, b)))

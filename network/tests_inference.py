@@ -34,7 +34,7 @@ def _labelled_graph(edges: list[tuple[str, str]], labels: dict[str, int], group_
 
 def _mixing(graph: nx.DiGraph, labels: dict[str, int], permutations: int = 500, seed: int = 7) -> dict:
     return label_mixing._group_mixing(
-        graph, 1, "Group", labels, {1: "A", 2: "B", 3: "C"}, permutations=permutations, seed=seed
+        graph, 1, "Group", labels, {1: "A", 2: "B", 3: "C"}, permutations=permutations, seed=seed, reference_graphs=40
     )
 
 
@@ -104,7 +104,9 @@ class LabelMixingTests(TestCase):
         self.assertEqual(sum(map(sum, flows["ties"])), len(edges))
         self.assertEqual(sum(map(sum, flows["citations"])), 2 * len(edges))
         expected = sum(v for row in flows["expected_ties"] for v in row)
-        self.assertAlmostEqual(expected, len(edges), places=6)  # permutations move ties, never add any
+        self.assertAlmostEqual(expected, len(edges), places=2)  # the random graphs move ties, never add any
+        expected_citations = sum(v for row in flows["expected_citations"] for v in row)
+        self.assertAlmostEqual(expected_citations, 2 * len(edges), places=1)  # nor citations
 
     def test_seeded_results_are_reproducible(self) -> None:
         edges = [("a1", "a2"), ("a2", "b1"), ("b1", "b2"), ("b3", "a1"), ("a3", "b3")]
@@ -130,6 +132,281 @@ class LabelMixingTests(TestCase):
         ):
             self.assertTrue(rows)
             self.assertTrue(all(len(row) == len(columns) for row in rows))
+
+
+def _degree_wired(seed: int, hubs: int = 3, others: int = 24) -> tuple[list[tuple[str, str]], dict[str, int]]:
+    """Ties drawn by popularity alone: a few much-cited channels in a label of their own, two plain labels."""
+    rng = np.random.default_rng(seed)
+    plain = [f"{side}{i}" for side in "ab" for i in range(others)]
+    labels = {**{f"h{i}": 3 for i in range(hubs)}, **{n: 1 if n[0] == "a" else 2 for n in plain}}
+    nodes = list(labels)
+    pull = np.array([12.0 if n[0] == "h" else 1.0 for n in nodes])
+    edges = set()
+    for node in plain:
+        for target in rng.choice(nodes, size=5, replace=False, p=pull / pull.sum()).tolist():
+            if target != node:
+                edges.add((node, target))
+    return sorted(edges), labels
+
+
+def _inward_labels(seed: int, to_the_next: bool = False) -> tuple[list[tuple[str, str]], dict[str, int]]:
+    """Three labels of twenty channels that cite four of their own each, and one or two channels of another label:
+    any other channel at random, or (``to_the_next``) only channels of the label that follows."""
+    rng = np.random.default_rng(seed)
+    labels = {f"{side}{i}": label for label, side in enumerate("abc", start=1) for i in range(20)}
+    edges = {(f"{s}{i}", f"{s}{(i + k) % 20}") for s in "abc" for i in range(20) for k in (1, 2, 3, 4)}
+    following = {"a": "b", "b": "c", "c": "a"}
+    for node in labels:
+        others = [n for n in labels if n[0] != node[0] and (not to_the_next or n[0] == following[node[0]])]
+        for target in rng.choice(others, size=2, replace=False).tolist():
+            edges.add((node, target))
+    return sorted(edges), labels
+
+
+class LabelFlowTests(TestCase):
+    """The flow matrix: expected ties from the channels' degrees, the test by label permutation."""
+
+    def test_reference_graphs_keep_every_channels_ties_and_citations(self) -> None:
+        rng = np.random.default_rng(2)
+        pairs = sorted({(int(u), int(v)) for u, v in rng.integers(0, 14, size=(60, 2)) if u != v})
+        src, dst = np.array([u for u, _v in pairs]), np.array([v for _u, v in pairs])
+        cites = rng.integers(1, 9, size=len(pairs)).astype(float)
+        reference = label_mixing._flow_reference(14, src, dst, cites, graphs=30, seed=3)
+        np.testing.assert_allclose(reference.ties.sum(axis=1), np.bincount(src, minlength=14))
+        np.testing.assert_allclose(reference.ties.sum(axis=0), np.bincount(dst, minlength=14))
+        np.testing.assert_allclose(reference.citations.sum(axis=1), np.bincount(src, weights=cites, minlength=14))
+        self.assertTrue(np.all(np.diagonal(reference.ties) == 0))
+
+    def test_reference_graphs_keep_mutual_ties_mutual(self) -> None:
+        ring = [(i, (i + k) % 12) for i in range(12) for k in (1, 2)]
+        pairs = sorted(set(ring) | {(v, u) for u, v in ring})  # every tie returned
+        src, dst = np.array([u for u, _v in pairs]), np.array([v for _u, v in pairs])
+        reference = label_mixing._flow_reference(12, src, dst, np.ones(len(pairs)), graphs=20, seed=5)
+        np.testing.assert_allclose(reference.ties, reference.ties.T)
+        self.assertLess(reference.ties.max(), 1.0)  # and the pairs did move
+
+    def test_deviation_matches_the_sums_over_pairs(self) -> None:
+        rng = np.random.default_rng(4)
+        n, n_labels = 11, 3
+        ties = rng.random((n, n)) * 0.6
+        np.fill_diagonal(ties, 0.0)
+        reference = label_mixing._FlowReference(ties=ties, spread=ties * (1 - ties), citations=ties * 3.0, graphs=10)
+        labels = np.array([0, 2, 1, 1, 0, 2, 2, 1, 0, 1, 2])
+        sizes = np.bincount(labels, minlength=n_labels)
+        observed = rng.integers(0, 6, size=(n_labels, n_labels)).astype(float)
+        deviation = label_mixing._FlowDeviation(reference, sizes, int(observed.sum()))
+        expected, citations = deviation.expected(labels)
+        z, inside = deviation.of(labels, observed)
+        inside_variance = 0.0
+        for a in range(n_labels):
+            for b in range(n_labels):
+                block = ties[np.ix_(labels == a, labels == b)]
+                self.assertAlmostEqual(expected[a, b], block.sum())
+                self.assertAlmostEqual(citations[a, b], 3.0 * block.sum())
+                variance = (
+                    (block * (1 - block)).sum()
+                    * (1 - observed[a].sum() / observed.sum())
+                    * (1 - observed[:, b].sum() / observed.sum())
+                )
+                self.assertAlmostEqual(z[a, b], (observed[a, b] - block.sum()) / variance**0.5, places=6)
+                if a == b:
+                    inside_variance += variance
+        self.assertAlmostEqual(inside, (np.trace(observed) - np.trace(expected)) / inside_variance**0.5, places=6)
+
+    def test_expected_flows_keep_each_labels_ties(self) -> None:
+        edges, labels = _degree_wired(1)
+        flows = _mixing(_labelled_graph(edges, labels), labels, permutations=50)["flows"]
+        ties, expected = np.array(flows["ties"], dtype=float), np.array(flows["expected_ties"], dtype=float)
+        np.testing.assert_allclose(expected.sum(axis=1), ties.sum(axis=1), atol=0.01)
+        np.testing.assert_allclose(expected.sum(axis=0), ties.sum(axis=0), atol=0.01)
+
+    def test_a_much_cited_label_is_not_read_as_sought_after(self) -> None:
+        # Nobody prefers anybody: the three much-cited channels draw ties by their popularity alone.
+        edges, labels = _degree_wired(1)
+        result = _mixing(_labelled_graph(edges, labels), labels, permutations=400)
+        names = result["labels"]
+        hub = names.index("C")
+        flows = result["flows"]
+        n, m = len(labels), len(edges)
+        for citing in (names.index("A"), names.index("B")):
+            by_size = m * 24 * 3 / (n * (n - 1))  # what the labels' sizes give the flow
+            self.assertGreater(flows["ties"][citing][hub], 2 * by_size)
+            self.assertAlmostEqual(flows["ratio"][citing][hub], 1.0, delta=0.15)
+            self.assertGreater(flows["q"][citing][hub], 0.05)
+
+    def test_ties_inside_labels_are_tested_with_the_degrees_held(self) -> None:
+        # Two labels of busy channels that keep to themselves, a third whose channels are only cited.
+        labels = {f"{side}{i}": label for side, label in (("a", 1), ("b", 2)) for i in range(12)}
+        labels.update({f"c{i}": 3 for i in range(6)})
+        edges = [(f"{s}{i}", f"{s}{(i + k) % 12}") for s in "ab" for i in range(12) for k in (1, 2, 3)]
+        edges += [(f"{s}{i}", f"c{i % 6}") for s in "ab" for i in range(12)]
+        result = _mixing(_labelled_graph(edges, labels), labels, permutations=400)
+        self.assertEqual(result["ties_inside"], 72)
+        self.assertLess(result["ties_inside_expected"], 50)
+        self.assertGreater(result["ties_inside_z"], 5)
+        self.assertLess(result["ties_inside_p"], 0.05)
+        # With no preference, the ties inside labels sit where the degrees put them.
+        plain_edges, plain_labels = _degree_wired(1)
+        plain = _mixing(_labelled_graph(plain_edges, plain_labels), plain_labels, permutations=400)
+        self.assertAlmostEqual(plain["ties_inside"] / plain["ties_inside_expected"], 1.0, delta=0.2)
+        self.assertGreater(plain["ties_inside_p"], 0.05)
+
+    def test_a_planted_flow_is_flagged(self) -> None:
+        # Every channel sends and receives four ties; each label cites the next one only.
+        size, labels = 15, {}
+        for label, side in enumerate("abc", start=1):
+            labels.update({f"{side}{i}": label for i in range(size)})
+        edges = [
+            (f"{side}{i}", f"{following}{(i + k) % size}")
+            for side, following in zip("abc", "bca", strict=True)
+            for i in range(size)
+            for k in range(4)
+        ]
+        result = _mixing(_labelled_graph(edges, labels), labels, permutations=400)
+        flows = result["flows"]
+        a, b, c = (result["labels"].index(name) for name in "ABC")
+        self.assertEqual(flows["ties"][a][b], 4 * size)
+        self.assertAlmostEqual(flows["expected_ties"][a][b], 4 * size / 3, delta=4)
+        self.assertGreater(flows["z"][a][b], 5)
+        self.assertLess(flows["q"][a][b], 0.05)
+        self.assertLess(flows["z"][a][c], -5)  # the ties that went to B are missing from A's other flows
+        self.assertLess(flows["q"][a][c], 0.05)
+
+    def test_tested_flows_are_read_off_the_labels_sizes(self) -> None:
+        # 37 channels, 90 ties: a pair of channels is worth 90 / (37 × 36) = 0.068 ties.
+        tested = label_mixing._tested_flows(90, np.array([20, 12, 3, 2]))
+        self.assertTrue(tested[0, 1])  # 240 pairs of channels: the sizes give 16 ties
+        self.assertTrue(tested[0, 2])  # 60 pairs: 4.1 ties
+        self.assertFalse(tested[1, 2])  # 36 pairs: 2.4 ties
+        self.assertFalse(tested[0, 3])  # 40 pairs: 2.7 ties
+        self.assertFalse(tested[2, 3])
+        self.assertTrue(tested[0, 0] and tested[1, 1])
+        self.assertTrue(tested[2, 2])  # a label's own flow, from three channels on, whatever its size gives
+        self.assertFalse(tested[3, 3])  # two channels make two ordered pairs
+        np.testing.assert_array_equal(tested, tested.T)
+
+    def test_a_flow_between_two_small_labels_is_listed_untested(self) -> None:
+        # Two labels of two channels citing each other on every pair, in a network of two large labels.
+        labels = {f"{side}{i}": label for side, label in (("a", 1), ("b", 2)) for i in range(15)}
+        edges = [(f"{s}{i}", f"{s}{(i + k) % 15}") for s in "ab" for i in range(15) for k in (1, 2)]
+        labels.update({"c0": 3, "c1": 3, "d0": 4, "d1": 4})
+        edges += [("c0", "d0"), ("c0", "d1"), ("c1", "d0"), ("c1", "d1"), ("d0", "a0"), ("a1", "c0")]
+        result = label_mixing._group_mixing(
+            _labelled_graph(edges, labels),
+            1,
+            "Group",
+            labels,
+            {1: "A", 2: "B", 3: "C", 4: "D"},
+            200,
+            7,
+            reference_graphs=40,
+        )
+        c, d = result["labels"].index("C"), result["labels"].index("D")
+        flows = result["flows"]
+        self.assertEqual(flows["ties"][c][d], 4)
+        self.assertLess(flows["expected_ties"][c][d], 1)
+        self.assertGreater(flows["ratio"][c][d], 4)
+        self.assertIsNone(flows["q"][c][d])  # too small for a test, whatever the count
+        self.assertIsNone(flows["z"][c][d])
+        self.assertIsNotNone(flows["q"][result["labels"].index("A")][result["labels"].index("A")])
+
+    def test_leaving_reference_holds_the_ties_inside_every_label(self) -> None:
+        edges, labels = _inward_labels(seed=3)
+        nodes = sorted(labels)
+        index = {node: position for position, node in enumerate(nodes)}
+        codes = np.array([labels[node] - 1 for node in nodes])
+        src, dst = np.array([index[u] for u, _v in edges]), np.array([index[v] for _u, v in edges])
+        observed = np.bincount(codes[src] * 3 + codes[dst], minlength=9).reshape(3, 3).astype(float)
+        expected, spread = label_mixing._leaving_reference(len(nodes), src, dst, np.ones(len(edges)), codes, 30, 5)
+        np.testing.assert_allclose(np.diagonal(expected), np.diagonal(observed))  # held where they are
+        np.testing.assert_allclose(np.diagonal(spread), 0.0)
+        np.testing.assert_allclose(expected.sum(axis=1), observed.sum(axis=1))  # and so what each label sends
+        np.testing.assert_allclose(expected.sum(axis=0), observed.sum(axis=0))  # and receives outside itself
+        self.assertGreater(spread[0, 1], 0)  # which other label a tie reaches is redrawn
+
+    def test_a_flow_low_because_its_labels_keep_to_themselves_is_not_low_among_the_ties_that_leave(self) -> None:
+        # Three labels citing mostly inside; the few ties that leave a label land on the others by chance.
+        edges, labels = _inward_labels(seed=3)
+        result = _mixing(_labelled_graph(edges, labels), labels, permutations=400)
+        flows = result["flows"]
+        a, b = result["labels"].index("A"), result["labels"].index("B")
+        self.assertLess(flows["ratio"][a][b], 0.7)  # against the degrees: too few ties from A to B
+        self.assertLess(flows["q"][a][b], 0.05)
+        self.assertAlmostEqual(flows["ratio_leaving"][a][b], 1.0, delta=0.35)  # among those that leave A: as many
+        self.assertGreater(flows["q_leaving"][a][b], 0.05)
+        self.assertIsNone(flows["expected_leaving"][a][a])  # a label's own flow is not part of this reading
+        self.assertIsNone(flows["q_leaving"][a][a])
+
+    def test_a_planted_flow_shows_among_the_ties_that_leave(self) -> None:
+        # The same labels, but every tie that leaves a label goes to the next one.
+        edges, labels = _inward_labels(seed=3, to_the_next=True)
+        result = _mixing(_labelled_graph(edges, labels), labels, permutations=400)
+        flows = result["flows"]
+        a, b, c = (result["labels"].index(name) for name in "ABC")
+        self.assertEqual(flows["ties"][a][c], 0)
+        self.assertAlmostEqual(flows["expected_leaving"][a][b], flows["ties"][a][b] / 2, delta=3)
+        self.assertGreater(flows["z_leaving"][a][b], 3)
+        self.assertLess(flows["q_leaving"][a][b], 0.05)
+        self.assertLess(flows["z_leaving"][a][c], -3)
+        self.assertLess(flows["q_leaving"][a][c], 0.05)
+
+    def test_a_flow_expecting_few_ties_among_those_that_leave_is_not_tested_there(self) -> None:
+        # Three labels citing inside, and two ties from each label to each of the others: twelve ties leave.
+        labels = {f"{side}{i}": label for label, side in enumerate("abc", start=1) for i in range(20)}
+        edges = {(f"{s}{i}", f"{s}{(i + k) % 20}") for s in "abc" for i in range(20) for k in (1, 2, 3, 4)}
+        for citing in "abc":
+            for cited in "abc":
+                if citing != cited:
+                    edges |= {(f"{citing}{i}", f"{cited}{i + 7}") for i in (ord(cited) % 5, ord(cited) % 5 + 9)}
+        flows = _mixing(_labelled_graph(sorted(edges), labels), labels, permutations=100)["flows"]
+        self.assertEqual(flows["ties"][0][1], 2)
+        self.assertIsNotNone(flows["q"][0][1])  # tested against the degrees: the labels are large enough
+        self.assertLess(flows["expected_leaving"][0][1], 3)  # listed with its expected ties in the second reading,
+        self.assertIsNone(flows["q_leaving"][0][1])  # and not tested there: under three ties expected
+        self.assertIsNone(flows["z_leaving"][0][1])
+
+    def test_two_labels_have_no_reading_among_the_ties_that_leave(self) -> None:
+        # A tie that leaves one of two labels can only reach the other: nothing is left to chance.
+        labels = {f"{side}{i}": label for side, label in (("a", 1), ("b", 2)) for i in range(15)}
+        edges = [(f"{s}{i}", f"{s}{(i + k) % 15}") for s in "ab" for i in range(15) for k in (1, 2)]
+        edges += [(f"a{i}", f"b{(3 * i) % 15}") for i in range(15)] + [
+            (f"b{i}", f"a{(2 * i + 1) % 15}") for i in range(15)
+        ]
+        flows = _mixing(_labelled_graph(sorted(set(edges)), labels), labels, permutations=100)["flows"]
+        self.assertTrue(all(value is None for row in flows["expected_leaving"] for value in row))
+        self.assertTrue(all(value is None for row in flows["q_leaving"] for value in row))
+        self.assertIsNotNone(flows["q"][0][1])  # the first reading is there
+
+    def test_a_flow_the_random_graphs_cannot_move_is_not_tested(self) -> None:
+        labels = {"a1": 1, "a2": 1, "b1": 2, "b2": 2}
+        result = _mixing(_labelled_graph([("a1", "b1")], labels), labels, permutations=50)
+        flows = result["flows"]
+        a, b = result["labels"].index("A"), result["labels"].index("B")
+        self.assertEqual(flows["expected_ties"][a][b], 1.0)
+        self.assertEqual(flows["ratio"][a][b], 1.0)
+        self.assertTrue(all(q is None for row in flows["q"] for q in row))
+        self.assertIsNone(result["ties_inside_p"])
+
+    def test_groups_on_the_same_channels_share_the_random_graphs(self) -> None:
+        first, second, partial = (label_group(name, is_primary=False) for name in ("Guild", "Region", "Rank"))
+        guilds = [make_label(name, group=first) for name in ("Smiths", "Weavers")]
+        regions = [make_label(name, group=second) for name in ("North", "South")]
+        ranks = [make_label(name, group=partial) for name in ("Master", "Novice")]
+        graph = nx.DiGraph()
+        for i in range(8):
+            partitions = {first.pk: (guilds[i % 2].pk, "#000"), second.pk: (regions[i // 4].pk, "#000")}
+            if i < 6:
+                partitions[partial.pk] = (ranks[i % 2].pk, "#000")
+            graph.add_node(str(i), data={"group_partitions": partitions})
+        for i in range(8):
+            for k in (1, 3):
+                graph.add_edge(str(i), str((i + k) % 8), weight=1.0, weight_forwards=1.0)
+        with patch.object(label_mixing, "_flow_reference", wraps=label_mixing._flow_reference) as built:
+            result = label_mixing.compute_label_mixing(graph, permutations=20, reference_graphs=5)
+        self.assertEqual({g["group"] for g in result["groups"]}, {"Guild", "Region", "Rank"})
+        self.assertEqual(built.call_count, 2)  # Guild and Region label the same eight channels, Rank six of them
+        self.assertEqual(result["reference_graphs"], 5)
+        self.assertTrue(all(g["reference_graphs"] == 5 for g in result["groups"]))
 
 
 class ComputeLabelMixingTests(TestCase):
