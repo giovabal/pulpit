@@ -203,7 +203,7 @@ An analyst registers a channel as a vacancy with a closure date. Pulpit then ide
 
 | Score | Question | Method |
 | :---- | :------- | :----- |
-| Amplifier Coverage | What fraction of orphaned amplifiers have started forwarding the candidate? | Coverage / recall (|A ∩ B| / |A|) |
+| Amplifier Coverage | What fraction of orphaned amplifiers have started forwarding the candidate? | Coverage / recall (\|A ∩ B\| / \|A\|) |
 | New-adopter Coverage | Of the orphans that never forwarded the candidate before the closure, how many adopted it after? | Coverage restricted to genuine new adopters — the pre-existing-habit share removed |
 | Neighbour-set Equivalence | Does the candidate occupy the same position — same inputs, same amplifiers? | Cosine similarity (Lorrain & White 1971) |
 | Brokerage overlap | Does the candidate sit in the same organizational position — drawing on the same source orgs and amplified by the same audience orgs? | Jaccard of the (source-org, amplifier-org) pairs it spans; a one-degree structural-position overlap, not content flow. Brokerage *concept* per Gould & Fernandez 1989 (not their census) |
