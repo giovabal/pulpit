@@ -173,7 +173,7 @@ channel, or per pair of channels, carries the channels' ids (`Channel ID`), the 
 </figure>
 <br>
 
-Powered by [Sigma.js](http://sigmajs.org/). Generated with `--graph-2d`. **Requires an HTTP server** — see [Opening the output files](#opening-the-output-files-http-server-vs-direct-file-access).
+Generated with `--graph-2d`. **Requires an HTTP server** — see [Opening the output files](#opening-the-output-files-http-server-vs-direct-file-access).
 
 **Controls:**
 
@@ -195,7 +195,7 @@ Powered by [Sigma.js](http://sigmajs.org/). Generated with `--graph-2d`. **Requi
 
 ## graph3d.html — structural 3D map
 
-Powered by [Three.js](https://threejs.org/). Generated with `--graph-3d`. **Requires an HTTP server** — see [Opening the output files](#opening-the-output-files-http-server-vs-direct-file-access).
+Generated with `--graph-3d`. **Requires an HTTP server** — see [Opening the output files](#opening-the-output-files-http-server-vs-direct-file-access).
 
 - Rotate, zoom, and pan the graph in three dimensions
 - Click a node to open the same detail panel as in the 2D view

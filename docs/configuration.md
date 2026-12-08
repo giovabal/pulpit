@@ -56,17 +56,9 @@ Optional knobs for the Telethon client.
 | `DB_HOST` | All non-SQLite backends: host | `localhost` |
 | `DB_PORT` | All non-SQLite backends: port | `5432` (PostgreSQL), `3306` (MySQL/MariaDB), `1521` (Oracle) |
 
-**Minimum versions.** SQLite 3.37, PostgreSQL 15, MySQL 8.4, MariaDB 10.11, Oracle 19. `setup.sh` checks the SQLite version up front, since some long-term-support distributions still ship a library older than 3.37 (Ubuntu 20.04 and Debian 11 among them) — on those, either upgrade SQLite or use one of the server backends.
+The minimum version of each engine and the Python driver a server engine needs (installed separately) are in [Technology stack § Databases](technology-stack.md#databases).
 
-Each non-SQLite backend requires its driver — install separately before running:
-
-```sh
-pip install psycopg2-binary   # PostgreSQL
-pip install mysqlclient        # MySQL or MariaDB
-pip install oracledb           # Oracle
-```
-
-> SQLite is the default and works out of the box; it is configured with WAL journal mode and `synchronous=NORMAL` for better concurrency. Server-based backends are recommended when running Pulpit on a shared server or when the database may be accessed by multiple processes concurrently. MySQL and MariaDB connections use `utf8mb4` charset; create the database with `CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` to match. For Oracle, `DB_NAME` accepts a service name (`ORCL`), an Easy Connect string (`host/service`), or a full TNS alias defined in `tnsnames.ora`.
+> MySQL and MariaDB connections use `utf8mb4` charset; create the database with `CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` to match. For Oracle, `DB_NAME` accepts a service name (`ORCL`), an Easy Connect string (`host/service`), or a full TNS alias defined in `tnsnames.ora`.
 
 ---
 
@@ -197,7 +189,7 @@ Edge direction is fixed: a forward of Y's content by X produces an X→Y edge (c
 | Path | Effect | Built-in default |
 | :--- | :----- | ---------------: |
 | `outputs.graph` | Write `graph.html` (the structural 2D map) | `false` |
-| `outputs.graph_3d` | Write `graph3d.html` (the structural 3D map, Three.js) | `false` |
+| `outputs.graph_3d` | Write `graph3d.html` (the structural 3D map) | `false` |
 | `outputs.html` | Write HTML tables (channel, network, community) | `false` |
 | `outputs.xlsx` | Write Excel workbooks alongside HTML tables | `false` |
 | `outputs.gexf` | Write `network.gexf` (Gephi-compatible) | `false` |

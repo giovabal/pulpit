@@ -326,7 +326,7 @@ Do not assume the answer. On a real corpus of 377 tied channels the nested SBM f
 
 Because a block answers "who cites and is cited alike?" and not "where are the cohesive groups?", the SBM does not feed the [consensus partition](#consensus) or the [consensus matrix](#consensus-matrix). It stays in the partition-comparison matrices, where its distance from the cohesive methods is the result.
 
-**Dependency.** The SBM requires the `graph-tool` package, which is **not installable from pip** (it is a compiled C++ library). Install it via conda-forge (`conda install -c conda-forge graph-tool`) or your system package manager (Debian/Ubuntu: `apt install python3-graph-tool` from the maintainer's repository; a virtualenv must then be created with `--system-site-packages`, from the Python version the package was built for, to see it — `setup.sh` does both automatically). If `graph-tool` is missing, requesting `SBM` fails with a clear error and the other strategies are unaffected.
+**Dependency.** The SBM needs graph-tool, an optional package that pip cannot install ([Technology stack § graph-tool](technology-stack.md#graph-tool-optional)). Without it, requesting `SBM` fails with a clear error and the other strategies are unaffected.
 
 **References:**
 - Karrer, B. & Newman, M.E.J. (2011) "Stochastic blockmodels and community structure in networks." *Physical Review E* 83(1), 016107. [doi:10.1103/PhysRevE.83.016107](https://doi.org/10.1103/PhysRevE.83.016107) — the degree-corrected SBM.
@@ -352,7 +352,7 @@ Pulpit fits it on the **undirected W+Wᵀ projection** (assortativity is a symme
 
 The three-way division of labour: **Leiden** = descriptive cohesive communities (always returns a partition, fast, interpretable); **SBM** = inferential *role* blocks (source/amplifier structure cohesion methods can't see); **assortative SBM** = inferential *cohesive* communities (Leiden's question, with statistical support). When Leiden reports twelve communities and the assortative SBM reports five, the difference is a measurement: seven of Leiden's divisions don't have statistical evidence behind them at this data size.
 
-**Dependency.** Like the SBM, requires `graph-tool` (conda-forge / system packages, **not pip**); a missing package fails with a clear message and the other strategies are unaffected.
+**Dependency.** Like the SBM, it needs [graph-tool](technology-stack.md#graph-tool-optional); a missing package fails with a clear message and the other strategies are unaffected.
 
 **References:**
 - Zhang, L. & Peixoto, T.P. (2020) "Statistical inference of assortative community structures." *Physical Review Research* 2, 043271. [doi:10.1103/PhysRevResearch.2.043271](https://doi.org/10.1103/PhysRevResearch.2.043271) — the Bayesian planted-partition model and the modularity-overfits result.

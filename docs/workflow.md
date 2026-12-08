@@ -337,7 +337,7 @@ Per-channel z-scored engagement is always on once the relevant migration has bee
 
 Go to **Operations → Exports** (`/operations/exports/`) to see all your exports. Click an export name to open its index page, which links to the interactive map, tables, and any other files you generated.
 
-You can also share an export by copying the whole `exports/<name>/` folder to a web server or to a colleague's machine. The files are self-contained and work without an internet connection.
+You can also share an export by copying the whole `exports/<name>/` folder to a web server or to a colleague's machine. Viewing it needs no Pulpit, Python or database, but its maps and charts load their libraries from the internet ([Technology stack § What needs an internet connection](technology-stack.md#what-needs-an-internet-connection)).
 
 ---
 
@@ -411,7 +411,7 @@ python manage.py structural_analysis --measures "MODULEROLE(basis=LEIDEN_DIRECTE
 python manage.py structural_analysis --measures "MODULEROLE(basis=LEIDEN_CPM_RESOLUTION_0_05)" --community-strategies "LEIDEN_CPM(resolution=0.01),LEIDEN_CPM(resolution=0.05)"
 python manage.py structural_analysis --measures DIFFUSIONLAG --diffusion-window 7   # bare token inherits the global default; 0 disables
 python manage.py structural_analysis --community-strategies LEIDEN_DIRECTED
-python manage.py structural_analysis --community-strategies "SBM(mode=NESTED),SBM(mode=FLAT)"   # role-based blocks; needs graph-tool (conda/apt, not pip)
+python manage.py structural_analysis --community-strategies "SBM(mode=NESTED),SBM(mode=FLAT)"   # role-based blocks; needs graph-tool
 python manage.py structural_analysis --community-strategies "SBM(weights=POISSON)" --edge-weight-strategy TOTAL   # weighted SBM: blocks reflect citation intensity (POISSON=counts, EXPONENTIAL=PARTIAL_* ratios)
 python manage.py structural_analysis --community-strategies "SBM(refine=MCMC)"   # posterior sampling: max-marginal blocks + per-channel SBM-confidence column (slower)
 python manage.py structural_analysis --community-strategies "LEIDEN,LOUVAIN"   # classic Louvain baseline alongside Leiden, for comparison with older studies

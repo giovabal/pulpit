@@ -114,12 +114,12 @@ The core data model is a **directed, weighted citation graph**: a directed edge 
 
 ## What you get
 
-After export, the output directory contains self-contained files that can be shared without an internet connection. Multiple named exports can coexist — each is written atomically, so an interrupted run never corrupts a previous result.
+After export, the output directory is a static web site: copy it to any web server, or hand the folder to a colleague. Its maps and charts load their libraries from the internet ([what needs a connection](docs/technology-stack.md#what-needs-an-internet-connection)). Multiple named exports can coexist — each is written atomically, so an interrupted run never corrupts a previous result.
 
 | Output | What it is |
 | :----- | :--------- |
 | **Structural 2D map** (`graph.html`) | Search, filter by community, resize nodes by any measure, click for channel detail. Switch between ForceAtlas2, Kamada-Kawai, Spectral, Spring, Circular, Community-shell, t-SNE, UMAP, and Hyperbolic layouts with animated transitions — no re-export required. [more](docs/export-formats.md#graphhtml--structural-2d-map) |
-| **Structural 3D map** (`graph3d.html`) | Three.js, rotate/zoom/inspect; multiple themes and coloured-edge toggle [more](docs/export-formats.md#graph3dhtml--structural-3d-map) |
+| **Structural 3D map** (`graph3d.html`) | Rotate, zoom, inspect; multiple themes and coloured-edge toggle [more](docs/export-formats.md#graph3dhtml--structural-3d-map) |
 | **Channel table** (`channel_table.html/.xlsx`) | One row per channel with all computed measures, sortable; per-year sparklines when a timeline was exported [more](docs/export-formats.md#channel_tablehtml--xlsx--per-channel-metrics) |
 | **Network statistics table** (`network_table.html/.xlsx`) | Whole-ecosystem metrics, measure comparison scatter plot, modularity-by-strategy table [more](docs/export-formats.md#network_tablehtml--xlsx--whole-network-statistics) |
 | **Community table** (`community_table.html/.xlsx`) | Per-community metrics for each detection strategy; label-group × community cross-tabulations; cross-strategy partition-comparison matrices (ARI/AMI/NMI/VI) and a community-intersection Sankey [more](docs/export-formats.md#community_tablehtml--xlsx--per-community-metrics) |
@@ -249,13 +249,15 @@ See [Robustness analysis](docs/robustness-analysis.md) for the formal definition
 
 ## Technical foundation
 
-**Crawling.** The official Telegram API (via [Telethon](https://github.com/LonamiWebs/Telethon)) downloads messages from the channels you select. For each message, Pulpit records forwards (which channel's content was reposted) and mentions of other channels (`t.me/` links and @handles). The result is a directed, weighted graph. Edge weight is computed as the number of forwards and references from A to B divided by the number of A's messages that contain any outward reference — not A's total message count — so channels that mostly publish original content and channels that are mostly aggregators are treated symmetrically.
+Pulpit is a Python web application built on Django. The libraries, databases and browser components behind it, and what each needs, are listed in [Technology stack](docs/technology-stack.md).
 
-**Analysis.** The graph is analysed with [NetworkX](https://networkx.org/). Node-level measures rank channels by influence, reach, or structural importance; the battery is deliberately matched to what Telegram's forward-attribution data can support, and the measures left out are documented with the same care as the ones included ([why](docs/network-measures.md#measures-deliberately-not-computed)). Community detection algorithms identify clusters. Whole-network statistics — density, reciprocity, algebraic connectivity (Fiedler 1973), E-I index (Krackhardt & Stern 1988), global efficiency (Latora & Marchiori 2001), and more — characterise the ecosystem as a system. Cross-strategy partition-comparison matrices (ARI, AMI, NMI, VI) quantify how much any two community partitions agree, independently of community labels.
+**Crawling.** The official Telegram API downloads messages from the channels you select. For each message, Pulpit records forwards (which channel's content was reposted) and mentions of other channels (`t.me/` links and @handles). The result is a directed, weighted graph. Edge weight is computed as the number of forwards and references from A to B divided by the number of A's messages that contain any outward reference — not A's total message count — so channels that mostly publish original content and channels that are mostly aggregators are treated symmetrically.
 
-**Layout and visualisation.** Nodes are placed using [ForceAtlas2](https://github.com/bhargavchippada/forceatlas2) seeded from a Kamada-Kawai initial layout, improving reproducibility across re-exports. Alternative spatial layouts (Spectral, Spring, Circular, Community shells, t-SNE, UMAP, and Hyperbolic) are pre-computed at export time and selectable at viewing time with smooth animated transitions. The structural 2D map is a self-contained HTML file powered by [Sigma.js](http://sigmajs.org/). The optional structural 3D map uses [Three.js](https://threejs.org/) with Lambert-shaded spheres and full mouse rotation, zoom, and pan.
+**Analysis.** Node-level measures rank channels by influence, reach, or structural importance; the battery is deliberately matched to what Telegram's forward-attribution data can support, and the measures left out are documented with the same care as the ones included ([why](docs/network-measures.md#measures-deliberately-not-computed)). Community detection algorithms identify clusters. Whole-network statistics — density, reciprocity, algebraic connectivity (Fiedler 1973), E-I index (Krackhardt & Stern 1988), global efficiency (Latora & Marchiori 2001), and more — characterise the ecosystem as a system. Cross-strategy partition-comparison matrices (ARI, AMI, NMI, VI) quantify how much any two community partitions agree, independently of community labels.
 
-**Storage and access control.** Data is stored in SQLite by default — a single file, no database server required. PostgreSQL, MySQL/MariaDB, and Oracle are supported for multi-user deployments. The browser interface supports three access modes: fully open (personal use on your own machine), semi-protected (public channel browser, restricted operations panel), and fully protected (login required for all pages).
+**Layout and visualisation.** Nodes are placed using ForceAtlas2 seeded from a Kamada-Kawai initial layout, improving reproducibility across re-exports. Alternative spatial layouts (Spectral, Spring, Circular, Community shells, t-SNE, UMAP, and Hyperbolic) are pre-computed at export time and selectable at viewing time with smooth animated transitions. The structural 2D map is an interactive web page; the optional structural 3D map adds full mouse rotation, zoom, and pan.
+
+**Storage and access control.** Data is stored in a single SQLite file by default, with no database server to run; server databases are supported for multi-user deployments. The browser interface supports three access modes: fully open (personal use on your own machine), semi-protected (public channel browser, restricted operations panel), and fully protected (login required for all pages).
 
 **CLI access.** Every operation is also available as a management command for scripting, scheduling, and automation. See the [Workflow](docs/workflow.md#advanced-running-from-the-command-line) documentation for the full command reference.
 
@@ -268,6 +270,7 @@ See [Robustness analysis](docs/robustness-analysis.md) for the formal definition
 | File | Contents |
 | :--- | :------- |
 | [Getting started](docs/getting-started.md) | Requirements, installation, Telegram credentials, database setup, access control — written for readers with no prior programming experience |
+| [Technology stack](docs/technology-stack.md) | What Pulpit is built with: Python packages, databases, browser libraries, development tools, and what needs an internet connection |
 | [Workflow](docs/workflow.md) | Step-by-step guide: search → organize → crawl → export; all CLI options |
 | [Network measures](docs/network-measures.md) | All 12 per-channel measures with academic references and worked examples |
 | [Community detection](docs/community-detection.md) | 9 algorithms plus your label groups, consensus matrix, cross-strategy comparison, choosing a strategy |
