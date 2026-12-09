@@ -459,6 +459,30 @@ class ChannelViewSetTests(_ApiTestCase):
         self.assertIn(self.ch.pk, ids)
         self.assertNotIn(self.ch_lost.pk, ids)
 
+    def test_a_channel_labelled_in_target_is_not_shown_as_environment(self):
+        # Both were reached by the environment crawl; the second was labelled in target afterwards.
+        reached = make_channel(telegram_id=20, title="Reached", environment_depth=1)
+        adopted = make_channel(telegram_id=21, title="Adopted", environment_depth=1, label=self.label)
+        outside = make_label("Outside the study", is_in_target=False)
+        boring = make_channel(telegram_id=22, title="Boring", environment_depth=2, label=outside)
+        rows = {c["id"]: c for c in self.jget(_api("channels/")).json()["results"]}
+        self.assertEqual(
+            (
+                rows[reached.pk]["environment_depth"],
+                rows[adopted.pk]["environment_depth"],
+                rows[boring.pk]["environment_depth"],
+            ),
+            (1, None, 2),
+        )
+        self.assertIsNone(self.jget(_api(f"channels/{adopted.pk}/")).json()["environment_depth"])
+        listed = {c["id"] for c in self.jget(_api("channels/?status=environment")).json()["results"]}
+        self.assertEqual(listed, {reached.pk, boring.pk})
+        self.assertIn(adopted.pk, {c["id"] for c in self.jget(_api("channels/?status=in_target")).json()["results"]})
+        # The stamp is the crawler's: it cannot be written through the API.
+        self.jpatch(_api(f"channels/{reached.pk}/"), {"environment_depth": 5})
+        reached.refresh_from_db()
+        self.assertEqual(reached.environment_depth, 1)
+
     def test_status_filter_lost(self):
         resp = self.jget(_api("channels/?status=lost"))
         ids = [c["id"] for c in resp.json()["results"]]

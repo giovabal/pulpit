@@ -313,6 +313,42 @@ class ChannelManagerTests(TestCase):
     def test_in_target_includes_in_target_org_channel(self) -> None:
         self.assertIn(self.ch_in_target, Channel.objects.in_target())
 
+    def test_a_channel_labelled_in_target_is_no_environment_channel(self) -> None:
+        # The crawler's stamp stays; what the channel is follows its labels: in target always wins.
+        reached = make_channel(telegram_id=10, title="Reached", environment_depth=1)
+        further = make_channel(telegram_id=11, title="Further", environment_depth=2)
+        boring = make_channel(telegram_id=12, title="Boring", environment_depth=1, label=self.boring_org)
+        adopted = make_channel(telegram_id=13, title="Adopted", environment_depth=1, label=self.in_target_org)
+        once = make_channel(
+            telegram_id=14,
+            title="Once",
+            environment_depth=1,
+            label=self.in_target_org,
+            attribution_end=datetime.date(2020, 12, 31),  # a period long over still makes it a monitored channel
+        )
+        self.assertEqual(set(Channel.objects.environment()), {reached, further, boring})
+        self.assertEqual(set(Channel.objects.environment(1)), {reached, boring})
+        levels = {c.title: c.environment_level for c in (reached, further, boring, adopted, once, self.ch_orphan)}
+        self.assertEqual(
+            levels, {"Reached": 1, "Further": 2, "Boring": 1, "Adopted": None, "Once": None, "Channel C": None}
+        )
+        self.assertEqual((adopted.environment_depth, once.environment_depth), (1, 1))  # the stamp is kept
+        # The same from the label periods already loaded, without another query.
+        loaded = {c.title: c for c in Channel.objects.prefetch_related("channel_labels__label")}
+        with self.assertNumQueries(0):
+            self.assertEqual(
+                (
+                    loaded["Adopted"].environment_level,
+                    loaded["Boring"].environment_level,
+                    loaded["Reached"].environment_level,
+                ),
+                (None, 1, 1),
+            )
+        # Labelled out of target again, it is the environment channel it was.
+        adopted.channel_labels.all().delete()
+        self.assertEqual(Channel.objects.get(pk=adopted.pk).environment_level, 1)
+        self.assertIn(adopted, Channel.objects.environment())
+
     def test_in_target_excludes_boring_org_channel(self) -> None:
         self.assertNotIn(self.ch_boring, Channel.objects.in_target())
 
@@ -1046,6 +1082,16 @@ class ChannelDetailViewTests(TestCase):
 
     def test_nonexistent_channel_returns_404(self) -> None:
         self.assertEqual(self.client.get(reverse("channel-detail", kwargs={"pk": 99999})).status_code, 404)
+
+    def test_the_environment_badge_is_not_shown_once_the_channel_is_labelled_in_target(self) -> None:
+        reached = make_channel(telegram_id=50, title="Reached", environment_depth=1)
+        adopted = make_channel(
+            telegram_id=51, title="Adopted", environment_depth=1, label=make_label("Monitored", is_in_target=True)
+        )
+        page = self.client.get(reverse("channel-detail", kwargs={"pk": reached.pk})).content.decode()
+        self.assertIn("Environment · 1", page)
+        page = self.client.get(reverse("channel-detail", kwargs={"pk": adopted.pk})).content.decode()
+        self.assertNotIn("Environment ·", page)
 
     def test_selected_channel_in_context(self) -> None:
         response = self.client.get(reverse("channel-detail", kwargs={"pk": self.ch.pk}))

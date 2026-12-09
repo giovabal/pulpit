@@ -223,7 +223,8 @@ class ChannelViewSet(
         elif status_filter == "to_inspect":
             qs = qs.filter(to_inspect=True)
         elif status_filter == "environment":
-            qs = qs.filter(environment_depth__isnull=False)
+            # Not the crawler's stamp alone: a channel labelled in target since is a monitored one.
+            qs = qs.environment()
         elif status_filter == "user":
             qs = qs.filter(is_user_account=True, is_bot=False)
         elif status_filter == "bot":

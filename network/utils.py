@@ -45,12 +45,12 @@ def environment_channels(depth: int) -> "QuerySet[Channel]":
 
     ``Channel.environment_depth`` is the distance the crawler stamped; a channel that also
     holds an in-target label over *any* period is a monitored channel and never counts as
-    environment, whatever its stamp — in target always wins.
+    environment, whatever its stamp — in target always wins (``ChannelQuerySet.environment``,
+    the one rule the pages follow too).
     """
-    from webapp.models import Channel, ChannelLabel
+    from webapp.models import Channel
 
-    in_target = ChannelLabel.objects.filter(channel=OuterRef("pk"), label__is_in_target=True)
-    return Channel.objects.filter(environment_depth__lte=depth).filter(~Exists(in_target))
+    return Channel.objects.environment(depth)
 
 
 def environment_window() -> "tuple[datetime.date | None, datetime.date | None] | None":

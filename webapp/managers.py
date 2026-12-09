@@ -20,6 +20,23 @@ class ChannelQuerySet(models.QuerySet["Channel"]):
             .exclude(is_lost=True)
         )
 
+    def environment(self, depth: int | None = None) -> ChannelQuerySet:
+        """The channels of the environment: reached by ``crawl_channels --environment`` (within ``depth``
+        citation hops, any distance when it is ``None``) and holding no in-target label over any period.
+
+        ``Channel.environment_depth`` is the distance the crawler stamped, and it is never cleared. A channel
+        that is labelled in target afterwards is a monitored channel, whatever its stamp — in target always
+        wins — so it is no environment channel here, for the graph as for the pages
+        (:attr:`Channel.environment_level` says the same of one channel).
+        """
+        from webapp.models import ChannelLabel
+
+        in_target = ChannelLabel.objects.filter(channel=OuterRef("pk"), label__is_in_target=True)
+        stamped = self.filter(environment_depth__isnull=False)
+        if depth is not None:
+            stamped = stamped.filter(environment_depth__lte=depth)
+        return stamped.filter(~Exists(in_target))
+
     def in_container_label(self, voice) -> ChannelQuerySet:
         """Channels holding any child label of ``voice`` (a container-group label).
 
@@ -62,6 +79,9 @@ class ChannelManager(models.Manager["Channel"]):
 
     def in_target(self) -> ChannelQuerySet:
         return self.get_queryset().in_target()
+
+    def environment(self, depth: int | None = None) -> ChannelQuerySet:
+        return self.get_queryset().environment(depth)
 
     def holding_handle(self, handle: str) -> ChannelQuerySet:
         return self.get_queryset().holding_handle(handle)

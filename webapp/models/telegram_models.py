@@ -95,6 +95,8 @@ class Channel(TelegramBaseModel):
     # crawl_channels --environment, kept at the smallest distance ever observed, never cleared
     # automatically. Marks the channel's messages as deliberately stored (see
     # purge_out_of_target_messages), like to_inspect does for analyst-picked channels.
+    # The stamp is what the crawler saw, not what the channel is: one labelled in target since is a
+    # monitored channel. Read `environment_level` (or `Channel.objects.environment()`) for that.
     environment_depth = models.PositiveSmallIntegerField(null=True, blank=True)
     is_user_account = models.BooleanField(default=False)
     # A user account that is a Telegram bot (Telethon ``User.bot``); only meaningful with
@@ -201,6 +203,24 @@ class Channel(TelegramBaseModel):
     def is_in_target(self) -> bool:
         """Whether the channel holds at least one in-target label (over any period)."""
         return self.channel_labels.filter(label__is_in_target=True).exists()
+
+    @property
+    def environment_level(self) -> int | None:
+        """The channel's distance in the environment, or ``None`` when it is no environment channel: never
+        reached by the environment crawl, or holding an in-target label over any period.
+
+        A channel first reached as environment and labelled in target later keeps its ``environment_depth``
+        stamp, but it is a monitored channel from then on — in target always wins, as in the graph
+        (``ChannelQuerySet.environment``). Reads the label periods already prefetched when there are any.
+        """
+        if not self.environment_depth:
+            return None
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("channel_labels")
+        if prefetched is not None:
+            monitored = any(period.label.is_in_target for period in prefetched)
+        else:
+            monitored = self.is_in_target
+        return None if monitored else self.environment_depth
 
     def representative_label(self, group: "LabelGroup | int | None" = None) -> "Label | None":
         """The label of ``group`` that best represents the channel *now*.

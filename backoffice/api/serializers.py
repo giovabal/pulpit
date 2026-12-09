@@ -273,6 +273,12 @@ class ChannelSerializer(serializers.ModelSerializer):
     profile_picture_thumbnail_url = serializers.SerializerMethodField()
     detail_url = serializers.SerializerMethodField()
     first_seen = serializers.DateTimeField(source="_created", read_only=True)
+    # The channel's distance in the environment as the pages show it: none for a channel labelled in target
+    # since the crawler stamped it (Channel.environment_level), whatever the stored stamp.
+    environment_depth = serializers.SerializerMethodField()
+
+    def get_environment_depth(self, obj):
+        return obj.environment_level
 
     def get_profile_picture_url(self, obj):
         pic = obj.profile_picture
@@ -367,7 +373,6 @@ class ChannelSerializer(serializers.ModelSerializer):
             "participants_count",
             "in_degree",
             "out_degree",
-            "environment_depth",
             "date",
             "restriction_reason",
             "message_ttl",
