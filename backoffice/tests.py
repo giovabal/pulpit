@@ -161,6 +161,19 @@ class BackofficePageTests(TestCase):
         # Every page of the section links to it.
         self.assertContains(self.client.get(reverse("backoffice:channels")), 'href="/manage/calibration/"')
 
+    def test_calibration_page_carries_the_resource_graphs_when_they_are_on(self):
+        with override_settings(RESOURCE_MONITOR=True):
+            page = self.client.get("/manage/calibration/").content.decode()
+        self.assertIn('id="bo-calib-resources"', page)
+        self.assertIn("/operations/resources/calibrate/", page)
+        self.assertIn("runner/js/resources.js", page)
+        self.assertIn("runner/css/resources.css", page)
+        with override_settings(RESOURCE_MONITOR=False):
+            page = self.client.get("/manage/calibration/").content.decode()
+        for part in ("bo-calib-resources", "runner/js/resources.js", "runner/css/resources.css"):
+            self.assertNotIn(part, page)
+        self.assertIn("backoffice/js/calibration.js", page)
+
 
 # ---------------------------------------------------------------------------
 # Helpers shared by API tests

@@ -387,6 +387,12 @@ TELEGRAM_CRAWLER_GRACE_TIME = config("TELEGRAM_CRAWLER_GRACE_TIME", default=1, c
 # --download-timeout flag on crawl_channels overrides it per run.
 TELEGRAM_CRAWLER_DOWNLOAD_TIMEOUT = config("TELEGRAM_CRAWLER_DOWNLOAD_TIMEOUT", default=240, cast=int)
 
+# ── Tasks (.env) ──────────────────────────────────────────────────────────────
+# Read what a task launched from the web interface takes of the machine — processor, memory and, for the
+# tasks that talk to Telegram, the network (runner/resources.py): the graphs under its log and the log's
+# closing line. On unless switched off; off, nothing is read and the pages show nothing of it.
+RESOURCE_MONITOR = config("RESOURCE_MONITOR", default=True, cast=bool)
+
 # ── Access control (.env) ─────────────────────────────────────────────────────
 # The project title (and its description/criteria/notes) now lives in the DB,
 # editable at Manage › Project (webapp.models.Project); it is no longer an

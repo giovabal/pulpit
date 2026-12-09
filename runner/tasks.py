@@ -118,9 +118,9 @@ def _resources_path(task: str) -> Path:
 
 
 def get_resources(task: str) -> dict | None:
-    """The readings of the task's current or last run, or ``None``: no run, no ``psutil``, or a run that ended
-    before its first reading."""
-    if task not in TASK_NAMES:
+    """The readings of the task's current or last run, or ``None``: the monitor is switched off
+    (``settings.RESOURCE_MONITOR``), no run, no ``psutil``, or a run that ended before its first reading."""
+    if not settings.RESOURCE_MONITOR or task not in TASK_NAMES:
         return None
     return resources.read_file(_resources_path(task))
 
@@ -461,11 +461,17 @@ def launch(task: str, args: list[str]) -> None:
             env[PAUSE_REQUEST_ENV] = str(_pause_request_path(task))
             env[PAUSED_ENV] = str(_paused_path(task))
         env[CLEANUP_ENV] = str(_cleanup_note_path(task))
-        # Where the wrapper finds the monitor and where its readings go.
-        env[resources.MODULE_ENV] = resources.__file__
-        env[resources.FILE_ENV] = str(_resources_path(task))
-        # Asked for by name, and withdrawn by name: the server's own environment must not decide.
-        env[resources.NETWORK_ENV] = "1" if task in NETWORK_TASKS else "0"
+        if settings.RESOURCE_MONITOR:
+            # Where the wrapper finds the monitor and where its readings go.
+            env[resources.MODULE_ENV] = resources.__file__
+            env[resources.FILE_ENV] = str(_resources_path(task))
+            # Asked for by name, and withdrawn by name: the server's own environment must not decide.
+            env[resources.NETWORK_ENV] = "1" if task in NETWORK_TASKS else "0"
+        else:
+            # Switched off (RESOURCE_MONITOR in .env): the wrapper is told nothing, whatever the server's own
+            # environment holds, so it watches nothing and adds no line to the log.
+            for name in (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV):
+                env.pop(name, None)
         # --force-color: stdout is a pipe, so Django would otherwise emit the
         # self.style.* markup as plain text and get_log_lines() could not
         # classify line severity from the ANSI codes.

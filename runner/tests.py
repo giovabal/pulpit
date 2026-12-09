@@ -308,12 +308,34 @@ class LaunchGuardsTests(_TmpMixin, TestCase):
         readings.write_text("{}")  # the previous run's: the page would draw them under the new log
         mock_proc = MagicMock()
         mock_proc.pid = 12345
-        with patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen:
+        with (
+            override_settings(RESOURCE_MONITOR=True),
+            patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen,
+        ):
             launch("calibrate", [])
         env = mock_popen.call_args.kwargs["env"]
         self.assertEqual(env[resources.FILE_ENV], str(readings))
         self.assertEqual(Path(env[resources.MODULE_ENV]).name, "resources.py")
         self.assertFalse(readings.exists())
+
+    def test_a_monitor_switched_off_tells_the_wrapper_nothing(self):
+        from runner import resources
+        from runner.tasks import launch
+
+        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV)
+        stale = self.tmp_dir / "runner_crawl_channels.resources.json"
+        stale.write_text("{}")  # of a run made while it was on
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        # Whatever the server's own environment holds.
+        with (
+            override_settings(RESOURCE_MONITOR=False),
+            patch.dict("os.environ", dict.fromkeys(ours, "1")),
+            patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen,
+        ):
+            launch("crawl_channels", [])
+        self.assertFalse(set(ours) & set(mock_popen.call_args.kwargs["env"]))
+        self.assertFalse(stale.exists())
 
     def test_the_network_is_read_for_the_tasks_that_talk_to_telegram(self):
         from runner import resources
@@ -324,7 +346,7 @@ class LaunchGuardsTests(_TmpMixin, TestCase):
         mock_proc.pid = 12345
         asked = {}
         # Said for every task, yes or no: a value in the server's own environment must not decide.
-        with patch.dict("os.environ", {resources.NETWORK_ENV: "1"}):
+        with override_settings(RESOURCE_MONITOR=True), patch.dict("os.environ", {resources.NETWORK_ENV: "1"}):
             for task in TASK_NAMES:
                 with patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen:
                     launch(task, [])
@@ -3443,8 +3465,44 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
         self.assertFalse((self.tmp_dir / "runner_task.resources.json").exists())
 
 
+@override_settings(RESOURCE_MONITOR=True)
 class TaskResourcesViewTests(_TmpMixin, TestCase):
     DOC = {"version": 1, "cores": 8, "memory_total": 1, "ended": False, "samples": [[0.5, 1.0, 2, 3.0, 4]]}
+
+    def test_switched_off_there_are_no_readings_and_no_graphs(self):
+        import os
+
+        from runner.tasks import get_resources
+
+        _write_meta(self.tmp_dir, "crawl_channels", pid=os.getpid())
+        (self.tmp_dir / "runner_crawl_channels.resources.json").write_text(json.dumps(self.DOC))
+        with override_settings(RESOURCE_MONITOR=False):
+            # A file left by a run made while it was on is not served.
+            self.assertIsNone(get_resources("crawl_channels"))
+            body = self.client.get(reverse("operations-resources", args=["crawl_channels"])).json()
+            self.assertEqual((body["status"], body["resources"]), ("running", None))
+            page = self.client.get(reverse("operations")).content.decode()
+        for part in ('id="resources-', "runner/js/resources.js", "runner/css/resources.css"):
+            self.assertNotIn(part, page)
+        self.assertIn('id="log-crawl_channels"', page)
+        self.assertEqual(get_resources("crawl_channels"), self.DOC)
+
+    def test_the_setting_is_read_from_the_environment_and_is_on_unless_said_otherwise(self):
+        import os
+        import subprocess
+
+        code = "import django; django.setup(); from django.conf import settings; print(settings.RESOURCE_MONITOR)"
+        answers = {}
+        for value in (None, "False", "0", "True"):
+            env = {**os.environ, "DJANGO_SETTINGS_MODULE": "webapp_engine.settings"}
+            env.pop("RESOURCE_MONITOR", None)
+            if value is not None:
+                env["RESOURCE_MONITOR"] = value
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+            answers[value] = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else done.stderr[-300:]
+        # The first answer is the installation's own: on, unless its .env says otherwise.
+        self.assertIn(answers.pop(None), ("True", "False"))
+        self.assertEqual(answers, {"False": "False", "0": "False", "True": "True"})
 
     def test_unknown_task_is_404(self):
         self.assertEqual(self.client.get(reverse("operations-resources", args=["no_such_task"])).status_code, 404)

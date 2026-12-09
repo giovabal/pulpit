@@ -4,7 +4,7 @@
 
 {% block extra_styles %}
 <link rel="stylesheet" href="{% vstatic 'runner/css/operations.css' %}">
-<link rel="stylesheet" href="{% vstatic 'runner/css/resources.css' %}">
+{% if RESOURCE_MONITOR %}<link rel="stylesheet" href="{% vstatic 'runner/css/resources.css' %}">{% endif %}
 {% endblock extra_styles %}
 
 {% block content %}
@@ -1362,8 +1362,8 @@
           {% if task.exit_code is not None %}data-exit="{{ task.exit_code }}"{% endif %}></span>
       </div>
       <pre class="ops-log" id="log-{{ task.name }}" role="log" aria-live="polite" aria-relevant="additions" aria-label="Task output for {{ task.title }}" tabindex="0"></pre>
-      {# Processor and memory over the run (runner/static/runner/js/resources.js); empty until a reading comes. #}
-      <div id="resources-{{ task.name }}" data-url="{% url 'operations-resources' task.name %}" aria-label="Resources used by {{ task.title }}"></div>
+      {# Processor and memory over the run (runner/static/runner/js/resources.js); empty until a reading comes. Not there at all with RESOURCE_MONITOR off. #}
+      {% if RESOURCE_MONITOR %}<div id="resources-{{ task.name }}" data-url="{% url 'operations-resources' task.name %}" aria-label="Resources used by {{ task.title }}"></div>{% endif %}
     </div>
 
     {% if task.args and task.status != "running" %}
@@ -1445,7 +1445,7 @@
 
 {% block extra_scripts %}
 <script src="{% vstatic 'runner/js/token_builder.js' %}"></script>
-<script src="{% vstatic 'runner/js/resources.js' %}"></script>
+{% if RESOURCE_MONITOR %}<script src="{% vstatic 'runner/js/resources.js' %}"></script>{% endif %}
 <script>
 // Shared helpers used by multiple IIFEs in this file. They live at script-top-level
 // (i.e. as window globals) so every IIFE below — task monitors, form-sync, save-as-defaults,

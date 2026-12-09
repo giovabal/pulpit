@@ -11,6 +11,9 @@ def web_access(request):
         "WEB_ACCESS": getattr(settings, "WEB_ACCESS", "ALL"),
         "APP_VERSION": getattr(settings, "APP_VERSION", ""),
         "REPOSITORY_URL": getattr(settings, "REPOSITORY_URL", ""),
+        # Whether a running task's processor and memory are read (runner/resources.py): the pages with a
+        # task log carry the graphs' container and script only then.
+        "RESOURCE_MONITOR": getattr(settings, "RESOURCE_MONITOR", True),
         # Project title (Manage › Project singleton) — shown in the page <title> and
         # the About modal, mirroring the title baked into HTML/XLSX exports.
         "PROJECT_TITLE": Project.load().title,
