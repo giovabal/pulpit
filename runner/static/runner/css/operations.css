@@ -956,6 +956,11 @@
   white-space: nowrap;
 }
 
+/* …and what it reads against random networks, when its network was never calibrated. */
+.analysis-calibration-note {
+  color: var(--warning);
+}
+
 /* ---- Save-as-defaults footer ---- */
 .ops-form-footer {
   display: flex;

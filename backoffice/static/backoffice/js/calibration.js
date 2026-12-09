@@ -5,6 +5,10 @@
     "use strict";
     var API = "/manage/api/calibration/";
     var POLL_MS = 2000;
+    // The network the Structural Analysis form was set to when "Calibrate these settings" was pressed there:
+    // kept by the browser, offered here as a choice of its own.
+    var FORM_KEY = "pulpit.calibration.form";
+    var FORM_CHOICE = "__form__";
 
     var $parameters = document.getElementById("bo-calib-parameters");
     var $parametersOf = document.getElementById("bo-calib-parameters-of");
@@ -68,6 +72,29 @@
         unclear: "none",
         skipped: "none"
     };
+
+    function formSettings() {
+        try {
+            var kept = JSON.parse(window.localStorage.getItem(FORM_KEY) || "null");
+            return kept && kept.network && typeof kept.network === "object" ? kept : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    // A network's options in words: the ones in use. The parameters of the near-copies and of the image copies
+    // say nothing while their edges are off, and a zero elsewhere is an option left off.
+    function optionsInWords(options) {
+        return Object.keys(options).filter(function(key) {
+            var value = options[key];
+            if (value === false || value === "" || value === null || value === undefined) return false;
+            if (/^near_copy_(?!edges)/.test(key)) return !!options.near_copy_edges;
+            if (key === "image_copy_distance") return !!options.image_copy_edges;
+            return value !== 0;
+        }).map(function(key) {
+            return key.replace(/_/g, " ") + (options[key] === true ? "" : " " + options[key]);
+        });
+    }
 
     function el(tag, className, text) {
         var node = document.createElement(tag);
@@ -171,6 +198,12 @@
         showEffort();
 
         $export.replaceChildren();
+        var kept = formSettings();
+        if (kept) {
+            var current = el("option", null, "The Structural Analysis form, as set " + fmtWhen(kept.saved_at));
+            current.value = FORM_CHOICE;
+            $export.appendChild(current);
+        }
         var panel = el("option", null, "The Operations panel's defaults");
         panel.value = "";
         $export.appendChild(panel);
@@ -180,10 +213,18 @@
             option.value = entry.name;
             $export.appendChild(option);
         });
-        if (info.exports.length) $export.value = info.exports[0].name;
-        showExport();
+        // Which to start on: the form's settings when the page was opened from it, the export named in the
+        // address (the Analysis page's "Calibrate" link), else the latest export.
+        var named = new URLSearchParams(window.location.search).get("export");
+        if (kept && window.location.hash === "#form") {
+            $export.value = FORM_CHOICE;
+        } else if (named && info.exports.some(function(entry) { return entry.name === named; })) {
+            $export.value = named;
+        } else if (info.exports.length) {
+            $export.value = info.exports[0].name;
+        }
+        takeNetwork();
 
-        renderValuesChoice();
         $jobs.max = info.max_jobs;
         $jobs.value = info.default_jobs;
         $jobsHint.textContent = "This machine has " + info.max_jobs + " processor" + (info.max_jobs === 1 ? "" : "s") + ".";
@@ -194,16 +235,43 @@
         $effortHint.textContent = chosen ? chosen.summary : "";
     }
 
+    // The options of the network chosen, whichever it is.
+    function chosenNetwork() {
+        if ($export.value === FORM_CHOICE) {
+            var kept = formSettings();
+            return kept ? { options: kept.network, calibration: kept.calibration || "", form: true } : null;
+        }
+        var entry = info.exports.filter(function(candidate) { return candidate.name === $export.value; })[0];
+        return entry ? { options: entry.options, calibration: "", form: false } : null;
+    }
+
     function showExport() {
-        var chosen = info.exports.filter(function(entry) { return entry.name === $export.value; })[0];
+        var chosen = chosenNetwork();
         if (!chosen) {
-            $exportHint.textContent = "What an analysis run from the panel with an untouched form would read.";
+            $exportHint.textContent = "Today's data with the form's defaults: what an analysis run from the panel " +
+                "with an untouched form would read.";
             return;
         }
-        var options = Object.keys(chosen.options).map(function(key) {
-            return key.replace(/_/g, " ") + " " + chosen.options[key];
-        });
-        $exportHint.textContent = "The network that analysis read" + (options.length ? ": " + options.join(", ") + "." : ".");
+        var options = optionsInWords(chosen.options);
+        var lead = chosen.form ?
+            "Today's data with the settings of the Structural Analysis form" :
+            "Today's data with the options that analysis was made with";
+        $exportHint.textContent = lead + (options.length ? ": " + options.join(", ") + "." : ".");
+    }
+
+    // A network is chosen: its timeline comes with it (it can still be changed below), and from the form the
+    // calibration chosen there too.
+    function takeNetwork() {
+        var chosen = chosenNetwork();
+        if (chosen) {
+            $step.value = chosen.options.timeline_step || "none";
+            $window.value = chosen.options.timeline_window || "";
+            if (chosen.form && info.saved.some(function(saved) { return saved.name === chosen.calibration; })) {
+                $values.value = chosen.calibration;
+                showValuesChoice();
+            }
+        }
+        showExport();
     }
 
     // Which values a run checks: Pulpit's own, or a saved calibration's.
@@ -231,7 +299,17 @@
         var checks = Array.prototype.slice.call($checks.querySelectorAll("input:checked")).map(function(box) {
             return box.value;
         });
-        var body = { checks: checks, effort: $effort.value, like_export: $export.value, calibration: $values.value };
+        var body = { checks: checks, effort: $effort.value, calibration: $values.value };
+        var chosen = chosenNetwork();
+        if (chosen && chosen.form) {
+            // Option by option; the timeline is the one set on this page.
+            body.network = {};
+            Object.keys(chosen.options).forEach(function(key) {
+                if (key !== "timeline_step" && key !== "timeline_window") body.network[key] = chosen.options[key];
+            });
+        } else {
+            body.like_export = $export.value;
+        }
         body.timeline_step = $step.value;
         body.timeline_window = $step.value !== "none" && Number($window.value) > 0 ? Number($window.value) : null;
         if ($jobs.value) body.jobs = Number($jobs.value);
@@ -636,8 +714,12 @@
             $state.textContent = "Could not load: " + error.message;
             return;
         }
-        if (first) renderForm();
-        else renderValuesChoice();
+        if (first) {
+            renderValuesChoice();
+            renderForm();
+        } else {
+            renderValuesChoice();
+        }
         renderResult(info.latest);
         renderParameters(info.latest);
         renderRuns();
@@ -652,7 +734,7 @@
     }
 
     $effort.addEventListener("change", showEffort);
-    $export.addEventListener("change", showExport);
+    $export.addEventListener("change", takeNetwork);
     $values.addEventListener("change", showValuesChoice);
     $network.addEventListener("change", showNetwork);
 

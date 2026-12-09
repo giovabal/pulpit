@@ -1960,3 +1960,91 @@ class CalibrationApiTests(_ApiTestCase):
             self.CalibrationRun.objects.filter(pk=self.run_row.pk).update(payload=self.payload, options={})
             plain = self.jget(_api(f"calibration/runs/{self.run_row.pk}/")).json()
             self.assertEqual((plain["networks"], plain["periods"], plain["timeline"]), (None, [], "no timeline"))
+
+    # ── The network of the Structural Analysis form ─────────────────────────
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_run_takes_a_network_set_option_by_option(self):
+        network = {
+            "edge_weight_strategy": "TOTAL",
+            "include_mentions": True,
+            "include_self_references": False,
+            "draw_dead_leaves": True,
+            "startdate": "2024-01-01",
+            "channel_types": "channel,group",
+            "filter_labels": "3,5",
+            "near_copy_edges": True,
+            "near_copy_threshold": 0.9,
+            "image_copy_distance": 4,
+            "environment_depth": 0,
+            "community_backbone_alpha": 0.05,
+            "robustness_alpha": 0.1,
+            "robustness_null_model": "reciprocal",
+            "robustness_null": 30,
+            "timeline_step": "month",  # the run's own timeline is the one that counts
+        }
+        with mock.patch("runner.tasks.launch") as launch, self._status(self.RUNNING):
+            resp = self.jpost(
+                _api("calibration/run/"), {"checks": ["fits"], "network": network, "timeline_step": "year"}
+            )
+        self.assertEqual(resp.status_code, 200)
+        args = launch.call_args.args[1]
+        self.assertEqual(args[:6], ["--checks", "fits", "--effort", "standard", "--timeline-step", "year"])
+        self.assertEqual(args.count("--timeline-step"), 1)
+        for flag in ("--mentions", "--no-self-references", "--draw-dead-leaves", "--near-copy-edges"):
+            self.assertIn(flag, args)
+        pairs = dict(zip(args[6::1], args[7::1], strict=False))
+        self.assertEqual(
+            [pairs[flag] for flag in ("--edge-weight-strategy", "--startdate", "--channel-types", "--filter-labels")],
+            ["TOTAL", "2024-01-01", "CHANNEL,GROUP", "3,5"],
+        )
+        self.assertEqual(
+            [pairs[flag] for flag in ("--near-copy-threshold", "--image-copy-distance", "--environment-depth")],
+            ["0.9", "4", "0"],
+        )
+        self.assertEqual(
+            [pairs[flag] for flag in ("--community-backbone-alpha", "--robustness-null-model", "--robustness-null")],
+            ["0.05", "reciprocal", "30"],
+        )
+        self.assertNotIn("--like-export", args)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_network_option_the_command_does_not_name_is_refused(self):
+        bad = [
+            "--settings=x",
+            ["include_mentions"],
+            {"settings": "x"},
+            {"include_mentions": "yes"},
+            {"startdate": "--pythonpath=/tmp"},
+            {"startdate": "01/01/2024"},
+            {"channel_types": "CHANNEL,--x"},
+            {"filter_labels": "3,-x"},
+            {"filter_labels": "0"},
+            {"edge_weight_strategy": "--settings"},
+            {"edge_weight_strategy": ["TOTAL"]},
+            {"robustness_null_model": "other"},
+            {"robustness_null_model": {"configuration": 1}},
+            {"channel_types": ["CHANNEL", "--x"]},
+            {"startdate": 20240101},
+            {"near_copy_threshold": "0.9"},
+            {"near_copy_threshold": 2},
+            {"image_copy_distance": 1.5},
+            {"environment_depth": True},
+            {"community_backbone_alpha": 1},
+        ]
+        with mock.patch("runner.tasks.launch") as launch:
+            for network in bad:
+                with self.subTest(network=network):
+                    resp = self.jpost(_api("calibration/run/"), {"checks": ["fits"], "network": network})
+                    self.assertEqual(resp.status_code, 400)
+            # …and a network is an export's or one set option by option, not both.
+            import tempfile
+            from pathlib import Path
+
+            with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+                export = Path(folder) / "exports" / "study"
+                export.mkdir(parents=True)
+                (export / "summary.json").write_text(json.dumps({"options": {}}))
+                body = {"checks": ["fits"], "network": {"include_mentions": True}, "like_export": "study"}
+                self.assertEqual(self.jpost(_api("calibration/run/"), body).status_code, 400)
+        launch.assert_not_called()

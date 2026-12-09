@@ -6,7 +6,7 @@ Several results of an analysis rest on values that are fixed in the code: how ma
 
 A calibration repeats the checks on the network at hand and says, for each value it can check, whether it holds. The check itself changes nothing: it reads the network, computes, and reports. What it finds can then be **saved** as a set of values under a name, and **chosen for an analysis** in place of Pulpit's own.
 
-Run it from **Manage → Calibration** (`/manage/calibration/`) or from a terminal with `python manage.py calibrate`. Run it once the corpus is collected and labelled, and again when the network has changed much.
+Run it from **Manage → Calibration** (`/manage/calibration/`) or from a terminal with `python manage.py calibrate`. Its place is between the analyses you explore with and the one you report: once the corpus is collected and labelled and the options of the analysis are settled, and again when the network has changed much ([Workflow § Before you rely on the numbers](workflow.md#before-you-rely-on-the-numbers)).
 
 ---
 
@@ -28,6 +28,8 @@ Three checks say nothing about a single value and test a whole procedure instead
 ---
 
 ## Running it
+
+**From the Structural Analysis form.** **Calibrate these settings**, at the foot of the options in **Operations → Structural Analysis** (next to *Write CLI command*), opens the Calibration page on the network the form would build as it is set at that moment, saved or not: its dates, scope, edge weights and the rest, with its Timeline and Window and the calibration chosen in its *Calibration* box. This is the way to calibrate the analysis you are about to run. Nothing starts until you press *Run calibration* there.
 
 **From the page.** Choose the checks, the effort, the network, the timeline and its window (as in Structural Analysis), the values to check (Pulpit's own, or a saved calibration's) and the number of worker processes, and press **Run calibration**. The run goes on in the background; the page follows its log, and **Stop** ends it, keeping the checks it finished. Every calibration is kept in the database and listed at the bottom of the page.
 
@@ -59,7 +61,17 @@ python manage.py calibrate --calibration "Spring corpus"    # check a saved cali
 | `--no-save` | Do not keep the result. |
 | `--json PATH` | Also write the result to a file. |
 
-**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges`, `--image-copy-edges`, `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`. The page offers the same two choices and starts on the most recent export.
+**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges` (with `--near-copy-threshold`, `--near-copy-min-tokens`, `--near-copy-shingle-size`), `--image-copy-edges` (with `--image-copy-distance`), `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`.
+
+On the page, *Network built as in* offers three choices:
+
+| Choice | The network |
+| :----- | :---------- |
+| **The Structural Analysis form, as set …** | The form's settings when *Calibrate these settings* was last pressed there, in this browser. Listed once that has been done. |
+| **The export …** | The options that export was made with. |
+| **The Operations panel's defaults** | What an analysis run from an untouched form would read. |
+
+Each is today's data with those options: the checks never read an export's files. The page starts on the form's settings when it was opened from the form, on the export it was opened for from the Analysis page, and otherwise on the most recent export. Choosing the form's settings or an export sets the Timeline and Window to its own; both can then be changed.
 
 **With a timeline.** An analysis with a timeline computes on the network of every period as well as on the whole range, and a year of 90 channels is another network than seven years of 400. `--timeline-step` and `--timeline-window` are the two options of Structural Analysis, with the same periods: the checks run on the whole range, then on each period's network. A period is checked from 20 channels with a tie and 50 ties up; a smaller one is listed as too small, since the checks have too little to read there and the analysis' own tests too little power. The result opens with a table, **Network by network**, of what each parameter needs on each of them, and the page shows the tables of the network chosen under *Network shown below*. A parameter is **too low** when it is too low on any network, and the value suggested is the largest any of them suggests.
 
@@ -156,6 +168,19 @@ For a test:
 | **Cannot tell** | The graphs read do not decide. | Run a higher effort. |
 
 No test is exact. The thresholds are those a real corpus' calibration found for the present random networks: mean z between −0.2 and +0.5 where the habits are as strong as in the data. A result that is off by less than the tolerance is within what the method can promise.
+
+**Which exports a calibration covers.** A calibration speaks of the networks it read. The **Analysis** page sets every export against the finished calibrations, for the four results an export can read against random networks:
+
+| Result in the export | Check that reads it |
+| :------------------- | :------------------ |
+| The modularity test (Leiden, Leiden Directed, Louvain, with the tables) | `modularity` |
+| The whole-network baselines (`SIGNIFICANCE`, with the tables) | `baselines` |
+| The label flows (`HOMOPHILY` with a partition label group, with the tables) | `flows` |
+| The robustness z-scores | `robustness` |
+
+An export that carries one of them shows a note under its name, *Not calibrated on this network*, as long as no finished calibration ran that result's check on the same networks; the note names the results concerned when you point at it. The networks are the same when the options that shape them are: dates, channel types, scope filter, edge weights, mentions, self-references, near-copies and image copies (with their parameters), dead leaves, lost and private channels, environment level, community backbone, timeline and window. An export made with a saved calibration shows no note, unless that calibration was saved for another timeline (*Made with a calibration for another timeline*). The link in the note opens this page with that export as the network.
+
+Two limits. The note compares options, never data: a calibration made before a large crawl still counts for an export made after it, so calibrate again when the network has changed much. And it says that the checks were run, not that every value held: read the result.
 
 ---
 

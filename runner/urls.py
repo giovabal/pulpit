@@ -11,6 +11,11 @@ urlpatterns = [
         views.WriteCliCommandView.as_view(),
         name="operations-write-cli-command",
     ),
+    path(
+        "calibration-settings/",
+        views.CalibrationSettingsView.as_view(),
+        name="operations-calibration-settings",
+    ),
     path("abort/<str:task>/", views.AbortTaskView.as_view(), name="operations-abort"),
     path("pause/<str:task>/", views.PauseTaskView.as_view(), name="operations-pause"),
     path("pause/<str:task>/cancel/", views.CancelPauseTaskView.as_view(), name="operations-pause-cancel"),

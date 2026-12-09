@@ -115,6 +115,28 @@
               'scope.csv in the export lists them.';
             tdName.appendChild(note);
           }
+          // What it reads against random networks, when no calibration was run on its networks.
+          var calibration = exp.calibration;
+          if (calibration && (calibration.state === 'none' || calibration.state === 'other_timeline')) {
+            var uncalibrated = document.createElement('div');
+            uncalibrated.className = 'analysis-review-note analysis-calibration-note small';
+            uncalibrated.innerHTML = '<i class="bi bi-sliders" aria-hidden="true"></i> ';
+            uncalibrated.appendChild(document.createTextNode(calibration.state === 'none'
+              ? 'Not calibrated on this network: '
+              : 'Made with a calibration for another timeline: '));
+            var calibrate = document.createElement('a');
+            calibrate.href = '{% url "backoffice:calibration" %}?export=' + encodeURIComponent(exp.name);
+            calibrate.textContent = 'calibrate';
+            uncalibrated.appendChild(calibrate);
+            // What the note is about: the results no calibration read on this export's networks, or all of them
+            // when the export was made with a calibration saved for another timeline.
+            uncalibrated.title = calibration.state === 'none'
+              ? 'Not checked on this export\'s network and timeline: ' + calibration.missing.join(', ') +
+                '. Such results rest on values chosen on one real corpus.'
+              : 'The calibration "' + calibration.name + '" was saved for ' + calibration.timeline +
+                ', not for this export\'s. Results that rest on its values: ' + calibration.results.join(', ') + '.';
+            tdName.appendChild(uncalibrated);
+          }
           tr.appendChild(tdName);
 
           var tdDate = document.createElement('td');

@@ -10,6 +10,8 @@ This guide walks you through the four steps of a Pulpit research project, from f
 
 Everything is done through the browser interface at [http://localhost:8000](http://localhost:8000). You do not need to use the terminal for normal research work.
 
+Between the analyses you explore with and the one you report there is one more step, which checks Pulpit's statistical settings on your own network: [Before you rely on the numbers](#before-you-rely-on-the-numbers).
+
 ---
 
 ## Before you start
@@ -264,6 +266,31 @@ When the export finishes, click **Data** in the navigation bar to browse your ex
 
 ---
 
+## Before you rely on the numbers
+
+A first analysis is for looking: the map, the tables, which groupings make sense. Part of what it reports, though, is a comparison with random networks, or the best of many seeded attempts, and rests on values fixed in Pulpit's code: how many swaps make a rewired network a random one, how many fits make a partition reproducible. Those values were chosen by checking them on one real corpus. **Calibration** repeats the checks on your network. Its place is between the analyses you explore with and the one you report:
+
+1. **Explore.** Run Structural Analysis as often as you need, until the options are the ones you mean to report: scope, dates, edge weights, timeline.
+2. **Calibrate those settings.** At the foot of the Structural Analysis options, next to *Write CLI command*, press **Calibrate these settings**. It opens **Manage → Calibration** on the network the form would build, with its Timeline and Window, so that what is checked is what you analyse. Take the *quick* effort for a first look and *standard* for the result you keep. It runs in the background, from minutes to hours.
+3. **Save a calibration where a value is too low.** When every parameter reads *Holds* there is nothing to do: go on with Pulpit's own values. Where one reads *Too low*, save a calibration with the suggested value, under a name, and check it once.
+4. **Run the final analysis** with that calibration chosen in the **Calibration** box of the form (under *Edge weights*). The export records it in `PARAMETERS.md`, for your methods section.
+
+What rests on it:
+
+| Result | Where you read it | What the calibration says |
+| :----- | :---------------- | :------------------------ |
+| Modularity z and p (Leiden, Leiden Directed, Louvain) | *Network statistics* | Whether the test reads nothing on a network with your degrees and weights and no groups |
+| The *vs …* columns of the `SIGNIFICANCE` group | *Network statistics* | The same, for each whole-network baseline |
+| The z, p and q of the citation flows between labels | *Network statistics*, `Label flows` sheet | The same, and whether the reference graphs are enough |
+| Robustness z-scores | *Robustness* | The same, for each attack |
+| Community assignments (Leiden family, Louvain) | the map, every table | Whether other seeds would have reported the same communities |
+
+A result that compares nothing with random networks and picks no best fit — a channel measure, a count, a share, the Audience and Activity pages — needs no calibration.
+
+Calibrate again when the network has changed much: new channels, another scope or period, another edge weight, another timeline. A calibration is of one network, and one saved for a timeline asks before it is used with another. The **Analysis** page marks the exports that carry one of the first four results and whose network was not calibrated, with a link that opens the Calibration page on that export's options. See [Calibration](calibration.md).
+
+---
+
 ## What else you can do
 
 ### Timeline: see how the network changed over time
@@ -340,10 +367,6 @@ Go to **Operations → Exports** (`/operations/exports/`) to see all your export
 You can also share an export by copying the whole `exports/<name>/` folder to a web server or to a colleague's machine. Viewing it needs no Pulpit, Python or database, but its maps and charts load their libraries from the internet ([Technology stack § What needs an internet connection](technology-stack.md#what-needs-an-internet-connection)).
 
 ---
-
-### Calibration: do the fixed values hold on your network?
-
-The significance tests and the community detections rest on values fixed in the code, chosen by checking them on one real corpus. **Manage → Calibration** (`python manage.py calibrate`) repeats those checks on your network: whether the random networks settle, whether other seeds would have reported the same communities, and whether each test reads nothing on graphs built with your network's degrees and weights and no groups. Run it once the corpus is collected and labelled, before you lean on a z-score. Where a value proves too low, save a calibration with a better one, under a name, and choose it in the **Calibration** box of the Structural Analysis form (under *Edge weights*): the analysis then reads it in place of Pulpit's own, and the export says so. Calibrate with the Timeline and Window your analyses use: a calibration is saved for a timeline, and an analysis with another one asks before using it. See [Calibration](calibration.md).
 
 ## Advanced: running from the command line
 

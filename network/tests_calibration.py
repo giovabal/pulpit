@@ -591,6 +591,43 @@ class CalibrateCommandTests(TestCase):
         self.assertIn(f"Kept as calibration {run.pk}", text)
         self.assertEqual(sum(run.summary.values()), 4)  # two swap budgets and two numbers of fits
 
+    def test_a_run_records_its_network_as_resolved_and_matches_the_export_made_on_it(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            out = io.StringIO()
+            call_command(
+                "structural_analysis",
+                community_strategies="LEIDEN_DIRECTED",
+                csv=True,
+                name="study",
+                edge_weight_strategy="TOTAL",
+                include_mentions=True,
+                stdout=out,
+                stderr=out,
+            )
+            summary = json.loads((Path(folder) / "exports" / "study" / "summary.json").read_text())
+            self._run(checks="fits", like_export="study")
+            run = CalibrationRun.objects.get()
+            # Every option is written out, the ones left at their default too.
+            self.assertEqual(run.options["edge_weight_strategy"], "TOTAL")
+            self.assertEqual((run.options["channel_types"], run.options["environment_depth"]), ("CHANNEL", None))
+            self.assertEqual((run.options["near_copy_edges"], run.options["near_copy_threshold"]), (False, 0.8))
+            self.assertEqual((run.options["timeline_step"], run.options["like_export"]), ("none", "study"))
+            signature = calibrate_command.network_signature
+            self.assertEqual(signature(run.options), signature(summary["options"]))
+            # Another weight, another timeline or another scope is another network.
+            for change in ({"edge_weight_strategy": "NONE"}, {"timeline_step": "year"}, {"draw_dead_leaves": True}):
+                self.assertNotEqual(signature({**summary["options"], **change}), signature(run.options), change)
+            # The robustness backbone is one check's affair.
+            self.assertEqual(signature({**summary["options"], "robustness_alpha": 0.5}), signature(run.options))
+
+    def test_the_parameters_of_the_copies_can_be_given(self) -> None:
+        text = self._run(
+            "--no-save", checks="fits", near_copy_edges=True, near_copy_threshold=0.9, image_copy_distance=3
+        )
+        self.assertIn("with the options given, and the Operations panel's defaults for the rest", text)
+        self.assertIn("near copy threshold 0.9", text)
+        self.assertIn("image copy distance 3", text)
+
     def test_no_save_and_json(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "calibration.json"

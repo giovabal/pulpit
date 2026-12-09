@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from django.conf import settings
+from django.core.management.base import CommandError
 from django.db.models import Max
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
@@ -24,7 +25,7 @@ from network import (
 )
 from network.tokens import split_tokens
 from runner import tasks
-from webapp.models import Calibration, Channel, ChannelVacancy, LabelGroup, SearchTerm
+from webapp.models import Calibration, CalibrationRun, Channel, ChannelVacancy, LabelGroup, SearchTerm
 from webapp.utils import colors as palette_utils
 from webapp_engine.config import (
     CRAWL_DEFAULTS,
@@ -308,6 +309,30 @@ class WriteCliCommandView(View):
         return JsonResponse({"command": command, "args": args})
 
 
+class CalibrationSettingsView(View):
+    """The network the Structural Analysis form would build, as the options a calibration takes.
+
+    Behind the form's *Calibrate these settings*: the form is validated and turned into the command's
+    arguments exactly as Run does, and the arguments are read back through the command's own parser, so the
+    calibration checks the network this very form analyses — its scope, its edges, its community backbone, its
+    timeline — whatever the form's fields are called. Nothing is launched. Response: ``{"network": {option:
+    value}, "calibration": the saved calibration chosen in the form or ""}``.
+    """
+
+    def post(self, request: HttpRequest) -> JsonResponse:
+        from network.management.commands import calibrate, structural_analysis
+
+        try:
+            _validate_post_constraints("structural_analysis", request.POST)
+            args = _build_args("structural_analysis", request.POST)
+            parser = structural_analysis.Command().create_parser("manage.py", "structural_analysis")
+            given = vars(parser.parse_args(args))
+        except (ValueError, CommandError) as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
+        network = {key: given[key] for key in calibrate.GRAPH_OPTIONS if given.get(key) is not None}
+        return JsonResponse({"network": network, "calibration": (request.POST.get("calibration") or "").strip()})
+
+
 class AbortTaskView(View):
     def post(self, request: HttpRequest, task: str) -> JsonResponse:
         if task not in TASK_DEFINITIONS:
@@ -435,12 +460,103 @@ class GraphDirsView(View):
         return JsonResponse({"dirs": found})
 
 
+#: What in an export rests on the values a calibration checks, by the option that asks for it.
+_CALIBRATED_STRATEGIES = frozenset({"LEIDEN", "LEIDEN_DIRECTED", "LOUVAIN"})
+
+#: The results of an export that are read against random networks, and the check of a calibration that reads
+#: each of them on graphs without structure.
+_RESULT_CHECKS = {
+    "the modularity test": "modularity",
+    "the whole-network baselines": "baselines",
+    "the label flows": "flows",
+    "the robustness z-scores": "robustness",
+}
+
+
+def _recorded_names(value: Any) -> set[str]:
+    """A list option of an export — recorded as comma-separated tokens or as a list — as upper-case names,
+    their parameters dropped."""
+    parts = value if isinstance(value, (list, tuple)) else split_tokens(str(value or ""))
+    return {str(part).split("(", 1)[0].strip().upper() for part in parts} - {""}
+
+
+def _calibrated_results(summary: dict) -> list[str]:
+    """The results of an export that are read against random networks: those a calibration speaks of. Empty for
+    an export that carries none.
+
+    The modularity test, the whole-network baselines and the label flows are computed with the tables (HTML,
+    Excel or the consensus matrix), so an export without them has none; the label flows also need a partition
+    label group, which ``summary.json``'s ``homophily`` tells where it is recorded."""
+    options = summary.get("options") or {}
+    results = []
+    if options.get("html") or options.get("xlsx") or options.get("consensus_matrix"):
+        if _recorded_names(options.get("community_strategies")) & _CALIBRATED_STRATEGIES:
+            results.append("the modularity test")
+        groups = _recorded_names(options.get("network_stat_groups"))
+        if "SIGNIFICANCE" in groups:
+            results.append("the whole-network baselines")
+        if summary["homophily"] if "homophily" in summary else groups & {"HOMOPHILY", "ALL"}:
+            results.append("the label flows")
+    if options.get("robustness") and options.get("robustness_null") != 0:
+        results.append("the robustness z-scores")
+    return results
+
+
+def _calibration_state(summary: dict, checked: dict) -> dict | None:
+    """Whether an export's results were calibrated on its own networks; ``None`` when it carries none to calibrate.
+
+    ``state`` is ``"saved"`` (made with a saved calibration, for its timeline), ``"other_timeline"`` (made with
+    one saved for another timeline), ``"checked"`` (finished calibration runs read each of its results on the
+    same networks: ``checked`` is :func:`_checked_networks`) or ``"none"``, with the results no run read in
+    ``missing``. The Analysis page notes the second and the last.
+    """
+    from network.management.commands.calibrate import network_signature
+
+    options = summary.get("options") or {}
+    results = _calibrated_results(summary)
+    if not results:
+        return None
+    state: dict = {"results": results, "state": "none"}
+    used = summary.get("calibration")
+    if used:
+        fits = used.get("saved_for_this_timeline", True)
+        state.update(state="saved" if fits else "other_timeline", name=used.get("name") or "")
+        if not fits:
+            state["timeline"] = net_calibration.timeline_label(used.get("timeline_step"), used.get("timeline_window"))
+        return state
+    try:
+        read = checked.get(network_signature(options), {})
+    except (TypeError, ValueError):
+        read = {}  # options written by another version, in another shape
+    state["missing"] = [result for result in results if _RESULT_CHECKS[result] not in read]
+    if not state["missing"]:
+        state.update(state="checked", run_started=max(read[_RESULT_CHECKS[result]] for result in results))
+    return state
+
+
+def _checked_networks() -> dict:
+    """``{network signature: {check: when}}`` over the finished calibration runs: the checks run on each
+    network, and the latest run of each."""
+    from network.management.commands.calibrate import network_signature
+
+    checked: dict = {}
+    runs = CalibrationRun.objects.filter(status=CalibrationRun.DONE).order_by("started")
+    for options, checks, started in runs.values_list("options", "checks", "started"):
+        try:
+            signature = network_signature(options or {})
+        except (TypeError, ValueError):
+            continue
+        checked.setdefault(signature, {}).update(dict.fromkeys(checks or [], started.isoformat()))
+    return checked
+
+
 class ExportsListView(View):
     """List all named exports (BASE_DIR/exports/*/summary.json)."""
 
     def get(self, request: HttpRequest) -> JsonResponse:
         exports: list[dict] = []
         exports_root = Path(settings.BASE_DIR) / "exports"
+        checked = _checked_networks()
         try:
             for item in sorted(exports_root.iterdir()):
                 if not item.is_dir() or item.name.endswith((".tmp", ".old")):
@@ -462,6 +578,8 @@ class ExportsListView(View):
                         "options": data.get("options", {}),
                         # In-target channels flagged for review when the analysis ran (absent before it was recorded).
                         "scope_review": data.get("scope_review"),
+                        # Whether what it reads against random networks was calibrated on its own networks.
+                        "calibration": _calibration_state(data, checked),
                     }
                 )
         except (PermissionError, OSError):

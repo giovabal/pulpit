@@ -61,6 +61,83 @@ HEARTBEAT_SECONDS = 60
 _EXPORT_NAME = re.compile(r"^[\w\-]+$")
 
 
+def network_options(opts: "structural_analysis.ResolvedOptions") -> dict[str, Any]:
+    """The options that shape the networks of a run, as resolved, under the names ``summary.json`` gives them:
+    what a calibration run records, and what :func:`network_signature` compares."""
+    return {
+        "startdate": opts.start_date.isoformat() if opts.start_date else None,
+        "enddate": opts.end_date.isoformat() if opts.end_date else None,
+        "channel_types": ",".join(opts.channel_types),
+        "filter_labels": ",".join(str(pk) for pk in opts.filter_labels) or None,
+        "edge_weight_strategy": opts.edge_weight_strategy,
+        "include_mentions": opts.include_mentions,
+        "include_self_references": opts.include_self_references,
+        "near_copy_edges": opts.include_near_copies,
+        "near_copy_threshold": opts.near_copy_threshold,
+        "near_copy_min_tokens": opts.near_copy_min_tokens,
+        "near_copy_shingle_size": opts.near_copy_shingle_size,
+        "image_copy_edges": opts.include_image_copies,
+        "image_copy_distance": opts.image_copy_distance,
+        "draw_dead_leaves": opts.draw_dead_leaves,
+        "include_lost": opts.include_lost,
+        "include_private": opts.include_private,
+        "environment_depth": opts.environment_depth,
+        "community_backbone_alpha": opts.community_backbone_alpha,
+        "robustness_alpha": opts.robustness_alpha,
+        "robustness_null_model": opts.robustness_null_model,
+        "robustness_null": opts.robustness_null,
+        "robustness_sample": opts.robustness_sample,
+        "timeline_step": opts.timeline_step,
+        "timeline_window": opts.timeline_window,
+    }
+
+
+def network_signature(options: dict[str, Any]) -> tuple:
+    """What tells one run's networks from another's, read off recorded options — an export's ``summary.json``
+    or a calibration run's — whichever way each spells an option left at its default.
+
+    Two runs with the same signature computed on the same networks, period by period: the scope, the edges,
+    the community backbone and the timeline. The robustness options are left out (they shape one check's
+    backbone, not the network), and the parameters of the near-copies and image copies count only when on.
+    """
+
+    def text_list(value: Any, default: list[str]) -> tuple[str, ...]:
+        parts = value.split(",") if isinstance(value, str) else list(value or default)
+        return tuple(sorted(str(part).strip().upper() for part in parts if str(part).strip()))
+
+    def number_list(value: Any) -> tuple[int, ...]:
+        parts = value.split(",") if isinstance(value, str) else list(value or [])
+        return tuple(sorted(int(part) for part in parts if str(part).strip()))
+
+    near_copies = bool(options.get("near_copy_edges"))
+    image_copies = bool(options.get("image_copy_edges"))
+    step = options.get("timeline_step") or "none"
+    return (
+        options.get("startdate") or None,
+        options.get("enddate") or None,
+        text_list(options.get("channel_types"), list(settings.DEFAULT_CHANNEL_TYPES)),
+        number_list(options.get("filter_labels")),
+        options.get("edge_weight_strategy") or settings.SA_EDGE_WEIGHT_STRATEGY or "PARTIAL_REFERENCES",
+        bool(options.get("include_mentions")),
+        bool(options.get("include_self_references")),
+        (
+            float(options.get("near_copy_threshold") or 0),
+            int(options.get("near_copy_min_tokens") or 0),
+            int(options.get("near_copy_shingle_size") or 0),
+        )
+        if near_copies
+        else None,
+        int(options.get("image_copy_distance") or 0) if image_copies else None,
+        bool(options.get("draw_dead_leaves")),
+        bool(options.get("include_lost")),
+        bool(options.get("include_private")),
+        int(options.get("environment_depth") or 0),
+        float(options.get("community_backbone_alpha") or 0),
+        step,
+        (int(options.get("timeline_window") or 0) or None) if step != "none" else None,
+    )
+
+
 def default_jobs() -> int:
     """Half the processors, between one and eight: a calibration should leave the machine usable."""
     return max(1, min(8, (os.cpu_count() or 2) // 2))
@@ -177,6 +254,12 @@ class Command(BaseCommand):
             ("--include-private", "include_private"),
         ):
             graph.add_argument(flag, dest=dest, action=argparse.BooleanOptionalAction, default=None)
+        graph.add_argument("--near-copy-threshold", dest="near_copy_threshold", type=float, default=None, metavar="S")
+        graph.add_argument("--near-copy-min-tokens", dest="near_copy_min_tokens", type=int, default=None, metavar="N")
+        graph.add_argument(
+            "--near-copy-shingle-size", dest="near_copy_shingle_size", type=int, default=None, metavar="K"
+        )
+        graph.add_argument("--image-copy-distance", dest="image_copy_distance", type=int, default=None, metavar="BITS")
         graph.add_argument("--environment-depth", dest="environment_depth", type=int, default=None, metavar="N")
         graph.add_argument(
             "--community-backbone-alpha", dest="community_backbone_alpha", type=float, default=None, metavar="α"
@@ -313,19 +396,17 @@ class Command(BaseCommand):
 
         graph_options = self._graph_options(options)
         opts = self._analysis_options(graph_options)
-        recorded = {
-            **{key: value for key, value in graph_options.items() if value is not None},
-            "like_export": options["like_export"],
-            "calibration": saved or None,
-            "timeline_step": opts.timeline_step,
-            "timeline_window": opts.timeline_window,
-            "channel_types": ",".join(opts.channel_types),
-            "edge_weight_strategy": opts.edge_weight_strategy,
-        }
-        source = (
-            f"the export '{options['like_export']}'" if options["like_export"] else "the Operations panel's defaults"
-        )
-        self.stdout.write(f"The network is built as an analysis builds it, with the options of {source}:")
+        # Recorded as resolved: an option left at its default is written out, so that the run can be matched
+        # with the exports made on the same networks (network_signature).
+        recorded = {**network_options(opts), "like_export": options["like_export"], "calibration": saved or None}
+        given = sorted(key for key in GRAPH_OPTIONS if options.get(key) is not None)
+        if options["like_export"]:
+            source = f"the options of the export '{options['like_export']}'"
+        else:
+            source = "the Operations panel's defaults"
+        if given:
+            source = f"the options given, and {source} for the rest"
+        self.stdout.write(f"The network is built as an analysis builds it, with {source}:")
         self.stdout.write(
             "  "
             + ", ".join(

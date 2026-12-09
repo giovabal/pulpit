@@ -11,16 +11,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import timedelta
 from typing import Any
 
 from django.utils import timezone
 
 from network import calibration, periods
+from network.graph_builder import VALID_EDGE_WEIGHT_STRATEGIES
 from network.management.commands.calibrate import GRAPH_OPTIONS, default_jobs
 from runner import tasks
 from runner.tmp_dir import exports_root
 from webapp.models import Calibration, CalibrationRun
+from webapp.utils.channel_types import VALID_CHANNEL_TYPES
 
 from rest_framework import status
 from rest_framework.decorators import api_view
@@ -222,6 +225,89 @@ def calibration_info(request: Any) -> Response:
     )
 
 
+#: The network's on/off options, with the flag of each.
+_NETWORK_TOGGLES: dict[str, str] = {
+    "include_mentions": "mentions",
+    "include_self_references": "self-references",
+    "near_copy_edges": "near-copy-edges",
+    "image_copy_edges": "image-copy-edges",
+    "draw_dead_leaves": "draw-dead-leaves",
+    "include_lost": "include-lost",
+    "include_private": "include-private",
+}
+#: Its numbers: flag, type, smallest and largest value.
+_NETWORK_NUMBERS: dict[str, tuple[str, type, float, float]] = {
+    "near_copy_threshold": ("near-copy-threshold", float, 0.01, 1),
+    "near_copy_min_tokens": ("near-copy-min-tokens", int, 1, 10_000),
+    "near_copy_shingle_size": ("near-copy-shingle-size", int, 1, 100),
+    "image_copy_distance": ("image-copy-distance", int, 0, 64),
+    "environment_depth": ("environment-depth", int, 0, 100),
+    "community_backbone_alpha": ("community-backbone-alpha", float, 0, 0.99),
+    "robustness_alpha": ("robustness-alpha", float, 0, 1),
+    "robustness_null": ("robustness-null", int, 0, 100_000),
+    "robustness_sample": ("robustness-sample", int, 1, 10_000_000),
+}
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _network_arguments(network: Any) -> list[str]:
+    """The command's arguments for a network given option by option (the one a Structural Analysis form set:
+    ``runner.views.CalibrationSettingsView``). Every value is checked here, being a request's; what the options
+    mean together is checked by the command, as for an analysis. The timeline is not read here: a run names it
+    on its own."""
+    if not isinstance(network, dict):
+        raise ValueError("The network's options are given one by one.")
+    unknown = sorted(set(network) - set(GRAPH_OPTIONS))
+    if unknown:
+        raise ValueError(f"Unknown network option(s): {', '.join(unknown)}.")
+    arguments: list[str] = []
+    for key, flag in _NETWORK_TOGGLES.items():
+        if network.get(key) is not None:
+            if not isinstance(network[key], bool):
+                raise ValueError(f"{key.replace('_', ' ')}: yes or no.")
+            arguments.append(f"--{flag}" if network[key] else f"--no-{flag}")
+    for key in ("startdate", "enddate"):
+        if network.get(key) not in (None, ""):
+            if not isinstance(network[key], str) or not _DAY.match(network[key]):
+                raise ValueError(f"{key}: a date as YYYY-MM-DD.")
+            arguments += [f"--{key}", network[key]]
+    if network.get("channel_types") not in (None, ""):
+        types = [part.strip().upper() for part in str(network["channel_types"]).split(",") if part.strip()]
+        if not types or set(types) - set(VALID_CHANNEL_TYPES):
+            raise ValueError("Unknown channel type.")
+        arguments += ["--channel-types", ",".join(types)]
+    if network.get("filter_labels") not in (None, ""):
+        try:
+            labels = [int(part) for part in str(network["filter_labels"]).split(",") if part.strip()]
+        except ValueError as error:
+            raise ValueError("The scope filter is a list of label ids.") from error
+        if any(label < 1 for label in labels):
+            raise ValueError("The scope filter is a list of label ids.")
+        arguments += ["--filter-labels", ",".join(str(label) for label in labels)]
+    if network.get("edge_weight_strategy") not in (None, ""):
+        strategy = network["edge_weight_strategy"]
+        if not isinstance(strategy, str) or strategy not in VALID_EDGE_WEIGHT_STRATEGIES:
+            raise ValueError("Unknown edge weight strategy.")
+        arguments += ["--edge-weight-strategy", network["edge_weight_strategy"]]
+    if network.get("robustness_null_model") not in (None, ""):
+        model = network["robustness_null_model"]
+        if not isinstance(model, str) or model not in ("configuration", "reciprocal"):
+            raise ValueError("Unknown robustness null model.")
+        arguments += ["--robustness-null-model", network["robustness_null_model"]]
+    for key, (flag, kind, low, high) in _NETWORK_NUMBERS.items():
+        value = network.get(key)
+        if value in (None, ""):
+            continue
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"{key.replace('_', ' ')}: a number.")
+        if kind is int and int(value) != value:
+            raise ValueError(f"{key.replace('_', ' ')}: a whole number.")
+        if not low <= value <= high:
+            raise ValueError(f"{key.replace('_', ' ')}: between {low} and {high}.")
+        arguments += [f"--{flag}", str(kind(value))]
+    return arguments
+
+
 def _arguments(data: Any) -> list[str]:
     """The command's arguments for a request, every value checked: nothing a request sends reaches the command
     line unless it is one of the values the command names."""
@@ -256,6 +342,10 @@ def _arguments(data: Any) -> list[str]:
         if export not in {entry["name"] for entry in _exports()}:
             raise ValueError(f"There is no export named '{export}'.")
         arguments += ["--like-export", export]
+    if data.get("network") is not None:
+        if export:
+            raise ValueError("The network is that of an export or the one set option by option, not both.")
+        arguments += _network_arguments(data["network"])
 
     saved = data.get("calibration") or ""
     if saved:

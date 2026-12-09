@@ -1328,6 +1328,13 @@
                     data-task="{{ task.name }}">
               <i class="bi bi-terminal" aria-hidden="true"></i>Write CLI command
             </button>
+            {% if task.name == "structural_analysis" %}
+            <button type="button"
+                    class="ops-footer-btn calibrate-settings-btn"
+                    title="Check, on the network this form analyses and with its timeline, the values the significance tests and the community detections rest on. Opens Manage → Calibration with these settings; nothing runs until you say so there.">
+              <i class="bi bi-sliders" aria-hidden="true"></i>Calibrate these settings
+            </button>
+            {% endif %}
             <span class="save-defaults-status" id="save-defaults-status-{{ task.name }}" aria-live="polite"></span>
           </div>
           {% endif %}
@@ -2717,6 +2724,44 @@ function showToast(msg, type) {
   input.addEventListener('input', refresh);
   rev.addEventListener('change', refresh);
   refresh();
+})();
+
+// Calibrate these settings: the network this form analyses, handed to Manage → Calibration. The server turns
+// the form into the options a calibration takes (as Run turns it into a command line); the Calibration page
+// reads them from the browser's storage, where they stay as its "Structural Analysis form" choice.
+(function () {
+  var button = document.querySelector('.calibrate-settings-btn');
+  var form = document.getElementById('form-structural_analysis');
+  if (!button || !form) return;
+  button.addEventListener('click', function () {
+    // Unchecked toggles ride along too, as for Write CLI command.
+    var disabled = form.querySelectorAll('[disabled]');
+    disabled.forEach(function (el) { el.removeAttribute('disabled'); });
+    var data = formDataWithCsrf(form);
+    disabled.forEach(function (el) { el.setAttribute('disabled', ''); });
+    button.disabled = true;
+    fetch('{% url "operations-calibration-settings" %}', {
+      method: 'POST',
+      body: data,
+      headers: { 'X-CSRFToken': getCsrfToken() },
+    })
+      .then(function (r) {
+        if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || ('HTTP ' + r.status)); });
+        return r.json();
+      })
+      .then(function (settings) {
+        settings.saved_at = new Date().toISOString();
+        try {
+          window.localStorage.setItem('pulpit.calibration.form', JSON.stringify(settings));
+        } catch (_) {
+          showToast('This browser does not let the page keep the settings.', 'error');
+          return;
+        }
+        window.location.href = '{% url "backoffice:calibration" %}#form';
+      })
+      .catch(function (err) { showToast('Could not take the settings: ' + err.message, 'error'); })
+      .finally(function () { button.disabled = false; });
+  });
 })();
 
 // The Calibration box: what the chosen calibration sets, under the select, and a warning when it was saved for

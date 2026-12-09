@@ -363,6 +363,12 @@ class OperationsViewTests(TestCase):
         self.assertNotIn("selected", box)
         self.assertIn('name="confirm_calibration"', html)
 
+    def test_the_form_offers_to_calibrate_its_settings(self):
+        html = self.client.get(reverse("operations")).content.decode()
+        self.assertIn("calibrate-settings-btn", html)
+        self.assertIn("Calibrate these settings", html)
+        self.assertIn(reverse("operations-calibration-settings"), html)
+
     def test_the_calibration_box_says_which_timeline_a_calibration_is_for(self):
         from webapp.models import Calibration
 
@@ -1218,6 +1224,214 @@ class BuildArgsSearchChannelsTests(TestCase):
 # ---------------------------------------------------------------------------
 # runner/views.py — _build_args: structural_analysis
 # ---------------------------------------------------------------------------
+
+
+class CalibrationSettingsTests(TestCase):
+    """*Calibrate these settings*: the network the Structural Analysis form would build, as a calibration takes it."""
+
+    def _settings(self, form: dict):
+        return self.client.post(reverse("operations-calibration-settings"), data=form)
+
+    def test_the_forms_network_as_the_options_of_a_calibration(self):
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Yearly", values={}, timeline_step="year")
+        form = {
+            "graph": "on",  # an output: no part of the network
+            "measures": "PAGERANK",
+            "edge_weight_strategy": "TOTAL",
+            "include_mentions": "on",
+            "draw_dead_leaves": "on",
+            "near_copy_edges": "on",
+            "near_copy_threshold": "0.9",
+            "community_backbone_alpha": "0.05",
+            "startdate": "2024-01-01",
+            "timeline_step": "quarter",
+            "timeline_window": "12",
+            "robustness_strategies": ["pagerank"],
+            "robustness_alpha": "0.1",
+            "calibration": "Yearly",  # saved for another timeline: nothing is launched here, so nothing is asked
+        }
+        body = self._settings(form).json()
+        network = body["network"]
+        self.assertEqual(
+            {key: network[key] for key in ("edge_weight_strategy", "startdate", "timeline_step", "timeline_window")},
+            {
+                "edge_weight_strategy": "TOTAL",
+                "startdate": "2024-01-01",
+                "timeline_step": "quarter",
+                "timeline_window": 12,
+            },
+        )
+        self.assertEqual(
+            (network["include_mentions"], network["draw_dead_leaves"], network["near_copy_edges"]), (True, True, True)
+        )
+        # An unchecked box is an explicit no, as in a run.
+        self.assertEqual((network["include_self_references"], network["include_lost"]), (False, False))
+        self.assertEqual((network["near_copy_threshold"], network["community_backbone_alpha"]), (0.9, 0.05))
+        self.assertEqual(network["robustness_alpha"], 0.1)
+        # Only what shapes the network: no output, no measure.
+        self.assertFalse({"graph", "measures", "html", "name"} & set(network))
+        self.assertEqual(body["calibration"], "Yearly")
+
+    def test_the_options_are_those_a_calibration_takes(self):
+        from network.management.commands.calibrate import GRAPH_OPTIONS
+
+        network = self._settings({"include_mentions": "on"}).json()["network"]
+        self.assertEqual(set(network) - set(GRAPH_OPTIONS), set())
+
+    def test_a_form_that_would_not_run_is_refused(self):
+        resp = self._settings({"timeline_window": "12"})  # a window without a step
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("sliding window", resp.json()["error"])
+        self.assertEqual(self._settings({"calibration": "Unsaved"}).status_code, 400)
+
+
+class ExportCalibrationStateTests(TestCase):
+    """The Analysis page's note: what an export reads against random networks, and whether its own networks
+    were calibrated."""
+
+    OPTIONS = {
+        "community_strategies": "LABELGROUP3,LEIDEN_DIRECTED,SBM(mode=NESTED)",
+        "network_stat_groups": "SIZE,PATHS,SIGNIFICANCE,HOMOPHILY",
+        "html": True,
+        "robustness": True,
+        "edge_weight_strategy": "PARTIAL_REFERENCES",
+        "include_mentions": True,
+        "channel_types": "CHANNEL",
+        "timeline_step": "year",
+        "timeline_window": None,
+        "draw_dead_leaves": False,
+    }
+
+    def _state(self, summary: dict):
+        from runner.views import _calibration_state, _checked_networks
+
+        return _calibration_state(summary, _checked_networks())
+
+    def _run(self, **options):
+        from django.utils import timezone
+
+        from webapp.models import CalibrationRun
+
+        checks = options.pop("checks", ["rewiring", "fits", "modularity", "baselines", "robustness", "flows"])
+        return CalibrationRun.objects.create(
+            started=timezone.now(),
+            status=CalibrationRun.DONE,
+            checks=checks,
+            options={**self.OPTIONS, **options},
+            payload={},
+        )
+
+    def test_what_an_export_reads_against_random_networks(self):
+        from runner.views import _calibrated_results
+
+        def results(summary=None, **options):
+            return _calibrated_results({"options": options, **(summary or {})})
+
+        everything = [
+            "the modularity test",
+            "the whole-network baselines",
+            "the label flows",
+            "the robustness z-scores",
+        ]
+        self.assertEqual(results(**self.OPTIONS), everything)
+        # The three tests of the tables are computed with the tables.
+        self.assertEqual(results(**{**self.OPTIONS, "html": False}), ["the robustness z-scores"])
+        self.assertEqual(results(**{**self.OPTIONS, "html": False, "consensus_matrix": True}), everything)
+        self.assertEqual(results(xlsx=True, network_stat_groups="ALL"), ["the label flows"])
+        self.assertEqual(
+            results(xlsx=True, network_stat_groups=["size", "significance"]), ["the whole-network baselines"]
+        )
+        # No partition label group, no label flow: the export says which it is.
+        self.assertEqual(results({"homophily": []}, xlsx=True, network_stat_groups="ALL"), [])
+        self.assertEqual(results({"homophily": [{"group": "Area"}]}, xlsx=True), ["the label flows"])
+        self.assertEqual(results(html=True, community_strategies="LEIDEN_CPM(resolution=0.05,x=1),KCORE"), [])
+        self.assertEqual(results(html=True, community_strategies="louvain"), ["the modularity test"])
+        self.assertEqual(results(robustness=True, robustness_null=0), [])
+        self.assertEqual(results(), [])
+
+    def test_an_export_with_nothing_to_calibrate_has_no_state(self):
+        self.assertIsNone(
+            self._state({"options": {"html": True, "measures": "PAGERANK", "community_strategies": "KCORE"}})
+        )
+        self.assertIsNone(self._state({}))
+
+    def test_an_export_is_calibrated_by_a_run_on_the_same_networks(self):
+        self.assertEqual(self._state({"options": self.OPTIONS})["state"], "none")
+        self._run(timeline_step="none")  # the whole range alone: not this export's networks
+        self._run(edge_weight_strategy="TOTAL", timeline_step="year")
+        self.assertEqual(self._state({"options": self.OPTIONS})["state"], "none")
+        run = self._run()
+        state = self._state({"options": self.OPTIONS})
+        self.assertEqual((state["state"], state["run_started"]), ("checked", run.started.isoformat()))
+        self.assertEqual((len(state["results"]), state["missing"]), (4, []))
+
+    def test_a_result_is_calibrated_by_the_check_that_reads_it(self):
+        # A first look at the fits says nothing of the tests; two runs between them can cover an export.
+        self._run(checks=["rewiring", "fits"])
+        state = self._state({"options": self.OPTIONS})
+        self.assertEqual((state["state"], len(state["missing"])), ("none", 4))
+        self._run(checks=["modularity", "baselines"])
+        state = self._state({"options": self.OPTIONS})
+        self.assertEqual((state["state"], state["missing"]), ("none", ["the label flows", "the robustness z-scores"]))
+        last = self._run(checks=["flows", "robustness"])
+        state = self._state({"options": self.OPTIONS})
+        self.assertEqual((state["state"], state["run_started"]), ("checked", last.started.isoformat()))
+        # An export with the modularity test alone needs that check alone.
+        only = {**self.OPTIONS, "network_stat_groups": "", "robustness": False}
+        CalibrationRun = type(last)
+        CalibrationRun.objects.exclude(checks=["modularity", "baselines"]).delete()
+        self.assertEqual(self._state({"options": only, "homophily": []})["state"], "checked")
+
+    def test_options_left_at_their_default_are_matched_however_they_are_spelt(self):
+        from webapp.models import CalibrationRun
+
+        # The export wrote nulls and its own extras; the run wrote every option out.
+        export = {**self.OPTIONS, "channel_types": None, "filter_labels": None, "environment_depth": None}
+        export.update(near_copy_threshold=0.8, image_copy_distance=6, startdate=None, community_backbone_alpha=0.0)
+        self._run(
+            channel_types="channel",
+            filter_labels=None,
+            environment_depth=0,
+            near_copy_edges=False,
+            near_copy_threshold=0.5,  # off: its parameters do not tell two networks apart
+            robustness_alpha=0.3,  # one check's backbone, not the network
+        )
+        self.assertEqual(self._state({"options": export})["state"], "checked")
+        # A run that did not end, or one whose options another version wrote, calibrates nothing.
+        CalibrationRun.objects.update(status=CalibrationRun.STOPPED)
+        self.assertEqual(self._state({"options": export})["state"], "none")
+        CalibrationRun.objects.update(status=CalibrationRun.DONE, options={"filter_labels": "not-a-number"})
+        self.assertEqual(self._state({"options": export})["state"], "none")
+
+    def test_an_export_made_with_a_saved_calibration(self):
+        used = {"name": "Yearly", "timeline_step": "year", "timeline_window": None, "saved_for_this_timeline": True}
+        self.assertEqual(self._state({"options": self.OPTIONS, "calibration": used})["state"], "saved")
+        other = {**used, "timeline_step": "quarter", "timeline_window": 12, "saved_for_this_timeline": False}
+        state = self._state({"options": self.OPTIONS, "calibration": other})
+        self.assertEqual(
+            (state["state"], state["name"], state["timeline"]),
+            ("other_timeline", "Yearly", "timeline by quarter, windows of 12 months"),
+        )
+
+    def test_the_exports_list_carries_the_state(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            for name, options in (("plain", {"measures": "PAGERANK"}), ("tested", self.OPTIONS)):
+                export = Path(folder) / "exports" / name
+                export.mkdir(parents=True)
+                (export / "summary.json").write_text(json.dumps({"created_at": name, "options": options}))
+            listed = {
+                e["name"]: e["calibration"] for e in self.client.get(reverse("operations-exports")).json()["exports"]
+            }
+        self.assertIsNone(listed["plain"])
+        self.assertEqual(listed["tested"]["state"], "none")
+        page = self.client.get(reverse("analysis")).content.decode()
+        self.assertIn("Not calibrated on this network", page)
+        self.assertIn("/manage/calibration/?export=", page)
 
 
 class BuildArgsExportNetworkTests(TestCase):
