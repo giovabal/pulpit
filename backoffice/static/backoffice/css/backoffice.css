@@ -1454,3 +1454,14 @@ tr:hover .bo-detail-btn {
   margin-top: var(--space-4);
   flex-wrap: wrap;
 }
+
+.bo-calib-network {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+  margin: var(--space-5) 0 var(--space-4);
+}
+
+.bo-calib-network select {
+  min-width: 14rem;
+}

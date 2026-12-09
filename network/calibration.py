@@ -36,7 +36,13 @@ mutual pair, and noise — and a channel's heaviest weight goes to its highest s
 heavier ties to the more cited channels, heavier ties to the channels that cite back, a heavy tie answered by a
 heavy one. A graph of this kind has the network's habits and no group, by a construction the tests do not know.
 
-Nothing here changes an analysis: the values are fixed in the code and recorded in every export's
+**A timeline.** An analysis with a timeline computes on the network of every period as well as on the whole
+range, and a small network may need other values than a large one. :func:`calibrate_timeline` runs the checks
+on each of them (:data:`PERIOD_MIN_CHANNELS`, :data:`PERIOD_MIN_TIES`) and :func:`combine_parameters` says what
+each parameter needs across them all.
+
+A check changes nothing in an analysis. A set of values saved under a name (``webapp.models.Calibration``) does,
+when an analysis is run with it (:func:`applied`); every export records the values it read in its
 ``PARAMETERS.md``. See docs/calibration.md.
 """
 
@@ -110,6 +116,12 @@ HABIT_RANGE = 12.0
 HABIT_TIES = 20_000
 HABIT_WIRINGS = 3
 HABIT_MAX_WIRINGS = 60
+#: A period's network is checked from this size up, in channels with a tie and in ties: below it the checks
+#: have too little to read, and the analysis' own tests too little power to be calibrated.
+PERIOD_MIN_CHANNELS = 20
+PERIOD_MIN_TIES = 50
+#: The whole range among the networks of a timeline.
+WHOLE_RANGE = "Whole range"
 #: Attacks the robustness check reads: the ranked ones that are computed once per graph.
 ROBUSTNESS_ATTACKS: tuple[str, ...] = ("in_strength", "out_strength", "pagerank", "betweenness", "collective_influence")
 #: Centralisations the baselines check reads: the three that read the weights.
@@ -217,6 +229,7 @@ class Parameter:
 
     key: str
     name: str
+    short: str
     holder: Any
     constant: str
     function: str
@@ -253,6 +266,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter(
         key="swaps",
         name="Swap attempts per tie",
+        short="Swaps",
         holder=null_model,
         constant="SWAPS_PER_EDGE",
         function="A random graph that keeps the degrees is made by swapping the targets of two ties, again and "
@@ -266,6 +280,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter(
         key="reciprocal_swaps",
         name="Swap attempts per tie, reciprocity kept",
+        short="Swaps, reciprocity kept",
         holder=null_model,
         constant="RECIPROCAL_SWAPS_PER_EDGE",
         function="The same for the random graphs that also keep every channel's mutual ties: two mutual pairs "
@@ -278,6 +293,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter(
         key="weight_classes",
         name="Weight classes of mutual ties",
+        short="Weight classes",
         holder=null_model,
         constant="MUTUAL_WEIGHT_CLASSES",
         function="In the random graphs that keep reciprocity, each channel's mutual ties are sorted by weight "
@@ -292,6 +308,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter(
         key="leiden_runs",
         name="Leiden: seeded fits",
+        short="Leiden fits",
         holder=community,
         constant="LEIDEN_RUNS",
         function="Every Leiden detection runs this many times from different seeds and reports the fit with "
@@ -303,6 +320,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter(
         key="louvain_runs",
         name="Louvain: seeded fits",
+        short="Louvain fits",
         holder=community,
         constant="LOUVAIN_RUNS",
         function="The same for Louvain, which stops at lower-quality partitions than Leiden and varies more "
@@ -313,6 +331,7 @@ PARAMETERS: tuple[Parameter, ...] = (
     Parameter(
         key="flow_reference_graphs",
         name="Label flows: reference graphs",
+        short="Flow reference graphs",
         holder=label_mixing,
         constant="FLOW_REFERENCE_GRAPHS",
         function="The ties each label is expected to send to each other label are the mean over this many "
@@ -1655,6 +1674,191 @@ def calibrate(
     return payload
 
 
+# ── A timeline ────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def timeline_label(step: str | None, window: int | None) -> str:
+    """A timeline's two options in words, as the forms name them."""
+    if not step or step == "none":
+        return "no timeline"
+    return f"timeline by {step}" + (f", windows of {window} months" if window else "")
+
+
+def too_small(graphs: Graphs | None) -> str | None:
+    """Why a period's network is not checked, or ``None`` when it is."""
+    if graphs is None:
+        return "No tie between channels in this period."
+    tied = sum(1 for node in graphs.full if graphs.full.degree(node) > 0)
+    if tied < PERIOD_MIN_CHANNELS or graphs.full.number_of_edges() < PERIOD_MIN_TIES:
+        return (
+            f"Too small to check: {tied} channels with a tie and {graphs.full.number_of_edges()} ties "
+            f"(at least {PERIOD_MIN_CHANNELS} and {PERIOD_MIN_TIES} are needed)."
+        )
+    return None
+
+
+_PARAMETER_ORDER: tuple[str, ...] = ("raise", "limit", "holds", "unclear", "skipped")
+
+
+def combine_parameters(whole: list[dict[str, Any]], periods: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What every parameter needs across the networks of a timeline: the whole range's and each checked period's.
+
+    A value is too low when it is too low on any of them, and the value suggested is the largest any of them
+    suggests; failing that it holds when it holds somewhere and nowhere fails. Each row keeps the whole range's
+    wording, says where the periods differ, and lists every network's verdict under ``networks``.
+    """
+    checked = [period for period in periods if period.get("parameters")]
+    if not checked:
+        return whole
+    combined = []
+    for row in whole:
+        read = [(WHOLE_RANGE, row)]
+        for period in checked:
+            read.extend((period["label"], other) for other in period["parameters"] if other["key"] == row["key"])
+        verdicts = [other["verdict"] for _label, other in read]
+        if set(verdicts) == {"skipped"}:
+            combined.append(row)  # its check was not run on any network
+            continue
+        verdict = next(name for name in _PARAMETER_ORDER if name in verdicts)
+        numbers = [
+            other["suggested"]
+            for _l, other in read
+            if other["verdict"] == "raise" and isinstance(other.get("suggested"), int)
+        ]
+        words = [
+            other["suggested"]
+            for _l, other in read
+            if other["verdict"] == "raise" and isinstance(other.get("suggested"), str)
+        ]
+        suggested = (max(numbers) if numbers else (words[0] if words else None)) if verdict == "raise" else None
+        parts = []
+        for name, wording in (
+            ("raise", "too low in"),
+            ("limit", "no value settles it in"),
+            ("unclear", "cannot tell in"),
+        ):
+            where = [
+                label + (f" (suggests {other['suggested']})" if name == "raise" and other.get("suggested") else "")
+                for label, other in read[1:]
+                if other["verdict"] == name
+            ]
+            if where:
+                parts.append(f"{wording} {', '.join(where)}")
+        holding = sum(1 for _label, other in read[1:] if other["verdict"] == "holds")
+        of_periods = f"Across the {len(checked)} period{'s' if len(checked) != 1 else ''} checked: holds in {holding}"
+        combined.append(
+            {
+                **row,
+                "verdict": verdict,
+                "suggested": suggested,
+                "detail": f"{WHOLE_RANGE}: {row['detail']} {of_periods}{'; ' if parts else ''}{'; '.join(parts)}.",
+                "networks": [
+                    {"label": label, "verdict": other["verdict"], "suggested": other.get("suggested")}
+                    for label, other in read
+                ],
+            }
+        )
+    return combined
+
+
+def calibrate_timeline(
+    whole: Graphs,
+    periods: Sequence[tuple[str, str, Graphs | None]],
+    *,
+    step: str,
+    window: int | None = None,
+    progress: Callable[[str], None] | None = None,
+    checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    **settings: Any,
+) -> dict[str, Any]:
+    """Run the checks on the whole range and on every period's network, as an analysis with that timeline
+    computes on them, and return one payload.
+
+    ``periods`` are ``(key, label, graphs)``, ``graphs`` ``None`` for a period without a tie. The payload is the
+    whole range's (:func:`calibrate`) with three additions: ``timeline`` (``step``, ``window``), ``periods`` (one
+    entry per period: its key and label, then either its own payload or ``skipped_reason``) and
+    ``range_parameters`` (the whole range's own conclusions); ``parameters`` becomes what the parameters need
+    across all the networks (:func:`combine_parameters`). ``settings`` are :func:`calibrate`'s; ``checkpoint``
+    receives the payload after every check of every network.
+    """
+    say = progress or (lambda _line: None)
+    started = time.time()
+    done: list[dict[str, Any]] = []
+
+    def together(range_payload: dict[str, Any], current: dict[str, Any] | None = None) -> dict[str, Any]:
+        entries = [*done, *([current] if current else [])]
+        return {
+            **range_payload,
+            "timeline": {"step": step, "window": window},
+            "periods": entries,
+            "range_parameters": range_payload.get("parameters", []),
+            "parameters": combine_parameters(range_payload.get("parameters", []), entries),
+            "seconds": round(time.time() - started, 1),
+        }
+
+    def keep(payload: dict[str, Any]) -> None:
+        if checkpoint is not None:
+            checkpoint(payload)
+
+    say(f"{WHOLE_RANGE}: {whole.facts['nodes']} channels, {whole.facts['ties']} ties")
+    range_payload = calibrate(whole, progress=say, checkpoint=lambda partial: keep(together(partial)), **settings)
+    for key, label, graphs in periods:
+        entry: dict[str, Any] = {"key": key, "label": label, "graph": dict(graphs.facts) if graphs else None}
+        reason = too_small(graphs)
+        if reason:
+            say(f"\n{label}: {reason}")
+            done.append({**entry, "skipped_reason": reason})
+            keep(together(range_payload))
+            continue
+        say(f"\n{label}: {graphs.facts['nodes']} channels, {graphs.facts['ties']} ties")
+        result = calibrate(
+            graphs,
+            progress=lambda line, label=label: say(f"[{label}] {line}"),
+            checkpoint=lambda partial, entry=entry: keep(together(range_payload, {**partial, **entry})),
+            **settings,
+        )
+        done.append({**result, **entry})
+        keep(together(range_payload))
+    return together(range_payload)
+
+
+def timeline_table(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """One row per network of a timeline — the whole range, then each period — with what the checks found there
+    for every parameter; ``None`` without a timeline."""
+    if not payload.get("periods"):
+        return None
+    headers = ["Network", "Channels", "Ties", *(parameter.short for parameter in PARAMETERS), "Note"]
+    rows, verdicts = [], []
+
+    def add(label: str, graph: dict[str, Any] | None, parameters: list[dict[str, Any]] | None, note: str = "") -> None:
+        by_key = {row["key"]: row for row in parameters or []}
+        cells = []
+        for parameter in PARAMETERS:
+            row = by_key.get(parameter.key)
+            if row is None:
+                cells.append(None)
+            else:
+                suggested = f" → {row['suggested']}" if row.get("suggested") else ""
+                cells.append(VERDICT_LABELS[row["verdict"]] + suggested)
+        rows.append([label, graph["nodes"] if graph else None, graph["ties"] if graph else None, *cells, note or None])
+        read = [row["verdict"] for row in by_key.values()]
+        verdicts.append(next((name for name in _PARAMETER_ORDER if name in read), None) if parameters else None)
+
+    add(WHOLE_RANGE, payload.get("graph"), payload.get("range_parameters") or payload.get("parameters"))
+    for period in payload["periods"]:
+        note = period.get("skipped_reason") or ("" if period.get("parameters") else "Still running.")
+        add(period["label"], period.get("graph"), period.get("parameters"), note)
+    return {
+        "key": "timeline",
+        "title": "Network by network",
+        "note": f"What each parameter needs on the whole range and on every period ({timeline_label(**payload['timeline'])}). "
+        "A value is too low when it is too low on any of them.",
+        "headers": headers,
+        "rows": [[None if cell is None else str(cell) for cell in row] for row in rows],
+        "verdicts": verdicts,
+    }
+
+
 # ── Conclusions ───────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -2060,17 +2264,21 @@ def report(payload: dict[str, Any]) -> list[str]:
             ],
         ),
     ]
+    networks = timeline_table(payload)
+    if networks:
+        lines += ["", "NETWORK BY NETWORK", *_text_table(networks["headers"], networks["rows"])]
     if payload["tests"]:
         lines += [
             "",
-            "TESTS ON GRAPHS WITHOUT STRUCTURE",
+            "TESTS ON GRAPHS WITHOUT STRUCTURE" + (f" — {WHOLE_RANGE.upper()}" if networks else ""),
             *_text_table(
                 ("Test", "Reading", "Figures"),
                 [(row["test"], VERDICT_LABELS[row["verdict"]], row["detail"]) for row in payload["tests"]],
             ),
         ]
     for table in tables(payload):
-        lines += ["", table["title"].upper(), *_text_table(table["headers"], table["rows"])]
+        title = table["title"].upper() + (f" — {WHOLE_RANGE.upper()}" if networks else "")
+        lines += ["", title, *_text_table(table["headers"], table["rows"])]
         if table["note"]:
             lines.append(f"  {table['note']}")
     for key, reason in payload["skipped"].items():

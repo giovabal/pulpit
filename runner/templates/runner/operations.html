@@ -697,12 +697,15 @@
                   <select name="calibration" id="calibration" data-width="lg">
                     <option value="" data-values="{{ calibration_own_values }}">Pulpit's own values</option>
                     {% for saved in calibrations %}
-                    <option value="{{ saved.name }}" data-values="{{ saved.summary }}" data-description="{{ saved.description }}"{% if saved.name == ad.SA_CALIBRATION %} selected{% endif %}>{{ saved.name }}</option>
+                    <option value="{{ saved.name }}" data-values="{{ saved.summary }}" data-description="{{ saved.description }}" data-timeline-step="{{ saved.timeline_step }}" data-timeline-window="{{ saved.timeline_window|default_if_none:'' }}" data-timeline="{{ saved.timeline }}"{% if saved.name == ad.SA_CALIBRATION %} selected{% endif %}>{{ saved.name }}</option>
                     {% endfor %}
                   </select>
+                  {# Set by the form when a calibration saved for another timeline is run all the same. #}
+                  <input type="hidden" name="confirm_calibration" id="confirm_calibration" value="">
                 </div>
               </div>
               <p class="ops-calibration-note" id="calibration-note" aria-live="polite"></p>
+              <p class="ops-calibration-note ops-calibration-note--warning" id="calibration-timeline" role="status" hidden></p>
               <p class="ops-calibration-note">
                 {% if calibrations %}Saved in{% else %}None is saved yet: check your network and save one in{% endif %}
                 <a href="{% url 'backoffice:calibration' %}">Manage → Calibration</a>.
@@ -1764,6 +1767,7 @@ function showToast(msg, type) {
     }
 
     async run() {
+      if (this.name === 'structural_analysis' && window.confirmCalibration && !window.confirmCalibration(this.form)) return;
       if (!(await this._confirmExportName())) return;
       const formData = formDataWithCsrf(this.form);
       let resp;
@@ -2632,6 +2636,8 @@ function showToast(msg, type) {
     btn.addEventListener('click', function () {
       var task = btn.dataset.task;
       var form = document.getElementById('form-' + task);
+      // The command stops on a calibration saved for another timeline unless told to go on: ask here too.
+      if (task === 'structural_analysis' && window.confirmCalibration && !window.confirmCalibration(form)) return;
       // Re-enable disabled inputs during serialization so unchecked toggles
       // (which the panel uses to emit --no-X) still ride along.
       var reenabled = form.querySelectorAll('[disabled]');
@@ -2713,19 +2719,72 @@ function showToast(msg, type) {
   refresh();
 })();
 
-// The Calibration box: what the chosen calibration sets, under the select.
+// The Calibration box: what the chosen calibration sets, under the select, and a warning when it was saved for
+// another timeline than the form's. Running with it then takes a confirmation (window.confirmCalibration).
 (function () {
   var select = document.getElementById('calibration');
   var note = document.getElementById('calibration-note');
+  var warning = document.getElementById('calibration-timeline');
+  var confirmed = document.getElementById('confirm_calibration');
   if (!select || !note) return;
+  var form = select.form;
+
+  function timelineInWords(step, months) {
+    if (!step || step === 'none') return 'no timeline';
+    return 'timeline by ' + step + (months ? ', windows of ' + months + ' months' : '');
+  }
+
+  // What the form asks for, as the command reads it: a window only counts under a step.
+  function formTimeline() {
+    var step = (form.querySelector('[name="timeline_step"]') || {}).value || 'none';
+    var months = parseInt((form.querySelector('[name="timeline_window"]') || {}).value, 10);
+    return { step: step, months: step !== 'none' && months > 0 ? months : 0 };
+  }
+
+  // The sentence to show when the chosen calibration was saved for another timeline; '' when it fits.
+  function otherTimeline() {
+    var chosen = select.options[select.selectedIndex];
+    if (!chosen || !chosen.value) return '';
+    var wanted = formTimeline();
+    var step = chosen.getAttribute('data-timeline-step') || 'none';
+    var months = parseInt(chosen.getAttribute('data-timeline-window'), 10) || 0;
+    if (step === wanted.step && months === wanted.months) return '';
+    return 'The calibration "' + chosen.value + '" was saved for ' + chosen.getAttribute('data-timeline') +
+      '; this analysis runs with ' + timelineInWords(wanted.step, wanted.months) +
+      ': its values were not checked on these networks.';
+  }
+
   function show() {
     var chosen = select.options[select.selectedIndex];
     if (!chosen) return;
     var description = chosen.getAttribute('data-description') || '';
-    note.textContent = (chosen.value ? 'Sets ' : '') + (chosen.getAttribute('data-values') || '') + '.' +
+    var savedFor = chosen.value ? ' Saved for ' + chosen.getAttribute('data-timeline') + '.' : '';
+    note.textContent = (chosen.value ? 'Sets ' : '') + (chosen.getAttribute('data-values') || '') + '.' + savedFor +
       (description ? ' ' + description : '');
+    var other = otherTimeline();
+    warning.textContent = other;
+    warning.hidden = !other;
+    confirmed.value = '';
   }
+
+  // Asked before a run and before writing its command line. True = go on.
+  window.confirmCalibration = function () {
+    var other = otherTimeline();
+    confirmed.value = '';
+    if (!other) return true;
+    if (!window.confirm(other + '\n\nRun with it anyway?')) return false;
+    confirmed.value = 'on';
+    return true;
+  };
+
   select.addEventListener('change', show);
+  ['timeline_step', 'timeline_window'].forEach(function (name) {
+    var field = form.querySelector('[name="' + name + '"]');
+    if (field) {
+      field.addEventListener('change', show);
+      field.addEventListener('input', show);
+    }
+  });
   show();
 })();
 </script>

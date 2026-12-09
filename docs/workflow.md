@@ -343,7 +343,7 @@ You can also share an export by copying the whole `exports/<name>/` folder to a 
 
 ### Calibration: do the fixed values hold on your network?
 
-The significance tests and the community detections rest on values fixed in the code, chosen by checking them on one real corpus. **Manage → Calibration** (`python manage.py calibrate`) repeats those checks on your network: whether the random networks settle, whether other seeds would have reported the same communities, and whether each test reads nothing on graphs built with your network's degrees and weights and no groups. Run it once the corpus is collected and labelled, before you lean on a z-score. Where a value proves too low, save a calibration with a better one, under a name, and choose it in the **Calibration** box of the Structural Analysis form (under *Edge weights*): the analysis then reads it in place of Pulpit's own, and the export says so. See [Calibration](calibration.md).
+The significance tests and the community detections rest on values fixed in the code, chosen by checking them on one real corpus. **Manage → Calibration** (`python manage.py calibrate`) repeats those checks on your network: whether the random networks settle, whether other seeds would have reported the same communities, and whether each test reads nothing on graphs built with your network's degrees and weights and no groups. Run it once the corpus is collected and labelled, before you lean on a z-score. Where a value proves too low, save a calibration with a better one, under a name, and choose it in the **Calibration** box of the Structural Analysis form (under *Edge weights*): the analysis then reads it in place of Pulpit's own, and the export says so. Calibrate with the Timeline and Window your analyses use: a calibration is saved for a timeline, and an analysis with another one asks before using it. See [Calibration](calibration.md).
 
 ## Advanced: running from the command line
 
@@ -484,8 +484,10 @@ python manage.py structural_analysis --near-copy-edges --near-copy-threshold 0.9
 python manage.py calibrate --list                                   # the parameters that can be calibrated, and the checks
 python manage.py calibrate --like-export my_export                  # every check, on the network that export was made from
 python manage.py calibrate --checks rewiring,fits --effort quick    # a first look at two of them
+python manage.py calibrate --timeline-step year                     # the whole range and every year's network, as a yearly timeline computes on them
 python manage.py calibrate --calibration "Spring corpus"            # check the values of a saved calibration
 python manage.py structural_analysis --calibration "Spring corpus" --community-strategies LEIDEN_DIRECTED --html   # run an analysis with them
+python manage.py structural_analysis --calibration "Spring corpus" --timeline-step year --confirm-calibration --html   # …with another timeline than it was saved for
 
 # Interesting messages — structural reach layer (hot per-channel z-scores are always on)
 python manage.py compute_message_scores                                                 # recompute hot scores for every channel

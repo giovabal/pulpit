@@ -1492,10 +1492,14 @@ def _calibration_rows(opts: Any) -> list[Row]:
     name = getattr(opts, "calibration_name", "") or ""
     if not name:
         return []
-    from network.calibration import DEFAULTS, PARAMETERS
+    from network.calibration import DEFAULTS, PARAMETERS, timeline_label
 
     values = getattr(opts, "calibration_values", None) or {}
     description = " ".join((getattr(opts, "calibration_description", "") or "").split())
+    saved_for = timeline_label(
+        getattr(opts, "calibration_timeline_step", "none"), getattr(opts, "calibration_timeline_window", None)
+    )
+    other_timeline = getattr(opts, "calibration_other_timeline", "") or ""
     rows: list[Row] = [
         (
             "Calibration",
@@ -1503,7 +1507,19 @@ def _calibration_rows(opts: Any) -> list[Row]:
             _code("--calibration"),
             "A saved set of values for the parameters a calibration checks, read in place of Pulpit's own."
             + (f" {description}" if description else ""),
-        )
+        ),
+        (
+            "Saved for",
+            saved_for,
+            _code("--confirm-calibration") if other_timeline else "—",
+            "The timeline whose networks the values were checked on."
+            + (
+                f" **Not this run's** ({timeline_label(getattr(opts, 'timeline_step', 'none'), getattr(opts, 'timeline_window', None))}): "
+                "the values were not checked on the networks of this run, which was told to go on."
+                if other_timeline
+                else " It is this run's."
+            ),
+        ),
     ]
     for parameter in PARAMETERS:
         value = values.get(parameter.key, DEFAULTS[parameter.key])

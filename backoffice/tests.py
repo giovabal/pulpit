@@ -1621,7 +1621,19 @@ class CalibrationApiTests(_ApiTestCase):
             )
         self.assertEqual(resp.status_code, 200)
         launch.assert_called_once_with(
-            "calibrate", ["--checks", "rewiring,fits", "--effort", "quick", "--jobs", "1", "--weight-classes", "3,8"]
+            "calibrate",
+            [
+                "--checks",
+                "rewiring,fits",
+                "--effort",
+                "quick",
+                "--jobs",
+                "1",
+                "--timeline-step",
+                "none",
+                "--weight-classes",
+                "3,8",
+            ],
         )
         self.assertEqual(resp.json()["task"]["status"], "running")
 
@@ -1801,7 +1813,17 @@ class CalibrationApiTests(_ApiTestCase):
             resp = self.jpost(_api("calibration/run/"), {"checks": ["rewiring"], "calibration": "Spring corpus"})
             self.assertEqual(resp.status_code, 200)
             launch.assert_called_once_with(
-                "calibrate", ["--checks", "rewiring", "--effort", "standard", "--calibration", "Spring corpus"]
+                "calibrate",
+                [
+                    "--checks",
+                    "rewiring",
+                    "--effort",
+                    "standard",
+                    "--timeline-step",
+                    "none",
+                    "--calibration",
+                    "Spring corpus",
+                ],
             )
             for unknown in ("Autumn", "--settings=x", ["Spring corpus"]):
                 resp = self.jpost(_api("calibration/run/"), {"checks": ["rewiring"], "calibration": unknown})
@@ -1812,3 +1834,105 @@ class CalibrationApiTests(_ApiTestCase):
     def test_values_kept_by_another_version_fall_back_to_pulpits_own(self):
         self.Calibration.objects.create(name="Old", values={"renamed_parameter": 3})
         self.assertEqual(self.jget(_api("calibration/saved/")).json()[0]["values"], self.defaults)
+
+    # ── Timeline ────────────────────────────────────────────────────────────
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_run_takes_the_timeline_options_of_an_analysis(self):
+        with mock.patch("runner.tasks.launch") as launch, self._status(self.RUNNING):
+            body = {"checks": ["fits"], "timeline_step": "quarter", "timeline_window": 12}
+            self.assertEqual(self.jpost(_api("calibration/run/"), body).status_code, 200)
+            args = launch.call_args.args[1]
+            self.assertEqual(
+                args[args.index("--timeline-step") : args.index("--timeline-step") + 4][1::2], ["quarter", "12"]
+            )
+            self.assertEqual(args[args.index("--timeline-window") + 1], "12")
+            # No window: each period on its own.
+            self.jpost(_api("calibration/run/"), {"checks": ["fits"], "timeline_step": "year", "timeline_window": 0})
+            self.assertNotIn("--timeline-window", launch.call_args.args[1])
+            for bad in (
+                {"timeline_step": "week"},
+                {"timeline_step": "none", "timeline_window": 12},  # a window needs a step
+                {"timeline_step": "year", "timeline_window": 18},  # not a whole number of years
+                {"timeline_step": "year", "timeline_window": "many"},
+            ):
+                with self.subTest(bad=bad):
+                    self.assertEqual(self.jpost(_api("calibration/run/"), {"checks": ["fits"], **bad}).status_code, 400)
+        self.assertEqual(launch.call_count, 2)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_calibration_is_saved_for_a_timeline(self):
+        body = {"name": "Yearly", "values": {}, "timeline_step": "year", "timeline_window": 24}
+        resp = self.jpost(_api("calibration/saved/"), body)
+        self.assertEqual(resp.status_code, 201)
+        saved = resp.json()
+        self.assertEqual((saved["timeline_step"], saved["timeline_window"]), ("year", 24))
+        self.assertEqual(saved["timeline"], "timeline by year, windows of 24 months")
+        row = self.Calibration.objects.get()
+        self.assertTrue(row.fits_timeline("year", 24))
+        self.assertFalse(row.fits_timeline("year", None))
+        self.assertFalse(row.fits_timeline("none", None))
+        # Changed: the window alone, then back to no timeline.
+        url = _api(f"calibration/saved/{row.pk}/")
+        self.assertEqual(self.jpatch(url, {"timeline_window": None}).json()["timeline"], "timeline by year")
+        self.assertEqual(self.jpatch(url, {"timeline_step": "none"}).json()["timeline"], "no timeline")
+        self.assertEqual(self.jpatch(url, {"timeline_step": "none", "timeline_window": 12}).status_code, 400)
+        self.assertEqual(self.jpatch(url, {"timeline_step": "month", "timeline_window": 1}).status_code, 400)
+        # Without the two, a calibration is for the whole range alone.
+        plain = self.jpost(_api("calibration/saved/"), {"name": "Plain", "values": {}}).json()
+        self.assertEqual(
+            (plain["timeline_step"], plain["timeline_window"], plain["timeline"]), ("none", None, "no timeline")
+        )
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_run_on_a_timeline_shows_its_networks(self):
+        period = {
+            "key": "2024",
+            "label": "2024",
+            "graph": {"nodes": 30, "ties": 120, "mutual_share": 0.2, "dead_leaves": 0},
+            "version": 1,
+            "checks": self.payload["checks"],
+            "parameters": [
+                {
+                    "key": "leiden_runs",
+                    "name": "Leiden: seeded fits",
+                    "value": 100,
+                    "verdict": "raise",
+                    "suggested": 200,
+                    "detail": "low",
+                }
+            ],
+            "tests": [],
+            "skipped": {},
+        }
+        small = {"key": "2023", "label": "2023", "graph": None, "skipped_reason": "Too small to check."}
+        payload = {
+            **self.payload,
+            "timeline": {"step": "year", "window": None},
+            "periods": [small, period],
+            "range_parameters": self.payload["parameters"],
+        }
+        self.CalibrationRun.objects.filter(pk=self.run_row.pk).update(
+            payload=payload, options={"timeline_step": "year", "timeline_window": None}
+        )
+        with self._status(self.IDLE):
+            run = self.jget(_api(f"calibration/runs/{self.run_row.pk}/")).json()
+            self.assertEqual((run["timeline_step"], run["timeline"]), ("year", "timeline by year"))
+            self.assertEqual([(p["key"], p["checked"]) for p in run["periods"]], [("2023", False), ("2024", True)])
+            networks = run["networks"]
+            self.assertEqual([row[0] for row in networks["rows"]], ["Whole range", "2023", "2024"])
+            self.assertEqual(networks["rows"][1][-1], "Too small to check.")
+            self.assertIn("Too low → 200", networks["rows"][2])
+            self.assertEqual(networks["verdicts"], ["raise", None, "raise"])
+            # One period's own tables.
+            view = self.jget(_api(f"calibration/runs/{self.run_row.pk}/?period=2024")).json()
+            self.assertEqual((view["label"], view["network"][:11]), ("2024", "30 channels"))
+            self.assertEqual([t["key"] for t in view["tables"]], ["fits"])
+            self.assertEqual(view["parameters"][0]["suggested"], 200)
+            skipped = self.jget(_api(f"calibration/runs/{self.run_row.pk}/?period=2023")).json()
+            self.assertEqual((skipped["skipped_reason"], skipped["tables"]), ("Too small to check.", []))
+            self.assertEqual(self.jget(_api(f"calibration/runs/{self.run_row.pk}/?period=1999")).status_code, 404)
+            # A run without a timeline has no networks to choose among.
+            self.CalibrationRun.objects.filter(pk=self.run_row.pk).update(payload=self.payload, options={})
+            plain = self.jget(_api(f"calibration/runs/{self.run_row.pk}/")).json()
+            self.assertEqual((plain["networks"], plain["periods"], plain["timeline"]), (None, [], "no timeline"))

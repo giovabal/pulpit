@@ -16,7 +16,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from network import calibration
+from network import calibration, periods
 from network.management.commands.calibrate import GRAPH_OPTIONS, default_jobs
 from runner import tasks
 from runner.tmp_dir import exports_root
@@ -43,6 +43,9 @@ def _saved(row: Calibration) -> dict[str, Any]:
         "description": row.description,
         "values": row.checked_values,
         "summary": row.summary,
+        "timeline_step": row.timeline_step or "none",
+        "timeline_window": row.timeline_window,
+        "timeline": row.timeline,
         "run": row.run_id,
         "run_started": row.run.started.isoformat() if row.run_id else None,
         "created": row._created.isoformat(),
@@ -52,6 +55,27 @@ def _saved(row: Calibration) -> dict[str, Any]:
 def saved_calibrations() -> list[dict[str, Any]]:
     """Every saved calibration, by name."""
     return [_saved(row) for row in Calibration.objects.select_related("run")]
+
+
+def _timeline(data: Any) -> tuple[str, int | None]:
+    """A timeline's step and window as a request names them, checked as an analysis checks them."""
+    step = data.get("timeline_step") or "none"
+    if step not in ("none", *periods.STEPS):
+        raise ValueError(f"Unknown timeline step '{step}'.")
+    window = data.get("timeline_window")
+    if window in (None, "", 0, "0"):
+        return step, None
+    try:
+        months = int(window)
+    except (TypeError, ValueError) as error:
+        raise ValueError("The window is a whole number of months.") from error
+    if step == "none":
+        raise ValueError("A sliding window needs a timeline step (year, quarter or month).")
+    try:
+        periods.validate(step, months)
+    except ValueError as error:
+        raise ValueError(str(error)[:1].upper() + str(error)[1:] + ".") from error
+    return step, months
 
 
 def _name(raw: Any, *, taken_by_other_than: int | None = None) -> str:
@@ -121,6 +145,11 @@ def _run(run: CalibrationRun, *, task_running: bool, full: bool = False) -> dict
         "error": run.error,
         "seconds": payload.get("seconds"),
         "network": calibration.network_line(payload) if payload.get("graph") else None,
+        "timeline_step": (run.options or {}).get("timeline_step") or "none",
+        "timeline_window": (run.options or {}).get("timeline_window"),
+        "timeline": calibration.timeline_label(
+            (run.options or {}).get("timeline_step"), (run.options or {}).get("timeline_window")
+        ),
     }
     if full:
         # A calibration kept by a version that laid its result out otherwise keeps its conclusions, not its tables.
@@ -137,9 +166,40 @@ def _run(run: CalibrationRun, *, task_running: bool, full: bool = False) -> dict
                 "skipped": payload.get("skipped", {}),
                 "habits": payload.get("habits", {}),
                 "done_checks": list(payload.get("checks", {})),
+                # A timeline: what each parameter needs network by network, and the periods one can look into.
+                "networks": calibration.timeline_table(payload) if current else None,
+                "periods": [
+                    {
+                        "key": period["key"],
+                        "label": period["label"],
+                        "checked": bool(period.get("checks")),
+                        "skipped_reason": period.get("skipped_reason"),
+                    }
+                    for period in payload.get("periods", [])
+                ],
             }
         )
     return row
+
+
+def _period(run: CalibrationRun, key: str) -> dict[str, Any] | None:
+    """What the checks found on one period's network of a kept run: its tests and tables, as for the whole range."""
+    payload = run.payload or {}
+    entry = next((period for period in payload.get("periods", []) if period.get("key") == key), None)
+    if entry is None:
+        return None
+    current = payload.get("version") == calibration.PAYLOAD_VERSION
+    checked = bool(entry.get("checks"))
+    return {
+        "key": entry["key"],
+        "label": entry["label"],
+        "network": calibration.network_line(entry) if entry.get("graph") else None,
+        "skipped_reason": entry.get("skipped_reason"),
+        "parameters": entry.get("parameters", []),
+        "tests": entry.get("tests", []),
+        "tables": calibration.tables(entry) if current and checked else [],
+        "skipped": entry.get("skipped", {}),
+    }
 
 
 @api_view(["GET"])
@@ -185,6 +245,11 @@ def _arguments(data: Any) -> list[str]:
         if not 1 <= jobs <= (os.cpu_count() or 1):
             raise ValueError(f"The number of worker processes must be between 1 and {os.cpu_count() or 1}.")
         arguments += ["--jobs", str(jobs)]
+
+    step, months = _timeline(data)
+    arguments += ["--timeline-step", step]
+    if months:
+        arguments += ["--timeline-window", str(months)]
 
     export = data.get("like_export") or ""
     if export:
@@ -251,7 +316,8 @@ def calibration_status(request: Any) -> Response:
 
 @api_view(["GET", "DELETE"])
 def calibration_detail(request: Any, pk: int) -> Response:
-    """One kept calibration with its tables, or its removal (not while it is the one running)."""
+    """One kept calibration with its tables — with ``?period=<key>``, what it found on that period's network —
+    or its removal (not while it is the one running)."""
     try:
         run = CalibrationRun.objects.get(pk=pk)
     except CalibrationRun.DoesNotExist:
@@ -262,6 +328,12 @@ def calibration_detail(request: Any, pk: int) -> Response:
             return Response({"detail": "This calibration is running."}, status=status.HTTP_409_CONFLICT)
         run.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+    wanted = request.query_params.get("period")
+    if wanted:
+        period = _period(run, wanted)
+        if period is None:
+            return Response({"detail": "This run has no such period."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(period)
     return Response(_run(run, task_running=running, full=True))
 
 
@@ -277,6 +349,13 @@ def _fields(data: Any, *, row: Calibration | None = None) -> dict[str, Any]:
         fields["description"] = description.strip()
     if row is None or "values" in data:
         fields["values"] = calibration.clean_values(data.get("values"))
+    if row is None or "timeline_step" in data or "timeline_window" in data:
+        merged = (
+            data
+            if row is None
+            else {"timeline_step": row.timeline_step, "timeline_window": row.timeline_window, **data}
+        )
+        fields["timeline_step"], fields["timeline_window"] = _timeline(merged)
     if "run" in data:
         run = data.get("run")
         if run in (None, ""):

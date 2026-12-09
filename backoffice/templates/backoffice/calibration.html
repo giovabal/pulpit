@@ -78,6 +78,21 @@
         <select id="bo-calib-export" class="form-select form-select-sm"></select>
         <span class="bo-maint-hint" id="bo-calib-export-hint"></span>
       </label>
+      <label class="bo-calib-option" for="bo-calib-step">
+        <span class="bo-calib-option-label">Timeline</span>
+        <select id="bo-calib-step" class="form-select form-select-sm">
+          <option value="none">None</option>
+          <option value="year">Year</option>
+          <option value="quarter">Quarter</option>
+          <option value="month">Month</option>
+        </select>
+        <span class="bo-maint-hint">As in Structural Analysis: with a timeline, the network of every period is checked as well as the whole range.</span>
+      </label>
+      <label class="bo-calib-option" for="bo-calib-window">
+        <span class="bo-calib-option-label">Window (months)</span>
+        <input id="bo-calib-window" class="form-control form-control-sm" type="number" min="0" max="120" step="1" placeholder="0">
+        <span class="bo-maint-hint">Sliding windows of this many months, a multiple of the step. Empty: each period on its own.</span>
+      </label>
       <label class="bo-calib-option" for="bo-calib-values">
         <span class="bo-calib-option-label">Values checked</span>
         <select id="bo-calib-values" class="form-select form-select-sm"></select>
@@ -127,6 +142,14 @@
       <h2 class="bo-section-title" id="bo-calib-result-title">Result</h2>
     </div>
     <p class="bo-maint-intro" id="bo-calib-result-of">No calibration has been run on this project yet.</p>
+    <div id="bo-calib-overview"></div>
+    <div class="bo-calib-network d-none" id="bo-calib-network-wrap">
+      <label class="bo-calib-option" for="bo-calib-network">
+        <span class="bo-calib-option-label">Network shown below</span>
+        <select id="bo-calib-network" class="form-select form-select-sm"></select>
+      </label>
+      <span class="bo-maint-hint" id="bo-calib-network-hint" role="status" aria-live="polite"></span>
+    </div>
     <div id="bo-calib-result"></div>
   </div>
 
@@ -147,12 +170,13 @@
             <th scope="col">Name</th>
             <th scope="col">Description</th>
             <th scope="col">What it sets</th>
+            <th scope="col">Saved for</th>
             <th scope="col">Values from</th>
             <th scope="col"><span class="visually-hidden">Actions</span></th>
           </tr>
         </thead>
         <tbody id="bo-calib-saved">
-          <tr><td colspan="5" class="bo-empty">Loading…</td></tr>
+          <tr><td colspan="6" class="bo-empty">Loading…</td></tr>
         </tbody>
       </table>
     </div>
@@ -170,6 +194,20 @@
           <span class="bo-calib-option-label">Description</span>
           <textarea id="bo-calib-description" class="form-control form-control-sm" rows="2"
                     placeholder="What it was checked on, and why these values"></textarea>
+        </label>
+        <label class="bo-calib-option" for="bo-calib-save-step">
+          <span class="bo-calib-option-label">Timeline it is for</span>
+          <select id="bo-calib-save-step" class="form-select form-select-sm">
+            <option value="none">None</option>
+            <option value="year">Year</option>
+            <option value="quarter">Quarter</option>
+            <option value="month">Month</option>
+          </select>
+          <span class="bo-maint-hint">The timeline whose networks the values were checked on. An analysis with another one asks before using it.</span>
+        </label>
+        <label class="bo-calib-option" for="bo-calib-save-window">
+          <span class="bo-calib-option-label">Window (months)</span>
+          <input id="bo-calib-save-window" class="form-control form-control-sm" type="number" min="0" max="120" step="1" placeholder="0">
         </label>
       </div>
       <div class="bo-calib-scroll">

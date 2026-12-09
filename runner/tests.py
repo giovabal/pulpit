@@ -359,7 +359,19 @@ class OperationsViewTests(TestCase):
         self.assertIn("Swap attempts per tie 10", options[0])
         self.assertIn('value="Spring corpus"', options[1])
         self.assertIn("Swap attempts per tie, reciprocity kept 100", options[1])
+        self.assertIn('data-timeline-step="none" data-timeline-window="" data-timeline="no timeline"', options[1])
         self.assertNotIn("selected", box)
+        self.assertIn('name="confirm_calibration"', html)
+
+    def test_the_calibration_box_says_which_timeline_a_calibration_is_for(self):
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Windows", values={}, timeline_step="quarter", timeline_window=12)
+        html = self.client.get(reverse("operations")).content.decode()
+        self.assertIn(
+            'data-timeline-step="quarter" data-timeline-window="12" data-timeline="timeline by quarter, windows of 12 months"',
+            html,
+        )
 
     @override_settings(SA_CALIBRATION="Spring corpus")
     def test_the_calibration_box_starts_on_the_one_the_defaults_name(self):
@@ -1221,6 +1233,46 @@ class BuildArgsExportNetworkTests(TestCase):
         # Pulpit's own values: nothing is passed.
         self.assertNotIn("--calibration", _build_args("structural_analysis", FakePost({"calibration": ""})))
         self.assertNotIn("--calibration", _build_args("structural_analysis", FakePost()))
+
+    def test_a_calibration_saved_for_another_timeline_runs_only_once_confirmed(self):
+        from runner.views import _validate_post_constraints
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Yearly", values={}, timeline_step="year")
+        Calibration.objects.create(name="Windows", values={}, timeline_step="quarter", timeline_window=12)
+        fitting = [
+            {"calibration": "Yearly", "timeline_step": "year"},
+            {"calibration": "Yearly", "timeline_step": "year", "timeline_window": "0"},
+            {"calibration": "Windows", "timeline_step": "quarter", "timeline_window": "12"},
+            {"calibration": "", "timeline_step": "month"},  # Pulpit's own values are for any timeline
+        ]
+        for form in fitting:
+            with self.subTest(form=form):
+                _validate_post_constraints("structural_analysis", FakePost(form), launching=True)
+        other = [
+            {"calibration": "Yearly"},
+            {"calibration": "Yearly", "timeline_step": "quarter"},
+            {"calibration": "Yearly", "timeline_step": "year", "timeline_window": "24"},
+            {"calibration": "Windows", "timeline_step": "quarter"},
+        ]
+        for form in other:
+            with self.subTest(form=form):
+                with self.assertRaisesMessage(ValueError, "confirm to run with it anyway"):
+                    _validate_post_constraints("structural_analysis", FakePost(form), launching=True)
+                # Confirmed, it runs; and a form that is only being saved or written out is not asked.
+                _validate_post_constraints(
+                    "structural_analysis", FakePost({**form, "confirm_calibration": "on"}), launching=True
+                )
+                _validate_post_constraints("structural_analysis", FakePost(form))
+        message = "The calibration 'Yearly' was saved for timeline by year, and this analysis runs with no timeline"
+        with self.assertRaisesMessage(ValueError, message):
+            _validate_post_constraints("structural_analysis", FakePost({"calibration": "Yearly"}), launching=True)
+        # The confirmation reaches the command line, and only when given.
+        confirmed = _build_args("structural_analysis", FakePost({"calibration": "Yearly", "confirm_calibration": "on"}))
+        self.assertIn("--confirm-calibration", confirmed)
+        self.assertNotIn(
+            "--confirm-calibration", _build_args("structural_analysis", FakePost({"calibration": "Yearly"}))
+        )
 
     def test_a_calibration_that_is_not_saved_is_refused(self):
         from runner.views import _validate_post_constraints

@@ -66,12 +66,19 @@ class Calibration(BaseModel):
     :func:`network.calibration.clean_values` on the way in. ``run`` is the calibration run the values come
     from, when there is one: its result is what supports them. The name is what the command line and a saved
     form name it by, so it is unique and never starts with a dash.
+
+    ``timeline_step`` and ``timeline_window`` are the timeline the values were checked for, as an analysis names
+    it (``"none"``, ``"year"``, ``"quarter"``, ``"month"``; a sliding window in months or ``None``): a timeline's
+    periods are smaller networks than the whole range, and values that hold on one need not hold on the others.
+    An analysis with another timeline says so and goes on only when told to (:meth:`fits_timeline`).
     """
 
     name = models.CharField(max_length=80, unique=True)
     description = models.TextField(blank=True, default="")
     values = models.JSONField(default=dict)
     run = models.ForeignKey(CalibrationRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="saved")
+    timeline_step = models.CharField(max_length=10, default="none")
+    timeline_window = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         ordering = ["name"]
@@ -96,3 +103,14 @@ class Calibration(BaseModel):
         from network import calibration
 
         return calibration.describe(self.checked_values)
+
+    @property
+    def timeline(self) -> str:
+        """The timeline it was saved for, in words."""
+        from network import calibration
+
+        return calibration.timeline_label(self.timeline_step, self.timeline_window)
+
+    def fits_timeline(self, step: str | None, window: int | None) -> bool:
+        """Whether an analysis with this timeline step and window is the one the values were checked for."""
+        return (self.timeline_step or "none", self.timeline_window or None) == (step or "none", window or None)

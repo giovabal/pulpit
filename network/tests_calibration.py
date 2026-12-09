@@ -668,6 +668,199 @@ class CalibrateCommandTests(TestCase):
             self._run(checks="fits", calibration="Other")
 
 
+class TimelineTests(TestCase):
+    """A calibration on a timeline: every period's network is checked, and the parameters read across them."""
+
+    def setUp(self) -> None:
+        patcher = patch.dict(calibration.EFFORTS, {"tiny": TINY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_timeline_in_words(self) -> None:
+        self.assertEqual(calibration.timeline_label("none", None), "no timeline")
+        self.assertEqual(calibration.timeline_label(None, None), "no timeline")
+        self.assertEqual(calibration.timeline_label("year", None), "timeline by year")
+        self.assertEqual(calibration.timeline_label("quarter", 12), "timeline by quarter, windows of 12 months")
+
+    def test_a_small_period_is_not_checked(self) -> None:
+        self.assertIn("No tie", calibration.too_small(None))
+        small = calibration.Graphs.build(_random_graph(nodes=8, ties=20))
+        self.assertIn("Too small to check: 8 channels with a tie and", calibration.too_small(small))
+        self.assertIsNone(calibration.too_small(calibration.Graphs.build(_random_graph())))
+
+    def _row(self, verdict: str, suggested: object = None, key: str = "swaps") -> dict:
+        return {
+            "key": key,
+            "name": "Swap attempts per tie",
+            "value": 10,
+            "verdict": verdict,
+            "suggested": suggested,
+            "detail": "D.",
+        }
+
+    def test_a_value_is_too_low_when_it_is_too_low_on_any_network(self) -> None:
+        periods = [
+            {"label": "2022", "parameters": [self._row("holds")]},
+            {"label": "2023", "parameters": [self._row("raise", 20)]},
+            {"label": "2024", "parameters": [self._row("raise", 40)]},
+            {"label": "2025", "parameters": [self._row("unclear")]},
+            {"label": "2021", "skipped_reason": "Too small."},
+        ]
+        (row,) = calibration.combine_parameters([self._row("holds")], periods)
+        self.assertEqual((row["verdict"], row["suggested"]), ("raise", 40))  # the largest any network suggests
+        self.assertEqual(
+            row["detail"],
+            "Whole range: D. Across the 4 periods checked: holds in 1; too low in 2023 (suggests 20), "
+            "2024 (suggests 40); cannot tell in 2025.",
+        )
+        self.assertEqual(
+            [(n["label"], n["verdict"]) for n in row["networks"]],
+            [("Whole range", "holds"), ("2022", "holds"), ("2023", "raise"), ("2024", "raise"), ("2025", "unclear")],
+        )
+
+    def test_a_value_holds_when_it_holds_somewhere_and_fails_nowhere(self) -> None:
+        periods = [
+            {"label": "2023", "parameters": [self._row("holds")]},
+            {"label": "2024", "parameters": [self._row("unclear")]},
+        ]
+        (row,) = calibration.combine_parameters([self._row("unclear")], periods)
+        self.assertEqual((row["verdict"], row["suggested"]), ("holds", None))
+        (limit,) = calibration.combine_parameters(
+            [self._row("holds")], [{"label": "2023", "parameters": [self._row("limit")]}]
+        )
+        self.assertEqual(limit["verdict"], "limit")
+        worded = calibration.combine_parameters(
+            [self._row("holds")], [{"label": "2023", "parameters": [self._row("raise", "more than 20")]}]
+        )
+        self.assertEqual(worded[0]["suggested"], "more than 20")
+        whole = [self._row("holds")]
+        self.assertIs(calibration.combine_parameters(whole, [{"label": "2023", "skipped_reason": "small"}]), whole)
+
+    def test_every_period_is_checked_and_the_run_kept_as_it_goes(self) -> None:
+        whole = calibration.Graphs.build(_random_graph(nodes=60, ties=400, seed=1))
+        periods = [
+            ("2022", "2022", None),
+            ("2023", "2023", calibration.Graphs.build(_random_graph(nodes=8, ties=20, seed=2))),
+            ("2024", "2024", calibration.Graphs.build(_random_graph(nodes=40, ties=220, seed=3))),
+        ]
+        lines: list[str] = []
+        kept: list[tuple[int, list[str]]] = []
+        payload = calibration.calibrate_timeline(
+            whole,
+            periods,
+            step="year",
+            checks="fits",
+            effort="tiny",
+            progress=lines.append,
+            checkpoint=lambda partial: kept.append((len(partial["periods"]), [p["key"] for p in partial["periods"]])),
+        )
+        json.dumps(payload)
+        self.assertEqual(payload["timeline"], {"step": "year", "window": None})
+        self.assertEqual([p["key"] for p in payload["periods"]], ["2022", "2023", "2024"])
+        self.assertIn("No tie", payload["periods"][0]["skipped_reason"])
+        self.assertIn("Too small", payload["periods"][1]["skipped_reason"])
+        checked = payload["periods"][2]
+        self.assertEqual((checked["label"], list(checked["checks"]), checked["graph"]["nodes"]), ("2024", ["fits"], 40))
+        self.assertEqual(payload["graph"]["nodes"], 60)  # the payload itself is the whole range's
+        self.assertEqual([row["key"] for row in payload["range_parameters"]], [p.key for p in calibration.PARAMETERS])
+        leiden = next(row for row in payload["parameters"] if row["key"] == "leiden_runs")
+        self.assertEqual([n["label"] for n in leiden["networks"]], ["Whole range", "2024"])
+        self.assertIn("Across the 1 period checked", leiden["detail"])
+        # Kept after the whole range, after every period passed over, and while and after the one checked.
+        self.assertEqual(kept[0], (0, []))
+        self.assertEqual(kept[-1], (3, ["2022", "2023", "2024"]))
+        self.assertTrue(any(line.startswith("[2024] Partitions are reproducible") for line in lines))
+        table = calibration.timeline_table(payload)
+        self.assertEqual([row[0] for row in table["rows"]], ["Whole range", "2022", "2023", "2024"])
+        self.assertEqual(table["headers"][:3], ["Network", "Channels", "Ties"])
+        self.assertTrue(all(len(row) == len(table["headers"]) for row in table["rows"]))
+        self.assertEqual(table["headers"][-1], "Note")
+        self.assertIn("No tie", table["rows"][1][-1])
+        self.assertEqual(table["rows"][1][3:-1], [None] * len(calibration.PARAMETERS))
+        self.assertIsNone(table["rows"][3][-1])  # a period that was checked needs no note
+        self.assertIsNone(table["verdicts"][1])
+        # A parameter no check was run for stays as the whole range's row has it.
+        flows = next(row for row in payload["parameters"] if row["key"] == "flow_reference_graphs")
+        self.assertEqual((flows["verdict"], "networks" in flows), ("skipped", False))
+        report = "\n".join(calibration.report(payload))
+        self.assertIn("NETWORK BY NETWORK", report)
+        self.assertIn("PARTITIONS ARE REPRODUCIBLE — WHOLE RANGE", report)
+        self.assertIsNone(calibration.timeline_table(calibration.calibrate(whole, checks="fits", effort="tiny")))
+
+
+class TimelineCommandTests(TestCase):
+    """``calibrate --timeline-step``: the periods are the analysis' own."""
+
+    def setUp(self) -> None:
+        for name, value in (("EFFORTS", {**calibration.EFFORTS, "quick": dataclasses.replace(TINY, key="quick")}),):
+            patcher = patch.object(calibration, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (("PERIOD_MIN_CHANNELS", 5), ("PERIOD_MIN_TIES", 10)):
+            patcher = patch.object(calibration, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        org = make_label("Org")
+        channels = [make_channel(telegram_id=i + 1, label=org, title=f"C{i}") for i in range(12)]
+        rng = np.random.default_rng(4)
+        telegram_id = 1
+        # Two years with ties among all the channels, and a third with a single forward.
+        for year, sources in ((2023, 5), (2024, 5), (2025, 0)):
+            date = datetime.datetime(year, 5, 1, tzinfo=datetime.UTC)
+            for channel in channels:
+                for source in rng.choice(channels, size=sources, replace=False):
+                    if source.pk != channel.pk:
+                        Message.objects.create(
+                            telegram_id=telegram_id, channel=channel, forwarded_from=source, date=date
+                        )
+                        telegram_id += 1
+        Message.objects.create(
+            telegram_id=telegram_id,
+            channel=channels[0],
+            forwarded_from=channels[1],
+            date=datetime.datetime(2025, 5, 1, tzinfo=datetime.UTC),
+        )
+        for channel in channels:
+            channel.save()
+
+    def _run(self, **options: object) -> str:
+        out = io.StringIO()
+        call_command("calibrate", stdout=out, stderr=out, jobs=1, effort="quick", checks="fits", **options)
+        return out.getvalue()
+
+    def test_the_periods_of_the_timeline_are_checked(self) -> None:
+        text = self._run(timeline_step="year")
+        self.assertIn("Timeline by year: 3 periods, 2 large enough to check", text)
+        self.assertIn("NETWORK BY NETWORK", text)
+        run = CalibrationRun.objects.get()
+        self.assertEqual((run.options["timeline_step"], run.options["timeline_window"]), ("year", None))
+        self.assertEqual(run.payload["timeline"], {"step": "year", "window": None})
+        periods = run.payload["periods"]
+        self.assertEqual([p["key"] for p in periods], ["2023", "2024", "2025"])
+        self.assertEqual([bool(p.get("checks")) for p in periods], [True, True, False])
+        self.assertTrue(periods[2]["skipped_reason"])  # one forward in the year: nothing to check
+        self.assertEqual(periods[0]["graph"]["nodes"], 12)
+
+    def test_without_a_timeline_the_whole_range_alone(self) -> None:
+        self._run()
+        run = CalibrationRun.objects.get()
+        self.assertEqual(run.options["timeline_step"], "none")
+        self.assertNotIn("periods", run.payload)
+
+    def test_the_timeline_options_are_the_analysis_own(self) -> None:
+        with self.assertRaisesMessage(CommandError, "--timeline-window needs --timeline-step"):
+            self._run(timeline_window=12)
+        with self.assertRaises(CommandError):
+            self._run(timeline_step="year", timeline_window=18)  # not a whole number of years
+        self.assertFalse(CalibrationRun.objects.exists())
+
+    def test_a_saved_calibration_is_checked_for_another_timeline_without_asking(self) -> None:
+        Calibration.objects.create(name="Yearly", values={"leiden_runs": 12, "louvain_runs": 8}, timeline_step="year")
+        text = self._run(calibration="Yearly")
+        self.assertIn("Checking the values of the calibration 'Yearly' (saved for timeline by year)", text)
+        self.assertEqual(CalibrationRun.objects.get().status, CalibrationRun.DONE)
+
+
 class AnalysisWithACalibrationTests(TestCase):
     """``structural_analysis --calibration NAME``: the saved values are read, and the export says so."""
 
@@ -755,3 +948,52 @@ class AnalysisWithACalibrationTests(TestCase):
         ):
             self._export(folder, calibration="Spring corpus")
         self.assertEqual(calibration.in_use(), calibration.DEFAULTS)
+
+    def test_a_calibration_saved_for_another_timeline_stops_the_run_unless_confirmed(self) -> None:
+        Calibration.objects.create(name="Yearly", values={"leiden_runs": 14}, timeline_step="year")
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            message = (
+                "The calibration 'Yearly' was saved for timeline by year; this analysis runs with no timeline: its "
+                "values were not checked on these networks."
+            )
+            with self.assertRaisesMessage(CommandError, message) as caught:
+                self._export(folder, calibration="Yearly")
+            self.assertIn("--confirm-calibration", str(caught.exception))
+            self.assertFalse((Path(folder) / "exports" / "study").exists())
+            # Confirmed, it goes on, and says so in the log and in the export.
+            summary, document, log = self._export(folder, calibration="Yearly", confirm_calibration=True)
+        self.assertIn(f"Warning: {message}", log)
+        self.assertEqual(summary["community_fits"]["leiden_directed"]["runs"], 14)
+        saved = summary["calibration"]
+        self.assertEqual(
+            (saved["timeline_step"], saved["timeline_window"], saved["saved_for_this_timeline"]), ("year", None, False)
+        )
+        row = next(line for line in document.splitlines() if line.startswith("| Saved for |"))
+        self.assertIn("| timeline by year | `--confirm-calibration` |", row)
+        self.assertIn("**Not this run's** (no timeline)", row)
+
+    def test_a_calibration_saved_for_the_runs_timeline_needs_no_confirmation(self) -> None:
+        Calibration.objects.create(name="Yearly", values={"leiden_runs": 14}, timeline_step="year")
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            summary, document, log = self._export(folder, calibration="Yearly", timeline_step="year")
+            self.assertNotIn("Warning", log)
+            self.assertTrue(summary["calibration"]["saved_for_this_timeline"])
+            row = next(line for line in document.splitlines() if line.startswith("| Saved for |"))
+            self.assertIn("| timeline by year | — |", row)
+            self.assertIn("It is this run's.", row)
+            # A sliding window makes it another timeline.
+            with self.assertRaisesMessage(CommandError, "timeline by year, windows of 24 months"):
+                self._export(folder, calibration="Yearly", timeline_step="year", timeline_window=24)
+
+    def test_the_calibration_for_the_whole_range_is_saved_for_no_timeline(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            summary, document, _log = self._export(folder, calibration="Spring corpus")
+            self.assertEqual(
+                (summary["calibration"]["timeline_step"], summary["calibration"]["saved_for_this_timeline"]),
+                ("none", True),
+            )
+            self.assertIn("| Saved for | no timeline | — |", document)
+            with self.assertRaisesMessage(
+                CommandError, "was saved for no timeline; this analysis runs with timeline by year"
+            ):
+                self._export(folder, calibration="Spring corpus", timeline_step="year")

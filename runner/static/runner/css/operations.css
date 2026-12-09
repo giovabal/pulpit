@@ -215,6 +215,14 @@
   line-height: 1.5;
 }
 
+.ops-calibration-note--warning {
+  padding: .35rem .5rem;
+  border: 1px solid var(--warning-border);
+  border-radius: .375rem;
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .ops-fieldset legend {
   font-size: .7rem;
   font-weight: 600;

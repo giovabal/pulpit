@@ -561,6 +561,10 @@ class ResolvedOptions:
     calibration_name: str = ""
     calibration_description: str = ""
     calibration_values: dict[str, int] = field(default_factory=dict)
+    # The timeline the calibration was saved for, and what to say when it is not this run's ("" = it is).
+    calibration_timeline_step: str = "none"
+    calibration_timeline_window: int | None = None
+    calibration_other_timeline: str = ""
 
     # Export naming
     export_name: str = ""
@@ -1617,6 +1621,15 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument(
+            "--confirm-calibration",
+            dest="confirm_calibration",
+            action="store_true",
+            help=(
+                "Run with the calibration although it was saved for another timeline (--timeline-step / "
+                "--timeline-window): its values were not checked on this run's networks. Without it such a run stops."
+            ),
+        )
+        parser.add_argument(
             "--name",
             dest="name",
             default="",
@@ -1628,11 +1641,11 @@ class Command(BaseCommand):
         )
 
     @staticmethod
-    def _resolve_calibration(raw: "str | None") -> tuple[str, str, dict[str, int]]:
-        """``--calibration``: the saved calibration's name, description and checked values; all empty without one."""
+    def _resolve_calibration(raw: "str | None") -> "tuple[Calibration | None, dict[str, int]]":
+        """``--calibration``: the saved calibration and its checked values; ``(None, {})`` without one."""
         name = (raw or "").strip()
         if not name:
-            return "", "", {}
+            return None, {}
         try:
             saved = Calibration.objects.get(name=name)
         except Calibration.DoesNotExist:
@@ -1642,7 +1655,7 @@ class Command(BaseCommand):
                 "Save one in Manage → Calibration."
             ) from None
         try:
-            return saved.name, saved.description, calibration.clean_values(saved.values)
+            return saved, calibration.clean_values(saved.values)
         except ValueError as exc:
             raise CommandError(f"--calibration '{name}': {exc}") from exc
 
@@ -3058,9 +3071,22 @@ class Command(BaseCommand):
         community_palette = raw_palette
         community_palette_reversed = _o("community_palette_reversed", reversed_default)
 
-        calibration_name, calibration_description, calibration_values = self._resolve_calibration(
-            options.get("calibration")
-        )
+        saved_calibration, calibration_values = self._resolve_calibration(options.get("calibration"))
+        # A calibration is saved for a timeline: its values were checked on the networks of that timeline's
+        # periods (or on the whole range alone). With another timeline the run says so, and goes on only when
+        # told to: the Operations panel asks, the command line takes --confirm-calibration.
+        calibration_other_timeline = ""
+        if saved_calibration is not None and not saved_calibration.fits_timeline(timeline_step, timeline_window):
+            calibration_other_timeline = (
+                f"The calibration '{saved_calibration.name}' was saved for {saved_calibration.timeline}; this "
+                f"analysis runs with {calibration.timeline_label(timeline_step, timeline_window)}: its values were "
+                "not checked on these networks."
+            )
+            if not options.get("confirm_calibration"):
+                raise CommandError(
+                    f"{calibration_other_timeline} Check them for this timeline (python manage.py calibrate "
+                    "--calibration NAME --timeline-step …), or pass --confirm-calibration to run with it as it is."
+                )
         return ResolvedOptions(
             do_graph=_o("graph", False),
             do_3dgraph=_o("graph_3d", False),
@@ -3145,9 +3171,12 @@ class Command(BaseCommand):
             coordination_window=coordination_window,
             coordination_min_events=coordination_min_events,
             export_name=export_name,
-            calibration_name=calibration_name,
-            calibration_description=calibration_description,
+            calibration_name=saved_calibration.name if saved_calibration else "",
+            calibration_description=saved_calibration.description if saved_calibration else "",
             calibration_values=calibration_values,
+            calibration_timeline_step=saved_calibration.timeline_step if saved_calibration else "none",
+            calibration_timeline_window=saved_calibration.timeline_window if saved_calibration else None,
+            calibration_other_timeline=calibration_other_timeline,
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -3204,6 +3233,8 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"Calibration '{opts.calibration_name}': {calibration.describe(opts.calibration_values)}."
             )
+            if opts.calibration_other_timeline:
+                self.stdout.write(self.style.WARNING(f"Warning: {opts.calibration_other_timeline}"))
 
         # exports/<name>.tmp/ and .old/ belong to this run until it ends: Maintenance → Temporary
         # files keeps them, and a second run of the same name stops here instead of trampling them.
@@ -4139,6 +4170,9 @@ class Command(BaseCommand):
                     "name": opts.calibration_name,
                     "description": opts.calibration_description,
                     "values": opts.calibration_values,
+                    "timeline_step": opts.calibration_timeline_step,
+                    "timeline_window": opts.calibration_timeline_window,
+                    "saved_for_this_timeline": not opts.calibration_other_timeline,
                 }
                 if opts.calibration_name
                 else None

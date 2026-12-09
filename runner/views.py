@@ -757,8 +757,10 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
         # strategies into one --community-strategies value. See the community_strategies arg kind.
         ("community_strategies", "--community-strategies"),
         ("value", "community_backbone_alpha", "--community-backbone-alpha"),
-        # The saved calibration's name; left out for Pulpit's own values.
+        # The saved calibration's name; left out for Pulpit's own values. The second: the form's answer to
+        # "it was saved for another timeline, run with it anyway?".
         ("value", "calibration", "--calibration"),
+        ("flag", "confirm_calibration", "--confirm-calibration"),
         ("csv", "network_stat_groups", "--network-stat-groups"),
         ("bool_explicit", "include_mentions", "--mentions", "--no-mentions"),
         ("bool_explicit", "include_self_references", "--self-references", "--no-self-references"),
@@ -1083,10 +1085,19 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
             )
 
         saved_calibration = (post.get("calibration") or "").strip()
-        if saved_calibration and not Calibration.objects.filter(name=saved_calibration).exists():
-            raise ValueError(
-                f"There is no saved calibration named '{saved_calibration}': choose another, or Pulpit's own values"
-            )
+        if saved_calibration:
+            chosen = Calibration.objects.filter(name=saved_calibration).first()
+            if chosen is None:
+                raise ValueError(
+                    f"There is no saved calibration named '{saved_calibration}': choose another, or Pulpit's own values"
+                )
+            # A calibration saved for another timeline runs only once that has been confirmed (the form asks).
+            run_window = int(window) if sliding and window.isdigit() else None
+            if launching and not chosen.fits_timeline(step, run_window) and not post.get("confirm_calibration"):
+                raise ValueError(
+                    f"The calibration '{chosen.name}' was saved for {chosen.timeline}, and this analysis runs with "
+                    f"{net_calibration.timeline_label(step, run_window)}: confirm to run with it anyway"
+                )
 
         raw_threshold = (post.get("near_copy_threshold") or "").strip()
         if raw_threshold:

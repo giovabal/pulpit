@@ -1033,8 +1033,9 @@ def write_summary_json(
     """Write summary.json at the export root with name, timestamp, result counts, and all CLI options.
 
     ``calibration`` — the saved calibration the run read its fixed values from (``--calibration``): ``{"name",
-    "description", "values"}``, a value per parameter a calibration checks (``network.calibration``); ``null``
-    when the run used Pulpit's own.
+    "description", "values", "timeline_step", "timeline_window", "saved_for_this_timeline"}``, a value per
+    parameter a calibration checks (``network.calibration``), the timeline it was saved for and whether that is
+    the run's; ``null`` when the run used Pulpit's own.
 
     ``scope_review`` — the in-target channels flagged *needs review* when the analysis ran (:func:`scope_review`):
     ``{"in_target": n, "in_graph": k}``, k of them nodes of the graph; the Analysis page notes an export with any.

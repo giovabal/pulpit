@@ -29,7 +29,7 @@ Three checks say nothing about a single value and test a whole procedure instead
 
 ## Running it
 
-**From the page.** Choose the checks, the effort, the network, the values to check (Pulpit's own, or a saved calibration's) and the number of worker processes, and press **Run calibration**. The run goes on in the background; the page follows its log, and **Stop** ends it, keeping the checks it finished. Every calibration is kept in the database and listed at the bottom of the page.
+**From the page.** Choose the checks, the effort, the network, the timeline and its window (as in Structural Analysis), the values to check (Pulpit's own, or a saved calibration's) and the number of worker processes, and press **Run calibration**. The run goes on in the background; the page follows its log, and **Stop** ends it, keeping the checks it finished. Every calibration is kept in the database and listed at the bottom of the page.
 
 **From a terminal.**
 
@@ -38,6 +38,8 @@ python manage.py calibrate --list                          # the parameters and 
 python manage.py calibrate                                 # every check, standard effort
 python manage.py calibrate --checks rewiring,fits --effort quick
 python manage.py calibrate --like-export my_export         # the network that export was made from
+python manage.py calibrate --timeline-step year            # the whole range and the network of every year
+python manage.py calibrate --timeline-step quarter --timeline-window 12   # 12-month windows, one per quarter
 python manage.py calibrate --checks modularity --weight-classes 1,3,8
 python manage.py calibrate --calibration "Spring corpus"    # check a saved calibration's values
 ```
@@ -49,15 +51,19 @@ python manage.py calibrate --calibration "Spring corpus"    # check a saved cali
 | `--jobs N` | Worker processes. Default: half the processors, at most 8. |
 | `--like-export NAME` | Build the network with the options the export `exports/NAME/` was made with. |
 | `--calibration NAME` | Check the values of a saved calibration in place of Pulpit's own. |
+| `--timeline-step` | `none` (default), `year`, `quarter` or `month`: also check the network of every period, as an analysis with that timeline computes on each. |
+| `--timeline-window MONTHS` | With a step: sliding windows of this many months, as in `structural_analysis`. |
 | `--optimisers` | Optimisers the modularity check tests: `leiden_directed`, `leiden` (both by default), `louvain` (slow). |
 | `--weight-classes` | Other numbers of weight classes for the modularity check to try. The number in use is always tested. |
 | `--seed` | Seed of every random draw (default 42). A calibration with the same seed on the same network gives the same result. |
 | `--no-save` | Do not keep the result. |
 | `--json PATH` | Also write the result to a file. |
 
-**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges`, `--image-copy-edges`, `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`. The page offers the same two choices and starts on the most recent export. The whole date range is read, not each period of a timeline.
+**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges`, `--image-copy-edges`, `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`. The page offers the same two choices and starts on the most recent export.
 
-**How long.** On a real corpus of 388 channels and 7,700 ties, on 12 worker processes: about 10 minutes at quick effort and half an hour at standard. The robustness null, the modularity test and the label flows take most of it. On one processor a standard calibration of that network takes several hours: choose the checks you need, or the quick effort first.
+**With a timeline.** An analysis with a timeline computes on the network of every period as well as on the whole range, and a year of 90 channels is another network than seven years of 400. `--timeline-step` and `--timeline-window` are the two options of Structural Analysis, with the same periods: the checks run on the whole range, then on each period's network. A period is checked from 20 channels with a tie and 50 ties up; a smaller one is listed as too small, since the checks have too little to read there and the analysis' own tests too little power. The result opens with a table, **Network by network**, of what each parameter needs on each of them, and the page shows the tables of the network chosen under *Network shown below*. A parameter is **too low** when it is too low on any network, and the value suggested is the largest any of them suggests.
+
+**How long.** On a real corpus of 388 channels and 7,700 ties, on 12 worker processes: about 10 minutes at quick effort and half an hour at standard. A timeline adds its periods: on that corpus five yearly networks were large enough to check, and together they took about as long again as the whole range. The robustness null, the modularity test and the label flows take most of it. On one processor a standard calibration of that network takes several hours: choose the checks you need, or the quick effort first.
 
 ---
 
@@ -157,7 +163,7 @@ No test is exact. The thresholds are those a real corpus' calibration found for 
 
 A saved calibration is a set of values for the six parameters, kept under a name with a description. It is how a value the checks found too low gets used.
 
-**Saving one.** On the Calibration page, under *Saved calibrations*, give it a name and a description and set the values. **Take the values of the result shown** fills them from the calibration run on the page: the suggested value where one was too low, the value checked elsewhere. Each value can be changed by hand, within its bounds (whole numbers from 1; up to 50 weight classes, 10,000 for the others). A saved calibration can be edited and deleted; it remembers the run its values were taken from.
+**Saving one.** On the Calibration page, under *Saved calibrations*, give it a name and a description, say which timeline it is for, and set the values. **Take the values of the result shown** fills them from the calibration run on the page: the suggested value where one was too low, the value checked elsewhere, and the run's timeline and window. Each value can be changed by hand, within its bounds (whole numbers from 1; up to 50 weight classes, 10,000 for the others). A saved calibration can be edited and deleted; it remembers the run its values were taken from.
 
 **Using it.** In **Operations → Structural Analysis**, the *Calibration* box under *Edge weights* lists the saved calibrations. The first choice, **Pulpit's own values**, is what every analysis uses until you choose another. From a terminal:
 
@@ -167,9 +173,17 @@ python manage.py structural_analysis --calibration "Spring corpus" --community-s
 
 The run reads the calibration's values in place of Pulpit's own, for the whole analysis and every period of a timeline. A name that is not saved stops the run. *Save as defaults* keeps the choice with the rest of the form.
 
-**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description and the value of each of the six parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description and the values (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
+**A calibration is for a timeline.** Its values were checked on the networks of one timeline: the whole range alone, or the whole range and every year, quarter, month or window. An analysis with another timeline computes on networks the calibration never saw. The form says so under the select as soon as the two differ, and asks before it runs or writes its command line: *The calibration "Yearly" was saved for timeline by year; this analysis runs with no timeline: its values were not checked on these networks. Run with it anyway?* Confirmed, the analysis goes on and its log carries the warning. From a terminal the same run stops unless it is told to go on:
 
-**Checking it.** Choose a saved calibration under *Values checked* (`calibrate --calibration NAME`) and the checks run with its values: the swap budget read is the saved one, the fits compared are as many as it says. Do this after saving, to confirm that the new values hold.
+```sh
+python manage.py structural_analysis --calibration "Yearly" --confirm-calibration --html
+```
+
+The better answer is to check the values for the new timeline (*Values checked*, with that timeline) and save a calibration for it.
+
+**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description, the timeline the calibration was saved for (marked **Not this run's** when the run was told to go on with another) and the value of each of the six parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description, the values, the timeline it was saved for and `saved_for_this_timeline` (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
+
+**Checking it.** Choose a saved calibration under *Values checked* (`calibrate --calibration NAME`) and the checks run with its values: the swap budget read is the saved one, the fits compared are as many as it says. Do this after saving, to confirm that the new values hold. Checking it with another timeline than its own asks nothing: that is how its values are tried on new networks.
 
 **Comparing exports.** Two exports made with different values are not comparable where a result rests on them: a z-score against random networks drawn with other swap budgets, a partition that is the best of another number of fits. Keep one calibration for the analyses of a study, and name it in your methods.
 
@@ -179,8 +193,8 @@ The run reads the calibration's values in place of Pulpit's own, for the whole a
 
 If a parameter is too low on your network:
 
-1. **Run the check again at a higher effort**, to rule out chance. A verdict at quick effort is a first look.
-2. **Save a calibration** with the suggested value, and say in its description what it was checked on.
+1. **Run the check again at a higher effort**, to rule out chance, with the timeline of your analyses. A verdict at quick effort is a first look.
+2. **Save a calibration** with the suggested value, for that timeline, and say in its description what it was checked on.
 3. **Check the saved calibration**, to confirm that its values hold.
 4. **Choose it** in the Structural Analysis form for the analyses of this project.
 5. **Say so in your methods**, with the name and the values: `PARAMETERS.md` lists them.
@@ -192,7 +206,7 @@ If a test reads high and no parameter explains it, the random networks lose some
 
 ## What it does not check
 
-- **The network of each period.** The whole range is read. A single early year with a few dozen channels is a different network; the tests have little power there, calibrated or not.
+- **The smallest periods.** A period under 20 channels with a tie or 50 ties is not checked. The tests have little power on such a network, calibrated or not, and a result there says little either way.
 - **The block models and Leiden temporal**, whose fits are costly. Read their fit summaries.
 - **The numbers of random networks** behind a z-score (`MODULARITY_NULL_SAMPLES`, `NETWORK_NULL_SAMPLES`, `LABEL_PERMUTATIONS`). They set how precisely a z or a p is known, not whether it is right, and their effect is stated with each result.
 - **Structure the three habits do not describe.** The structure-free graphs carry the network's degrees, its mutual ties and the three habits of its weights. A habit of another kind, kept by neither the graphs nor the random networks, goes unseen.

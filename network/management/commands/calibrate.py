@@ -19,7 +19,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connections
 from django.utils import timezone
 
-from network import calibration, graph_builder
+from network import calibration, graph_builder, periods
 from network.graph_builder import VALID_EDGE_WEIGHT_STRATEGIES
 from network.management.commands import structural_analysis
 from runner.control import sigterm_exits
@@ -52,6 +52,9 @@ GRAPH_OPTIONS: dict[str, str | None] = {
     "robustness_null_model": "SA_ROBUSTNESS_NULL_MODEL",
     "robustness_null": "SA_ROBUSTNESS_NULL",
     "robustness_sample": "SA_ROBUSTNESS_SAMPLE",
+    # The timeline: with one, the networks of its periods are checked as well as the whole range's.
+    "timeline_step": "SA_TIMELINE_STEP",
+    "timeline_window": "SA_TIMELINE_WINDOW",
 }
 #: Seconds between two signs of life written to the run's row while a check computes.
 HEARTBEAT_SECONDS = 60
@@ -187,6 +190,22 @@ class Command(BaseCommand):
         )
         graph.add_argument("--robustness-null", dest="robustness_null", type=int, default=None, metavar="K")
         graph.add_argument("--robustness-sample", dest="robustness_sample", type=int, default=None, metavar="N")
+        graph.add_argument(
+            "--timeline-step",
+            dest="timeline_step",
+            default=None,
+            choices=["none", *periods.STEPS],
+            help="Also check the network of every year, quarter or month, as an analysis with that timeline "
+            "computes on each of them. 'none' checks the whole range only.",
+        )
+        graph.add_argument(
+            "--timeline-window",
+            dest="timeline_window",
+            type=int,
+            default=None,
+            metavar="MONTHS",
+            help="With --timeline-step: sliding windows of this many months, as in structural_analysis.",
+        )
 
     # ── Options ───────────────────────────────────────────────────────────────
 
@@ -211,9 +230,32 @@ class Command(BaseCommand):
     def _analysis_options(self, graph_options: dict[str, Any]) -> "structural_analysis.ResolvedOptions":
         """The options as ``structural_analysis`` resolves them: its parser's defaults with the graph-shaping
         ones filled in, through its own validation."""
-        analysis = structural_analysis.Command(stdout=self.stdout, stderr=self.stderr)
-        defaults = vars(analysis.create_parser("manage.py", "structural_analysis").parse_args([]))
-        return analysis._resolve_options({**defaults, **graph_options})
+        self._analysis = structural_analysis.Command(stdout=self.stdout, stderr=self.stderr)
+        defaults = vars(self._analysis.create_parser("manage.py", "structural_analysis").parse_args([]))
+        return self._analysis._resolve_options({**defaults, **graph_options})
+
+    def _period_graphs(
+        self, opts: "structural_analysis.ResolvedOptions"
+    ) -> list[tuple[str, str, calibration.Graphs | None]]:
+        """The network of every period of the timeline, built as the analysis builds it (``None`` where a
+        period has no tie)."""
+        networks = []
+        timeline = structural_analysis._timeline_periods(
+            opts.timeline_step, opts.timeline_window, opts.start_date, opts.end_date
+        )
+        for period in timeline:
+            graph = self._analysis._build_period_graph(opts, period)
+            built = (
+                calibration.Graphs.build(
+                    graph,
+                    community_backbone_alpha=opts.community_backbone_alpha,
+                    robustness_alpha=opts.robustness_alpha,
+                )
+                if graph is not None
+                else None
+            )
+            networks.append((period.key, period.label, built))
+        return networks
 
     def _list(self) -> None:
         catalogue = calibration.catalogue()
@@ -241,11 +283,14 @@ class Command(BaseCommand):
             self._list()
             return
         # The values checked are a saved calibration's when one is named, in this process and in every worker.
-        saved, _description, values = structural_analysis.Command._resolve_calibration(options.get("calibration"))
+        saved, values = structural_analysis.Command._resolve_calibration(options.get("calibration"))
         with styled_warning_logs(self.style), sigterm_exits(), calibration.applied(values):
             if saved:
-                self.stdout.write(f"Checking the values of the calibration '{saved}': {calibration.describe(values)}.")
-            self._handle(saved, **options)
+                self.stdout.write(
+                    f"Checking the values of the calibration '{saved.name}' (saved for {saved.timeline}): "
+                    f"{calibration.describe(values)}."
+                )
+            self._handle(saved.name if saved else "", **options)
 
     def _handle(self, saved: str, **options: Any) -> None:
         try:
@@ -272,6 +317,8 @@ class Command(BaseCommand):
             **{key: value for key, value in graph_options.items() if value is not None},
             "like_export": options["like_export"],
             "calibration": saved or None,
+            "timeline_step": opts.timeline_step,
+            "timeline_window": opts.timeline_window,
             "channel_types": ",".join(opts.channel_types),
             "edge_weight_strategy": opts.edge_weight_strategy,
         }
@@ -284,7 +331,7 @@ class Command(BaseCommand):
             + ", ".join(
                 f"{key.replace('_', ' ')} {value}"
                 for key, value in recorded.items()
-                if key not in ("like_export", "calibration")
+                if key not in ("like_export", "calibration") and value is not None
             )
         )
 
@@ -305,6 +352,14 @@ class Command(BaseCommand):
         for name, built in graphs.named().items():
             if name != "full":
                 self.stdout.write(f"  {calibration.GRAPH_LABELS[name]}: {built.number_of_edges()} ties")
+        networks = []
+        if opts.do_timeline:
+            networks = self._period_graphs(opts)
+            checked = sum(1 for _key, _label, built in networks if calibration.too_small(built) is None)
+            self.stdout.write(
+                f"  {calibration.timeline_label(opts.timeline_step, opts.timeline_window).capitalize()}: "
+                f"{len(networks)} period{'s' if len(networks) != 1 else ''}, {checked} large enough to check"
+            )
         level = calibration.EFFORTS[options["effort"]]
         self.stdout.write(
             f"Effort: {level.label.lower()}. Checks: {', '.join(checks)}. "
@@ -342,21 +397,26 @@ class Command(BaseCommand):
             if time.time() - beat[0] >= HEARTBEAT_SECONDS:
                 keep()
 
+        settings_of_the_run = {
+            "checks": checks,
+            "effort": level.key,
+            "seed": options["seed"],
+            "jobs": jobs,
+            "optimisers": optimisers,
+            "weight_classes": weight_classes,
+            "robustness_null_model": opts.robustness_null_model,
+            "robustness_nulls": opts.robustness_null,
+            "robustness_sample": opts.robustness_sample,
+            "progress": say,
+            "checkpoint": keep,
+        }
         try:
-            payload = calibration.calibrate(
-                graphs,
-                checks=checks,
-                effort=level.key,
-                seed=options["seed"],
-                jobs=jobs,
-                optimisers=optimisers,
-                weight_classes=weight_classes,
-                robustness_null_model=opts.robustness_null_model,
-                robustness_nulls=opts.robustness_null,
-                robustness_sample=opts.robustness_sample,
-                progress=say,
-                checkpoint=keep,
-            )
+            if opts.do_timeline:
+                payload = calibration.calibrate_timeline(
+                    graphs, networks, step=opts.timeline_step, window=opts.timeline_window, **settings_of_the_run
+                )
+            else:
+                payload = calibration.calibrate(graphs, **settings_of_the_run)
         except (KeyboardInterrupt, SystemExit):
             keep(status=CalibrationRun.STOPPED, finished=timezone.now())
             self.stdout.write(self.style.WARNING("\nStopped. The checks that had ended are kept."))

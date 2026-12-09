@@ -13,6 +13,8 @@
     var $effortHint = document.getElementById("bo-calib-effort-hint");
     var $export = document.getElementById("bo-calib-export");
     var $exportHint = document.getElementById("bo-calib-export-hint");
+    var $step = document.getElementById("bo-calib-step");
+    var $window = document.getElementById("bo-calib-window");
     var $values = document.getElementById("bo-calib-values");
     var $valuesHint = document.getElementById("bo-calib-values-hint");
     var $jobs = document.getElementById("bo-calib-jobs");
@@ -27,12 +29,18 @@
     var $resultTitle = document.getElementById("bo-calib-result-title");
     var $resultOf = document.getElementById("bo-calib-result-of");
     var $result = document.getElementById("bo-calib-result");
+    var $overview = document.getElementById("bo-calib-overview");
+    var $networkWrap = document.getElementById("bo-calib-network-wrap");
+    var $network = document.getElementById("bo-calib-network");
+    var $networkHint = document.getElementById("bo-calib-network-hint");
     var $runs = document.getElementById("bo-calib-runs");
     var $saved = document.getElementById("bo-calib-saved");
     var $saveForm = document.getElementById("bo-calib-save");
     var $saveTitle = document.getElementById("bo-calib-save-title");
     var $saveName = document.getElementById("bo-calib-name");
     var $saveDescription = document.getElementById("bo-calib-description");
+    var $saveStep = document.getElementById("bo-calib-save-step");
+    var $saveWindow = document.getElementById("bo-calib-save-window");
     var $saveValues = document.getElementById("bo-calib-save-values");
     var $saveButton = document.getElementById("bo-calib-save-button");
     var $saveTake = document.getElementById("bo-calib-save-take");
@@ -224,6 +232,8 @@
             return box.value;
         });
         var body = { checks: checks, effort: $effort.value, like_export: $export.value, calibration: $values.value };
+        body.timeline_step = $step.value;
+        body.timeline_window = $step.value !== "none" && Number($window.value) > 0 ? Number($window.value) : null;
         if ($jobs.value) body.jobs = Number($jobs.value);
         if ($classes.value.trim()) body.weight_classes = $classes.value.trim();
         if ($louvain.checked) body.optimisers = Object.keys(info.optimisers);
@@ -321,9 +331,78 @@
         return wrap;
     }
 
+    // The tests and tables of one network: the whole range's (the run itself) or a period's.
+    function renderNetwork(view) {
+        $result.replaceChildren();
+        if (view.skipped_reason) {
+            $result.appendChild(el("p", "bo-empty", view.skipped_reason));
+            return;
+        }
+        if (view.tests && view.tests.length) {
+            var tests = {
+                title: "Tests on graphs without structure",
+                note: "A calibrated test reads nothing where there is nothing. One that reads high flags " +
+                    "structure that is not there: take its borderline results as not significant. One that " +
+                    "reads low misses some: what it flags stands.",
+                headers: ["Test", "Figures", "Reading"],
+                rows: view.tests.map(function(row) { return [row.test, row.detail, info.verdicts[row.verdict]]; }),
+                verdicts: view.tests.map(function(row) { return row.verdict; })
+            };
+            $result.appendChild(verdictTable(tests));
+        }
+        (view.tables || []).forEach(function(table) {
+            $result.appendChild(verdictTable(table));
+        });
+        if (view.outdated) {
+            $result.appendChild(el("p", "bo-maint-result-summary",
+                "This calibration was kept by another version of Pulpit: its tables are not shown."));
+        }
+        Object.keys(view.skipped || {}).forEach(function(key) {
+            $result.appendChild(el("p", "bo-maint-result-summary", checkTitle(key) + " was not checked: " + view.skipped[key]));
+        });
+        if (!$result.children.length) {
+            $result.appendChild(el("p", "bo-empty", "No check has ended yet."));
+        }
+    }
+
+    // A timeline's networks: the whole range, then every period that was checked.
+    function renderNetworkChoice(run) {
+        var periods = (run && run.periods) || [];
+        $networkWrap.classList.toggle("d-none", !periods.length);
+        $network.replaceChildren();
+        $networkHint.textContent = "";
+        if (!periods.length) return;
+        var whole = el("option", null, "Whole range");
+        whole.value = "";
+        $network.appendChild(whole);
+        periods.forEach(function(period) {
+            var option = el("option", null, period.label + (period.checked ? "" : " (not checked)"));
+            option.value = period.key;
+            $network.appendChild(option);
+        });
+    }
+
+    async function showNetwork() {
+        if (!shown) return;
+        if (!$network.value) {
+            $networkHint.textContent = "";
+            renderNetwork(shown);
+            return;
+        }
+        try {
+            var view = await apiFetch(API + "runs/" + shown.id + "/?period=" + encodeURIComponent($network.value));
+            $networkHint.textContent = view.network || "";
+            renderNetwork(view);
+        } catch (error) {
+            $networkHint.textContent = error.message;
+        }
+    }
+
     function renderResult(run) {
         shown = run;
         $result.replaceChildren();
+        $overview.replaceChildren();
+        renderNetworkChoice(run);
         if (!run) {
             $resultTitle.textContent = "Result";
             $resultOf.textContent = "No calibration has been run on this project yet.";
@@ -339,37 +418,14 @@
         var parts = [];
         if (run.network) parts.push(run.network);
         parts.push("effort " + run.effort);
+        if (run.timeline_step && run.timeline_step !== "none") parts.push(run.timeline);
         if (run.options && run.options.like_export) parts.push("network as in the export " + run.options.like_export);
         if (run.options && run.options.calibration) parts.push("values of the calibration " + run.options.calibration);
         if (run.seconds) parts.push(fmtDuration(run.seconds));
         if (run.pulpit_version) parts.push("Pulpit " + run.pulpit_version);
         $resultOf.textContent = parts.join(" · ") + "." + (states[run.status] ? " " + states[run.status] : "");
-
-        if (run.tests && run.tests.length) {
-            var tests = {
-                title: "Tests on graphs without structure",
-                note: "A calibrated test reads nothing where there is nothing. One that reads high flags " +
-                    "structure that is not there: take its borderline results as not significant. One that " +
-                    "reads low misses some: what it flags stands.",
-                headers: ["Test", "Figures", "Reading"],
-                rows: run.tests.map(function(row) { return [row.test, row.detail, info.verdicts[row.verdict]]; }),
-                verdicts: run.tests.map(function(row) { return row.verdict; })
-            };
-            $result.appendChild(verdictTable(tests));
-        }
-        (run.tables || []).forEach(function(table) {
-            $result.appendChild(verdictTable(table));
-        });
-        if (run.outdated) {
-            $result.appendChild(el("p", "bo-maint-result-summary",
-                "This calibration was kept by another version of Pulpit: its tables are not shown."));
-        }
-        Object.keys(run.skipped || {}).forEach(function(key) {
-            $result.appendChild(el("p", "bo-maint-result-summary", checkTitle(key) + " was not checked: " + run.skipped[key]));
-        });
-        if (!$result.children.length) {
-            $result.appendChild(el("p", "bo-empty", "No check has ended yet."));
-        }
+        if (run.networks) $overview.appendChild(verdictTable(run.networks));
+        renderNetwork(run);
     }
 
     function renderRuns() {
@@ -387,7 +443,7 @@
             if (shown && shown.id === run.id) tr.className = "bo-calib-run--shown";
             tr.appendChild(el("td", null, fmtWhen(run.started)));
             tr.appendChild(el("td", null, run.network || "–"));
-            tr.appendChild(el("td", null, run.effort));
+            tr.appendChild(el("td", null, run.effort + (run.timeline_step !== "none" ? ", " + run.timeline : "")));
             tr.appendChild(el("td", null, run.checks.map(checkTitle).join(", ")));
             tr.appendChild(el("td", null, run.status));
             var summary = [];
@@ -417,7 +473,7 @@
         if (!info.saved.length) {
             var empty = document.createElement("tr");
             var cell = el("td", "bo-empty", "None yet. Analyses use Pulpit's own values.");
-            cell.colSpan = 5;
+            cell.colSpan = 6;
             empty.appendChild(cell);
             $saved.appendChild(empty);
             return;
@@ -428,6 +484,7 @@
             tr.appendChild(el("td", "bo-calib-parameter-title", saved.name));
             tr.appendChild(el("td", "bo-calib-description", saved.description || "–"));
             tr.appendChild(el("td", null, saved.summary));
+            tr.appendChild(el("td", null, saved.timeline));
             tr.appendChild(el("td", null, saved.run_started ? "the run of " + fmtWhen(saved.run_started) : "–"));
             var actions = el("td", "bo-calib-actions");
             var edit = el("button", "bo-btn bo-btn--sm", "Edit");
@@ -494,6 +551,11 @@
         input.classList.toggle("bo-calib-value-input--changed", String(input.value) !== String(parameter["default"]));
     }
 
+    function setSaveTimeline(step, months) {
+        $saveStep.value = step || "none";
+        $saveWindow.value = months || "";
+    }
+
     function formValues() {
         var values = {};
         Array.prototype.forEach.call($saveValues.querySelectorAll("input"), function(input) {
@@ -510,6 +572,7 @@
         $saveCancel.classList.add("d-none");
         $saveName.value = "";
         $saveDescription.value = "";
+        setSaveTimeline("none", null);
         renderSaveValues(info.defaults);
         renderSaved();
     }
@@ -522,6 +585,7 @@
         $saveCancel.classList.remove("d-none");
         $saveName.value = saved.name;
         $saveDescription.value = saved.description;
+        setSaveTimeline(saved.timeline_step, saved.timeline_window);
         $saveState.textContent = "";
         renderSaveValues(saved.values);
         renderSaved();
@@ -590,12 +654,15 @@
     $effort.addEventListener("change", showEffort);
     $export.addEventListener("change", showExport);
     $values.addEventListener("change", showValuesChoice);
+    $network.addEventListener("change", showNetwork);
 
     $saveTake.addEventListener("click", function() {
         if (!shown || !shown.proposed) return;
         valuesFrom = shown.id;
         renderSaveValues(shown.proposed);
-        $saveState.textContent = "Values of the result of " + fmtWhen(shown.started) + ": the suggested one where a value was too low.";
+        setSaveTimeline(shown.timeline_step, shown.timeline_window);
+        $saveState.textContent = "Values and timeline of the result of " + fmtWhen(shown.started) +
+            ": the suggested value where one was too low.";
     });
 
     $saveCancel.addEventListener("click", function() {
@@ -606,6 +673,8 @@
     $saveForm.addEventListener("submit", async function(event) {
         event.preventDefault();
         var body = { name: $saveName.value, description: $saveDescription.value, values: formValues(), run: valuesFrom };
+        body.timeline_step = $saveStep.value;
+        body.timeline_window = $saveStep.value !== "none" && Number($saveWindow.value) > 0 ? Number($saveWindow.value) : null;
         $saveButton.disabled = true;
         try {
             var kept = editing === null ?
