@@ -18,6 +18,7 @@ django-extensions==4.1
 python-decouple==3.8
 tomlkit>=0.13
 rich>=13  # progress bars + summary tables for export_installation.py (imported optionally; plain fallback if absent)
+psutil>=5.9  # processor and memory of a running task: the graphs under its log (runner/resources.py; a task runs without it, with no graph)
 telethon==1.46.0
 pypalettes==0.2.2
 colorcet==3.2.1

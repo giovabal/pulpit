@@ -21,6 +21,7 @@ urlpatterns = [
     path("pause/<str:task>/cancel/", views.CancelPauseTaskView.as_view(), name="operations-pause-cancel"),
     path("reset/<str:task>/", views.ResetTaskView.as_view(), name="operations-reset"),
     path("status/<str:task>/", views.TaskStatusView.as_view(), name="operations-status"),
+    path("resources/<str:task>/", views.TaskResourcesView.as_view(), name="operations-resources"),
     path("graph-dirs/", views.GraphDirsView.as_view(), name="operations-graph-dirs"),
     path("exports/", views.ExportsListView.as_view(), name="operations-exports"),
     path("exports/<str:name>/", views.ExportDetailView.as_view(), name="operations-export-detail"),

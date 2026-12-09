@@ -30,6 +30,9 @@
     var $state = document.getElementById("bo-calib-state");
     var $logWrap = document.getElementById("bo-calib-log-wrap");
     var $log = document.getElementById("bo-calib-log");
+    // The graphs under the log: what the run takes of the machine (runner/static/runner/js/resources.js).
+    var $resources = document.getElementById("bo-calib-resources");
+    var resources = $resources && window.PulpitResources ? PulpitResources.mount($resources, $resources.dataset.url) : null;
     var $resultTitle = document.getElementById("bo-calib-result-title");
     var $resultOf = document.getElementById("bo-calib-result-of");
     var $result = document.getElementById("bo-calib-result");
@@ -349,6 +352,7 @@
             // Another run than the one whose lines are shown.
             since = state.start_time;
             $log.replaceChildren();
+            if (resources) resources.clear();
         }
         offset = state.next_offset;
         appendLines(state.lines);
@@ -356,10 +360,13 @@
         if (state.status === "running") {
             wasRunning = true;
             setRunning(true, "Running since " + fmtWhen(state.start_time) + ".");
+            if (resources) resources.follow();
             timer = setTimeout(poll, POLL_MS);
             return;
         }
         setRunning(false, state.status === "failed" ? "The last run stopped before the end." : "");
+        // What the last run took, whole: the graphs of a run that ended stay under its log.
+        if (resources && state.status !== "idle") resources.refresh();
         if (wasRunning) {
             wasRunning = false;
             await load(false);

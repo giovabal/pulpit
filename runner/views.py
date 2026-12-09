@@ -333,6 +333,24 @@ class CalibrationSettingsView(View):
         return JsonResponse({"network": network, "calibration": (request.POST.get("calibration") or "").strip()})
 
 
+class TaskResourcesView(View):
+    """The processor and memory readings of a task's current or last run, for the graphs under its log
+    (``runner.resources``): ``{"status", "start_time", "resources": the readings or null}``. Any task the web
+    interface launches, the ones with a page of their own included."""
+
+    def get(self, request: HttpRequest, task: str) -> JsonResponse:
+        if task not in tasks.TASK_NAMES:
+            return JsonResponse({"error": "Unknown task"}, status=404)
+        status = tasks.get_status(task)
+        return JsonResponse(
+            {
+                "status": status["status"],
+                "start_time": status["start_time"],
+                "resources": tasks.get_resources(task),
+            }
+        )
+
+
 class AbortTaskView(View):
     def post(self, request: HttpRequest, task: str) -> JsonResponse:
         if task not in TASK_DEFINITIONS:

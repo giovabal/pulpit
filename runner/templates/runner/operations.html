@@ -4,6 +4,7 @@
 
 {% block extra_styles %}
 <link rel="stylesheet" href="{% vstatic 'runner/css/operations.css' %}">
+<link rel="stylesheet" href="{% vstatic 'runner/css/resources.css' %}">
 {% endblock extra_styles %}
 
 {% block content %}
@@ -1361,6 +1362,8 @@
           {% if task.exit_code is not None %}data-exit="{{ task.exit_code }}"{% endif %}></span>
       </div>
       <pre class="ops-log" id="log-{{ task.name }}" role="log" aria-live="polite" aria-relevant="additions" aria-label="Task output for {{ task.title }}" tabindex="0"></pre>
+      {# Processor and memory over the run (runner/static/runner/js/resources.js); empty until a reading comes. #}
+      <div id="resources-{{ task.name }}" data-url="{% url 'operations-resources' task.name %}" aria-label="Resources used by {{ task.title }}"></div>
     </div>
 
     {% if task.args and task.status != "running" %}
@@ -1442,6 +1445,7 @@
 
 {% block extra_scripts %}
 <script src="{% vstatic 'runner/js/token_builder.js' %}"></script>
+<script src="{% vstatic 'runner/js/resources.js' %}"></script>
 <script>
 // Shared helpers used by multiple IIFEs in this file. They live at script-top-level
 // (i.e. as window globals) so every IIFE below — task monitors, form-sync, save-as-defaults,
@@ -1502,6 +1506,10 @@ function showToast(msg, type) {
       this.logWrap  = document.getElementById('log-wrap-' + name);
       this.logEl    = document.getElementById('log-' + name);
       this.logMeta  = document.getElementById('log-meta-' + name);
+      // The graphs under the log: what the run takes of the machine.
+      const resourcesEl = document.getElementById('resources-' + name);
+      this.resources = resourcesEl && window.PulpitResources
+        ? window.PulpitResources.mount(resourcesEl, resourcesEl.dataset.url) : null;
       this.form     = document.getElementById('form-' + name);
       this.lastRunEl = document.getElementById('last-run-' + name);
       // Only pausable tasks (runner.tasks.PAUSABLE_TASKS) render the two pause buttons.
@@ -1717,6 +1725,7 @@ function showToast(msg, type) {
     }
 
     startPolling() {
+      if (this.resources) this.resources.follow();
       if (this.poller) return;
       this.poller = setInterval(() => this.fetchStatus(), 1000);
     }
@@ -1803,6 +1812,7 @@ function showToast(msg, type) {
       this.logEl.innerHTML = '';
       this.logMeta.textContent = 'started just now';
       this.logWrap.style.display = '';
+      if (this.resources) this.resources.clear();
       this._setBadge('running');
       this._setButtons('running');
       this.startPolling();
@@ -1827,14 +1837,17 @@ function showToast(msg, type) {
       this._setBadge('idle');
       this._setButtons('idle');
       this.logWrap.style.display = 'none';
+      if (this.resources) this.resources.clear();
       if (this.lastRunEl) this.lastRunEl.style.display = 'none';
     }
 
-    /* On page load, resume monitoring if the task is already running. */
+    /* On page load, resume monitoring if the task is already running; show what the last run took. */
     resumeIfRunning(initialStatus) {
       if (initialStatus === 'running' || initialStatus === 'paused') {
         this.logWrap.style.display = '';
         this.startPolling();
+      } else if (initialStatus !== 'idle' && this.resources) {
+        this.resources.refresh();
       }
     }
   }

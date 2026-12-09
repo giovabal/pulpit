@@ -100,6 +100,7 @@ export default [
                 makeDeleteBtn: "readonly",
                 makeEditBtn: "readonly",
                 makeProfilePicEl: "readonly",
+                PulpitResources: "readonly",
             },
         },
         rules: RULES,

@@ -1378,6 +1378,13 @@ tr:hover .bo-detail-btn {
   word-break: break-word;
 }
 
+.bo-calib-resources {
+  margin-top: var(--space-3);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
 .bo-calib-logpane .line-success {
   color: #9ece6a;
 }

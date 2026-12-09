@@ -77,6 +77,8 @@ Each is today's data with those options: the checks never read an export's files
 
 **How long.** On a real corpus of 388 channels and 7,700 ties, on 12 worker processes: about 10 minutes at quick effort and half an hour at standard. A timeline adds its periods: on that corpus five yearly networks were large enough to check, and together they took about as long again as the whole range. The robustness null, the modularity test and the label flows take most of it. On one processor a standard calibration of that network takes several hours: choose the checks you need, or the quick effort first.
 
+**How many worker processes.** Each worker holds its own copy of the graphs, so memory, not the number of processors, is what limits them. The **Resources** handle under the log shows what the run takes at the moment, and unfolds into two graphs that show both as the run goes: the *Processor* line should sit near the number of workers, and the *Memory* line well below the machine's total. If the whole machine's memory line climbs to the top, stop the run and start it again with fewer workers. The log's last line says what the run took, for the next time.
+
 ---
 
 ## The checks

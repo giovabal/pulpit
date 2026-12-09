@@ -2,6 +2,11 @@
 {% load static %}
 {% load vstatic %}
 
+{% block extra_styles %}
+{{ block.super }}
+<link rel="stylesheet" href="{% vstatic 'runner/css/resources.css' %}">
+{% endblock extra_styles %}
+
 {% block bo_heading %}Calibration{% endblock bo_heading %}
 
 {% block bo_content %}
@@ -134,6 +139,8 @@
     <div id="bo-calib-log-wrap" class="bo-calib-log d-none">
       <h3 class="bo-maint-result-title">Log</h3>
       <pre class="bo-calib-logpane" id="bo-calib-log" tabindex="0" aria-label="Calibration log"></pre>
+      {# Processor and memory over the run (runner/static/runner/js/resources.js); empty until a reading comes. #}
+      <div id="bo-calib-resources" class="bo-calib-resources" data-url="{% url 'operations-resources' 'calibrate' %}" aria-label="Resources used by the calibration"></div>
     </div>
   </div>
 
@@ -263,5 +270,6 @@
 {% block extra_scripts %}
 {{ block.super }}
 <script src="{% vstatic 'backoffice/js/crud.js' %}"></script>
+<script src="{% vstatic 'runner/js/resources.js' %}"></script>
 <script src="{% vstatic 'backoffice/js/calibration.js' %}"></script>
 {% endblock extra_scripts %}

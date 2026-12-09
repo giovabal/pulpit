@@ -13,6 +13,7 @@ from pathlib import Path
 
 from django.conf import settings
 
+from runner import resources
 from runner.control import CLEANUP_ENV, PAUSE_REQUEST_ENV, PAUSED_ENV
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ OTHER_TASKS: dict[str, str] = {"calibrate": "A calibration is running (Manage â†
 TASK_NAMES = (*PANEL_TASKS, *OTHER_TASKS)
 # The commands that honour a pause request (runner.control.PauseGate checkpoints).
 PAUSABLE_TASKS = frozenset({"crawl_channels", "search_channels"})
+#: The tasks that talk to Telegram: their resource graphs include the machine's network traffic.
+NETWORK_TASKS = frozenset({"crawl_channels", "search_channels"})
 
 _MANAGE_PY = str(settings.BASE_DIR / "manage.py")
 _TMP_DIR = settings.BASE_DIR / "tmp"
@@ -107,6 +110,19 @@ def _paused_path(task: str) -> Path:
 def _cleanup_note_path(task: str) -> Path:
     """What the command asks the wrapper to delete should it be killed (``runner.control.removed_if_killed``)."""
     return _tmp(task, ".cleanup.json")
+
+
+def _resources_path(task: str) -> Path:
+    """The processor and memory readings of the run, written by its wrapper (``runner.resources``)."""
+    return _tmp(task, ".resources.json")
+
+
+def get_resources(task: str) -> dict | None:
+    """The readings of the task's current or last run, or ``None``: no run, no ``psutil``, or a run that ended
+    before its first reading."""
+    if task not in TASK_NAMES:
+        return None
+    return resources.read_file(_resources_path(task))
 
 
 def _clear_pause_files(task: str) -> None:
@@ -331,16 +347,46 @@ def _handle(_sig, _frame):
         _proc.send_signal(signal.SIGTERM)
 signal.signal(signal.SIGTERM, _handle)
 
+def _watch(pid):
+    # The processor and memory the command uses (runner.resources, loaded by its path: this is no Django
+    # process). Only when the launch says where the readings go; None without psutil.
+    module_path = os.environ.get("PULPIT_RESOURCES_MODULE")
+    target = os.environ.get("PULPIT_RESOURCES_FILE")
+    if not module_path or not target:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pulpit_resources", module_path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["pulpit_resources"] = module
+    spec.loader.exec_module(module)
+    return module.watch(pid, target, network=os.environ.get("PULPIT_RESOURCES_NETWORK") == "1")
+
+
 _proc = subprocess.Popen(cmd)
 if _pending_sigterm:
     _proc.send_signal(signal.SIGTERM)
+_monitor = None
+try:
+    _monitor = _watch(_proc.pid)
+except Exception as e:
+    print(f"runner wrapper: the resources of this run are not being read: {e}", file=sys.stderr)
 exit_code = _proc.wait()
+_resources_line = None
+if _monitor is not None:
+    try:
+        # os.times(): the system's own count for the command and the processes it waited for (zero on Windows).
+        _resources_line = _monitor.finish(sum(os.times()[2:4]))
+    except Exception as e:
+        print(f"runner wrapper: the resources of this run were not summed up: {e}", file=sys.stderr)
 # Before the exit code is recorded: until then the task reads as running, so neither a new launch
 # nor Maintenance -> Temporary files acts on the folders being deleted.
 try:
     _clean_up_after_kill()
 except Exception as e:
     print(f"\\x1b[31;1mrunner wrapper: cleanup failed: {e}\\x1b[0m", file=sys.stderr)
+# The last line of the log: what the run cost the machine.
+if _resources_line:
+    print(_resources_line, flush=True)
 try:
     m = json.loads(meta_path.read_text())
     m["exit_code"] = exit_code
@@ -387,6 +433,8 @@ def launch(task: str, args: list[str]) -> None:
         # A note left by a run whose wrapper died too (a reboot): Maintenance â†’ Temporary files
         # deletes what it named.
         _cleanup_note_path(task).unlink(missing_ok=True)
+        # The readings of the previous run: the page would draw them under the new log.
+        _resources_path(task).unlink(missing_ok=True)
 
         meta: dict = {
             "start_time": datetime.now(timezone.utc).isoformat(),
@@ -413,6 +461,11 @@ def launch(task: str, args: list[str]) -> None:
             env[PAUSE_REQUEST_ENV] = str(_pause_request_path(task))
             env[PAUSED_ENV] = str(_paused_path(task))
         env[CLEANUP_ENV] = str(_cleanup_note_path(task))
+        # Where the wrapper finds the monitor and where its readings go.
+        env[resources.MODULE_ENV] = resources.__file__
+        env[resources.FILE_ENV] = str(_resources_path(task))
+        # Asked for by name, and withdrawn by name: the server's own environment must not decide.
+        env[resources.NETWORK_ENV] = "1" if task in NETWORK_TASKS else "0"
         # --force-color: stdout is a pipe, so Django would otherwise emit the
         # self.style.* markup as plain text and get_log_lines() could not
         # classify line severity from the ANSI codes.
@@ -499,4 +552,5 @@ def reset(task: str) -> bool:
     if meta.exists():
         meta.unlink()
     _clear_pause_files(task)
+    _resources_path(task).unlink(missing_ok=True)
     return True

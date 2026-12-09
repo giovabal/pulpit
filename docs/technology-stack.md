@@ -56,6 +56,7 @@ Pulpit runs on Python 3.12, 3.13 or 3.14, on Linux, macOS and Windows. `setup.sh
 | Pillow | Reading stored pictures for image fingerprints (comes with django-colorfield) |
 | colorcet, pypalettes | Colour palettes for communities and labels |
 | rich | Progress bars and tables of `export_installation.py` (optional: plain output without it) |
+| psutil | The processor and memory a running task takes: the graphs under its log (optional: a task runs without it, with no graph) |
 
 NumPy has no upper version bound on purpose: a virtual environment that borrows the system's packages must keep the NumPy that graph-tool was compiled against.
 

@@ -300,6 +300,38 @@ class LaunchGuardsTests(_TmpMixin, TestCase):
         self.assertEqual(mock_popen.call_args.kwargs["env"][CLEANUP_ENV], str(note))
         self.assertFalse(note.exists())
 
+    def test_launch_tells_the_wrapper_where_the_resource_readings_go(self):
+        from runner import resources
+        from runner.tasks import launch
+
+        readings = self.tmp_dir / "runner_calibrate.resources.json"
+        readings.write_text("{}")  # the previous run's: the page would draw them under the new log
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        with patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen:
+            launch("calibrate", [])
+        env = mock_popen.call_args.kwargs["env"]
+        self.assertEqual(env[resources.FILE_ENV], str(readings))
+        self.assertEqual(Path(env[resources.MODULE_ENV]).name, "resources.py")
+        self.assertFalse(readings.exists())
+
+    def test_the_network_is_read_for_the_tasks_that_talk_to_telegram(self):
+        from runner import resources
+        from runner.tasks import NETWORK_TASKS, TASK_NAMES, launch
+
+        self.assertEqual(NETWORK_TASKS, {"crawl_channels", "search_channels"})
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        asked = {}
+        # Said for every task, yes or no: a value in the server's own environment must not decide.
+        with patch.dict("os.environ", {resources.NETWORK_ENV: "1"}):
+            for task in TASK_NAMES:
+                with patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen:
+                    launch(task, [])
+                asked[task] = mock_popen.call_args.kwargs["env"][resources.NETWORK_ENV]
+        self.assertEqual({task for task, answer in asked.items() if answer == "1"}, set(NETWORK_TASKS))
+        self.assertEqual(set(asked.values()), {"0", "1"})
+
 
 class AbortGuardsTests(_TmpMixin, TestCase):
     def test_unknown_task_returns_false(self):
@@ -3103,3 +3135,347 @@ class AbortCleanupTests(_TmpMixin, TestCase):
             self.assertTrue((self.exports / "run.tmp" / "half.json").exists())
         self.assertFalse(self.note.exists())
         self.assertNotIn("Removing", log)
+
+
+# ---------------------------------------------------------------------------
+# runner/resources.py — what a task costs the machine while it runs
+# ---------------------------------------------------------------------------
+
+
+def _reading(seconds=2.0, cpu=1.0, memory=100, machine_cpu=2.0, machine_memory=1000, **more):
+    from runner.resources import Reading
+
+    return Reading(seconds, cpu, memory, machine_cpu, machine_memory, **more)
+
+
+class ResourcesHistoryTests(TestCase):
+    """A run of any length in a bounded number of points, without losing a peak."""
+
+    def test_merged_readings_keep_the_mean_use_and_the_largest_memory(self):
+        from runner.resources import merged
+
+        point = merged([_reading(1.0, cpu=4.0, memory=300), _reading(3.0, cpu=0.0, memory=900, processes=7, swap=5)])
+        self.assertEqual((point.seconds, point.cpu, point.memory), (4.0, 1.0, 900))  # 4 cores for 1 s of 4
+        self.assertEqual((point.processes, point.swap), (7, 5))
+        # Traffic is a rate, like processor use: a burst of one second in four is a quarter of it over the four.
+        burst = merged([_reading(1.0, received=8000.0, sent=400.0), _reading(3.0)])
+        self.assertEqual((burst.received, burst.sent), (2000.0, 100.0))
+
+    def test_the_points_stay_within_the_limit_whatever_the_length(self):
+        from runner.resources import History
+
+        history = History(limit=8)
+        for index in range(1000):
+            # One reading in a hundred is a burst: all cores, much memory.
+            burst = index % 100 == 50
+            history.add(_reading(2.0, cpu=8.0 if burst else 1.0, memory=5000 if burst else 100))
+            self.assertLessEqual(len(history.points), 8)
+        points = history.series()
+        self.assertGreaterEqual(len(points), 4)
+        self.assertEqual(history.stride & (history.stride - 1), 0)  # a power of two
+        self.assertGreater(history.stride, 100)
+        # Nothing is lost that matters: the time, the processor time spent, the peak of memory.
+        self.assertAlmostEqual(sum(point.seconds for point in points), 2000.0)
+        self.assertAlmostEqual(sum(point.cpu * point.seconds for point in points), 2.0 * (990 * 1.0 + 10 * 8.0))
+        self.assertEqual(max(point.memory for point in points), 5000)
+
+    def test_the_series_reaches_the_last_reading(self):
+        from runner.resources import History
+
+        history = History(limit=4)
+        for _ in range(5):  # four make two points of two, the fifth waits for a sixth
+            history.add(_reading(memory=100))
+        self.assertEqual((len(history.points), history.stride), (2, 2))
+        history.add(_reading(memory=777))
+        self.assertEqual(history.series()[-1].memory, 777)
+        self.assertEqual(sum(point.seconds for point in history.series()), 12.0)
+
+    def test_figures_in_words(self):
+        from runner.resources import duration, size
+
+        self.assertEqual(
+            [duration(value) for value in (0.4, 42, 60, 760, 3600, 5460, 86400, 183600)],
+            ["0 s", "42 s", "1 min", "12 min 40 s", "1 h", "1 h 31 min", "1 d", "2 d 3 h"],
+        )
+        self.assertEqual(
+            [size(value) for value in (300 * 1024, 850 * 1024**2, 6.2 * 1024**3)], ["300 KB", "850 MB", "6.2 GB"]
+        )
+
+
+@skipIf(__import__("runner.resources", fromlist=["psutil"]).psutil is None, "psutil is not installed")
+class ResourcesMonitorTests(TestCase):
+    """The monitor itself, watching this very process."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.path = Path(self._td.name) / "runner_task.resources.json"
+
+    def _monitor(self, **more):
+        import os
+
+        from runner.resources import Monitor
+
+        return Monitor(os.getpid(), self.path, **more)
+
+    def test_a_reading_adds_up_the_task_and_reads_the_machine(self):
+        import time
+
+        monitor = self._monitor()
+        end = time.monotonic() + 0.2
+        while time.monotonic() < end:  # keep this process busy between the two looks
+            sum(range(1000))
+        reading = monitor.take()
+        self.assertGreater(reading.cpu, 0.3)  # about one core, with room for a loaded machine
+        self.assertLess(reading.cpu, 2.0)
+        self.assertGreater(reading.memory, 10 * 1024**2)
+        self.assertGreaterEqual(reading.processes, 1)
+        self.assertGreaterEqual(reading.machine_memory, reading.memory)
+        self.assertTrue(0 <= reading.machine_cpu <= monitor.sampler.cores)
+
+    def test_the_file_the_pages_read(self):
+        import time
+
+        from runner.resources import read_file
+
+        monitor = self._monitor(every=0.05)
+        monitor.start()
+        time.sleep(0.4)
+        while_running = read_file(self.path)
+        self.assertFalse(while_running["ended"])
+        self.assertGreaterEqual(len(while_running["samples"]), 2)
+        self.assertEqual(len(while_running["samples"][0]), 5)
+        self.assertEqual(while_running["now"]["memory"], while_running["samples"][-1][2])
+        line = monitor.finish()
+        self.assertFalse(monitor.is_alive())
+        ended = read_file(self.path)
+        self.assertTrue(ended["ended"])
+        self.assertEqual((ended["cores"], ended["memory_total"]), (monitor.sampler.cores, monitor.sampler.memory_total))
+        self.assertGreaterEqual(ended["peak"]["memory"], ended["samples"][-1][2])
+        times = [sample[0] for sample in ended["samples"]]
+        self.assertEqual(times, sorted(times))
+        self.assertTrue(line.startswith("Resources used: "))
+        self.assertFalse(list(self.path.parent.glob("*.part")))
+
+    def test_a_run_too_short_to_be_read_leaves_nothing(self):
+        monitor = self._monitor(every=30)
+        monitor.start()
+        self.assertIsNone(monitor.finish())
+        self.assertFalse(self.path.exists())
+
+    def test_the_closing_line(self):
+        from runner.resources import SWAP_NOTE_BYTES
+        from runner.tasks import _classify_line
+
+        monitor = self._monitor()
+        monitor.sampler.cores, monitor.sampler.memory_total = 16, int(31.3 * 1024**3)
+        monitor.readings, monitor.elapsed, monitor.started = 380, 760.0, monitor.started - 760.0
+        monitor.peak_cpu, monitor.peak_memory, monitor.cpu_seconds = 11.8, int(6.2 * 1024**3), 100.0
+        # The system's own count of the processor time, where there is one, includes what no reading saw.
+        line = monitor.finish(cpu_seconds=5460.0)
+        self.assertEqual(
+            line,
+            "Resources used: 12 min 40 s; processor time 1 h 31 min (7.2 of 16 cores on average, 11.8 at most); "
+            "memory 6.2 GB at most, of the machine's 31.3 GB.",
+        )
+        # The panel colours a line by its words: this one stays plain.
+        self.assertEqual(_classify_line(line, line), "")
+        monitor.first_swap, monitor.peak_swap = 1024**3, 1024**3 + 2 * SWAP_NOTE_BYTES
+        short = monitor.report()
+        self.assertIn("The machine's swap grew by 512 MB meanwhile: it ran short of memory.", short)
+        self.assertEqual(_classify_line(short, short), "line-warning")
+
+    def _counters(self, **interfaces):
+        from types import SimpleNamespace
+
+        return {name: SimpleNamespace(bytes_recv=got, bytes_sent=sent) for name, (got, sent) in interfaces.items()}
+
+    def test_the_network_is_the_machines_traffic_with_the_outside(self):
+        from runner import resources
+
+        physical = {"eth0", "wlan0"}
+        seen = [
+            self._counters(lo=(10**9, 10**9), eth0=(1000, 100), docker0=(50, 50), tun0=(700, 70)),
+            # The tunnel's traffic left by eth0 and is counted there; wlan0 has just come up.
+            self._counters(
+                lo=(2 * 10**9, 2 * 10**9), eth0=(4000, 600), docker0=(90, 90), tun0=(2700, 370), wlan0=(5000, 5000)
+            ),
+            # eth0 was taken down and up: its counter went back. wlan0 counts from its first sight.
+            self._counters(lo=(3 * 10**9, 3 * 10**9), eth0=(10, 10), wlan0=(5600, 5050)),
+        ]
+        with (
+            patch.object(resources.psutil, "net_io_counters", side_effect=seen),
+            patch.object(resources.NetworkCounter, "_is_physical", lambda self, name: name in physical),
+        ):
+            counter = resources.NetworkCounter()
+            self.assertEqual(counter.read(), (3000, 500))
+            self.assertEqual(counter.read(), (600, 50))
+
+    def test_a_machine_with_no_physical_interface_is_read_on_all_but_the_loopback(self):
+        from runner import resources
+
+        seen = [self._counters(lo=(500, 500), eth0=(100, 10)), self._counters(lo=(900, 900), eth0=(350, 40))]
+        with (
+            patch.object(resources.psutil, "net_io_counters", side_effect=seen),
+            patch.object(resources.NetworkCounter, "_is_physical", lambda self, name: False),  # a container
+        ):
+            counter = resources.NetworkCounter()
+            self.assertEqual(counter.read(), (250, 30))
+
+    def test_the_readings_with_the_network(self):
+        from itertools import count
+
+        from runner import resources
+        from runner.tasks import _classify_line
+
+        ticks = count()
+
+        def growing(pernic=True):
+            tick = next(ticks)  # 2,000,000 bytes received and 1,000 sent between two looks
+            return self._counters(lo=(tick * 10**9, tick * 10**9), eth0=(tick * 2_000_000, tick * 1000))
+
+        with (
+            patch.object(resources.psutil, "net_io_counters", side_effect=growing),
+            patch.object(resources.NetworkCounter, "_is_physical", lambda self, name: False),
+        ):
+            monitor = self._monitor(network=True)
+            for _ in range(3):
+                monitor.take()
+            line = monitor.finish()
+        readings = resources.read_file(self.path)
+        self.assertEqual(readings["network"], {"received": 6_000_000, "sent": 3000})
+        self.assertEqual([len(sample) for sample in readings["samples"]], [7, 7, 7])
+        self.assertTrue(all(sample[5] > 0 and sample[6] > 0 for sample in readings["samples"]))
+        self.assertEqual(set(readings["now"]) & {"received", "sent"}, {"received", "sent"})
+        self.assertGreater(readings["peak"]["received"], readings["peak"]["sent"])
+        self.assertTrue(line.endswith("; network, whole machine: 6 MB received, 3 KB sent."), line)
+        self.assertEqual(_classify_line(line, line), "")
+
+    def test_without_the_network_nothing_of_it_is_written(self):
+        from runner import resources
+
+        with patch.object(resources.psutil, "net_io_counters", side_effect=AssertionError("not asked")):
+            monitor = self._monitor()
+            monitor.take()
+            line = monitor.finish()
+        readings = resources.read_file(self.path)
+        self.assertIsNone(readings["network"])
+        self.assertEqual(len(readings["samples"][0]), 5)
+        self.assertNotIn("received", readings["now"])
+        self.assertNotIn("network", line)
+
+    def test_a_file_that_is_not_readings_is_no_readings(self):
+        from runner.resources import read_file
+
+        self.assertIsNone(read_file(self.path))
+        for text in ("", "not json", "[]", '{"version": 0, "samples": []}', '{"version": 1}'):
+            self.path.write_text(text)
+            self.assertIsNone(read_file(self.path), text)
+
+
+@skipIf(sys.platform == "win32", "the wrapper is exercised through POSIX process handling here")
+class WrapperResourcesTests(_TmpMixin, TestCase):
+    """The wrapper watches the command it runs, and closes the log with what the run took."""
+
+    CHILD = "import time; print('working', flush=True); t = time.time()\nwhile time.time() - t < 1.2: sum(range(1000))"
+
+    def _run(self, watched: bool, network: bool = False) -> tuple[list[str], dict]:
+        import os
+        import subprocess
+
+        from runner import resources
+        from runner.tasks import _WRAPPER_SCRIPT
+
+        meta = self.tmp_dir / "runner_task.meta.json"
+        meta.write_text(json.dumps({"start_time": "2026-01-01T00:00:00+00:00"}))
+        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV)
+        env = {key: value for key, value in os.environ.items() if key not in ours}
+        if watched:
+            env[resources.MODULE_ENV] = resources.__file__
+            env[resources.FILE_ENV] = str(self.tmp_dir / "runner_task.resources.json")
+            env[resources.NETWORK_ENV] = "1" if network else "0"
+        done = subprocess.run(
+            [sys.executable, "-c", _WRAPPER_SCRIPT, str(meta), sys.executable, "-c", self.CHILD],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return (done.stdout + done.stderr).strip().splitlines(), json.loads(meta.read_text())
+
+    @skipIf(__import__("runner.resources", fromlist=["psutil"]).psutil is None, "psutil is not installed")
+    def test_the_log_ends_with_what_the_run_took(self):
+        from runner.resources import read_file
+
+        lines, meta = self._run(watched=True)
+        self.assertEqual(lines[0], "working")
+        self.assertRegex(
+            lines[-1],
+            r"^Resources used: \d+ s; processor time \d+ s \(\d\.\d of \d+ cores on average, \d\.\d at most\); "
+            r"memory \d+ MB at most, of the machine's [\d.]+ (MB|GB)\.$",
+        )
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(meta["exit_code"], 0)
+        readings = read_file(self.tmp_dir / "runner_task.resources.json")
+        self.assertTrue(readings["ended"])
+        self.assertGreaterEqual(len(readings["samples"]), 1)
+        self.assertGreater(readings["cpu_seconds"], 0.5)  # a second of one core, by the system's count
+
+    @skipIf(__import__("runner.resources", fromlist=["psutil"]).psutil is None, "psutil is not installed")
+    def test_the_log_of_a_task_that_talks_to_telegram_ends_with_the_network_too(self):
+        from runner.resources import read_file
+
+        lines, _meta = self._run(watched=True, network=True)
+        self.assertRegex(
+            lines[-1],
+            r"^Resources used: .+; memory \d+ MB at most, of the machine's [\d.]+ (MB|GB); "
+            r"network, whole machine: \d+ (KB|MB) received, \d+ (KB|MB) sent\.$",
+        )
+        readings = read_file(self.tmp_dir / "runner_task.resources.json")
+        self.assertEqual(set(readings["network"]), {"received", "sent"})
+        self.assertEqual(len(readings["samples"][0]), 7)
+
+    def test_a_wrapper_told_nothing_watches_nothing(self):
+        lines, meta = self._run(watched=False)
+        self.assertEqual(lines, ["working"])
+        self.assertEqual(meta["exit_code"], 0)
+        self.assertFalse((self.tmp_dir / "runner_task.resources.json").exists())
+
+
+class TaskResourcesViewTests(_TmpMixin, TestCase):
+    DOC = {"version": 1, "cores": 8, "memory_total": 1, "ended": False, "samples": [[0.5, 1.0, 2, 3.0, 4]]}
+
+    def test_unknown_task_is_404(self):
+        self.assertEqual(self.client.get(reverse("operations-resources", args=["no_such_task"])).status_code, 404)
+
+    def test_no_run_no_readings(self):
+        body = self.client.get(reverse("operations-resources", args=["structural_analysis"])).json()
+        self.assertEqual(body, {"status": "idle", "start_time": None, "resources": None})
+
+    def test_the_readings_of_the_run(self):
+        import os
+
+        # Every task the web interface launches, the ones outside the panel included.
+        for task in ("crawl_channels", "calibrate"):
+            _write_meta(self.tmp_dir, task, pid=os.getpid())
+            (self.tmp_dir / f"runner_{task}.resources.json").write_text(json.dumps(self.DOC))
+            body = self.client.get(reverse("operations-resources", args=[task])).json()
+            self.assertEqual((body["status"], body["start_time"]), ("running", "2026-01-01T00:00:00+00:00"))
+            self.assertEqual(body["resources"], self.DOC)
+
+    def test_a_reset_forgets_them(self):
+        from runner.tasks import get_resources, reset
+
+        _write_meta(self.tmp_dir, "search_channels", exit_code=0, end_time="2026-01-01T00:01:00+00:00")
+        (self.tmp_dir / "runner_search_channels.resources.json").write_text(json.dumps(self.DOC))
+        self.assertEqual(get_resources("search_channels"), self.DOC)
+        self.assertTrue(reset("search_channels"))
+        self.assertIsNone(get_resources("search_channels"))
+
+    def test_the_pages_carry_the_graphs_container(self):
+        page = self.client.get(reverse("operations")).content.decode()
+        for task in ("search_channels", "crawl_channels", "structural_analysis", "compare_analysis"):
+            self.assertIn(f'id="resources-{task}" data-url="{reverse("operations-resources", args=[task])}"', page)
+        self.assertIn("runner/js/resources.js", page)
+        self.assertIn("runner/css/resources.css", page)
