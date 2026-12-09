@@ -610,14 +610,19 @@ def z_score(observed: float, null_samples: list[float]) -> tuple[float, float, f
     Uses the sample standard deviation (``ddof=1``) since the *null_samples*
     are a sample of the null distribution, not the full population.  ``z``
     is ``nan`` when there are no samples or when σ is zero (e.g. a
-    degenerate null where every simulation produced the same R).  An empty
+    degenerate null where every simulation produced the same R: samples
+    that are all one value have a σ of exactly zero).  An empty
     sample list returns ``(nan, nan, nan)``.
     """
     if not null_samples:
         return (float("nan"), float("nan"), float("nan"))
     arr = np.asarray(null_samples, dtype=float)
+    # Samples that are all one value have no spread, whatever the rounding of their mean leaves of one: thirty
+    # copies of 377/388 have a computed standard deviation of 2e-16, and dividing by it gave a z of −0.98.
+    if arr.size < 2 or float(np.ptp(arr)) == 0.0:
+        return (float("nan"), float(arr[0]), 0.0)
     mean = float(arr.mean())
-    std = float(arr.std(ddof=1)) if arr.size > 1 else 0.0
+    std = float(arr.std(ddof=1))
     if std == 0.0:
         return (float("nan"), mean, std)
     return ((observed - mean) / std, mean, std)

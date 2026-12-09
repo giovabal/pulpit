@@ -6145,6 +6145,17 @@ class ZScoreTests(TestCase):
         self.assertEqual(sigma, 0.0)
         self.assertTrue(np.isnan(z))
 
+    def test_identical_samples_have_no_spread_whatever_their_rounding(self) -> None:
+        from network.robustness import z_score
+
+        # The mean of thirty copies of 377/388 is one rounding step off the value, which leaves a computed
+        # standard deviation of 2e-16: the z must still be undefined, not the ratio of two rounding errors.
+        value = 377 / 388
+        self.assertGreater(float(np.std([value] * 30, ddof=1)), 0.0)
+        z, mu, sigma = z_score(observed=value, null_samples=[value] * 30)
+        self.assertEqual((mu, sigma), (value, 0.0))
+        self.assertTrue(np.isnan(z))
+
     def test_single_sample_treated_as_zero_std(self) -> None:
         from network.robustness import z_score
 
