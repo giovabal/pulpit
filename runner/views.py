@@ -14,6 +14,7 @@ from django.views import View
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from network import (
+    calibration as net_calibration,
     community as net_community,
     measures as net_measures,
     publication as net_publication,
@@ -23,7 +24,7 @@ from network import (
 )
 from network.tokens import split_tokens
 from runner import tasks
-from webapp.models import Channel, ChannelVacancy, LabelGroup, SearchTerm
+from webapp.models import Calibration, Channel, ChannelVacancy, LabelGroup, SearchTerm
 from webapp.utils import colors as palette_utils
 from webapp_engine.config import (
     CRAWL_DEFAULTS,
@@ -170,6 +171,7 @@ class OperationsView(View):
             "SA_DYADIC_EXPORT": settings.SA_DYADIC_EXPORT,
             "SA_COMMUNITY_DISTRIBUTION_THRESHOLD": settings.SA_COMMUNITY_DISTRIBUTION_THRESHOLD,
             "SA_COMMUNITY_BACKBONE_ALPHA": settings.SA_COMMUNITY_BACKBONE_ALPHA,
+            "SA_CALIBRATION": settings.SA_CALIBRATION,
             "SA_VACANCY_MONTHS_BEFORE": settings.SA_VACANCY_MONTHS_BEFORE,
             "SA_VACANCY_MONTHS_AFTER": settings.SA_VACANCY_MONTHS_AFTER,
             "SA_VACANCY_MAX_CANDIDATES": settings.SA_VACANCY_MAX_CANDIDATES,
@@ -219,6 +221,13 @@ class OperationsView(View):
                 "container_groups": container_groups,
                 "has_vacancies": has_vacancies,
                 "environment_deepest": deepest_environment,
+                # The Calibration box of the Structural Analysis form: the saved calibrations, and Pulpit's own
+                # values, which the form starts on.
+                "calibrations": list(Calibration.objects.all()),
+                "calibration_own_values": "; ".join(
+                    f"{parameter.name} {net_calibration.DEFAULTS[parameter.key]}"
+                    for parameter in net_calibration.PARAMETERS
+                ),
                 # MODULEROLE basis choices: every algorithmic strategy but KCORE (k-shells are nested
                 # connectivity layers, not modules — the command rejects it) plus each manual LABELGROUP<id>
                 # partition (so a within-module role can be computed against a label group too).
@@ -748,6 +757,8 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
         # strategies into one --community-strategies value. See the community_strategies arg kind.
         ("community_strategies", "--community-strategies"),
         ("value", "community_backbone_alpha", "--community-backbone-alpha"),
+        # The saved calibration's name; left out for Pulpit's own values.
+        ("value", "calibration", "--calibration"),
         ("csv", "network_stat_groups", "--network-stat-groups"),
         ("bool_explicit", "include_mentions", "--mentions", "--no-mentions"),
         ("bool_explicit", "include_self_references", "--self-references", "--no-self-references"),
@@ -928,6 +939,7 @@ TASK_DEFAULT_SPECS: dict[str, list[tuple]] = {
         ("community_strategies", "communities.strategies", "list"),
         ("label_groups", "communities.label_groups", "list"),
         ("community_backbone_alpha", "communities.backbone_alpha", "float"),
+        ("calibration", "computation.calibration", "value"),
         ("network_stat_groups", "network_stats.groups", "list"),
         ("vacancy_measures", "vacancy.measures", "list"),
         ("vacancy_months_before", "vacancy.months_before", "int"),
@@ -1068,6 +1080,12 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
         if any(inst.name == "LEIDEN_TEMPORAL" for inst in parsed_strategies) and (step == "none" or sliding):
             raise ValueError(
                 "Leiden temporal requires a timeline of disjoint periods (a timeline step without a sliding window)"
+            )
+
+        saved_calibration = (post.get("calibration") or "").strip()
+        if saved_calibration and not Calibration.objects.filter(name=saved_calibration).exists():
+            raise ValueError(
+                f"There is no saved calibration named '{saved_calibration}': choose another, or Pulpit's own values"
             )
 
         raw_threshold = (post.get("near_copy_threshold") or "").strip()

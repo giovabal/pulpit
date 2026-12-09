@@ -231,6 +231,7 @@ Edge direction is fixed: a forward of Y's content by X produces an X→Y edge (c
 | `computation.dominance_min_events` | Dominance: minimum citation events for a directed link to be statistically tested, for a satellite tie to count and for a channel's own dependence to be assessed (links below the floor are listed but never validated). | `3` |
 | `computation.dominance_permutations` | Dominance: number of orientation-shuffled null networks behind the SpringRank, triangle-transitivity and rank-consistency p-values; `0` skips the tests. Cost grows with the square of the ranked channels. | `200` |
 | `computation.event_window_weeks` | Event impact: weeks on each side of an event's week the model is fitted on. | `26` |
+| `computation.calibration` | The saved calibration (Manage → Calibration) the Structural Analysis form starts on, by name: the values of the parameters a [calibration](calibration.md#saved-calibrations) checks. Empty = Pulpit's own values. The command line names one with `--calibration`. | `""` |
 | `computation.mrqap_permutations` | MRQAP: channel relabellings per predictor behind each dyadic-regression p-value (the smallest p is 1/(N+1)); `0` = coefficients only. | `1000` |
 
 ## `[interest]`

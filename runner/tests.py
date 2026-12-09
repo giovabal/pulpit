@@ -346,6 +346,30 @@ class OperationsViewTests(TestCase):
         resp = self.client.get(reverse("operations"))
         self.assertEqual(resp.status_code, 200)
 
+    def test_the_calibration_box_offers_pulpits_own_values_and_the_saved_ones(self):
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Spring corpus", description="Checked in May", values={"reciprocal_swaps": 100})
+        html = self.client.get(reverse("operations")).content.decode()
+        box = html.split('<select name="calibration"', 1)[1].split("</select>", 1)[0]
+        options = [line.strip() for line in box.splitlines() if "<option" in line]
+        self.assertEqual(len(options), 2)
+        self.assertIn('value=""', options[0])  # the first, chosen unless a saved form says otherwise
+        self.assertIn("Pulpit's own values", options[0])
+        self.assertIn("Swap attempts per tie 10", options[0])
+        self.assertIn('value="Spring corpus"', options[1])
+        self.assertIn("Swap attempts per tie, reciprocity kept 100", options[1])
+        self.assertNotIn("selected", box)
+
+    @override_settings(SA_CALIBRATION="Spring corpus")
+    def test_the_calibration_box_starts_on_the_one_the_defaults_name(self):
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Spring corpus", values={})
+        html = self.client.get(reverse("operations")).content.decode()
+        box = html.split('<select name="calibration"', 1)[1].split("</select>", 1)[0]
+        self.assertIn('value="Spring corpus"', box.split("selected")[0].rsplit("<option", 1)[1])
+
     def test_context_contains_all_four_tasks(self):
         resp = self.client.get(reverse("operations"))
         names = [t["name"] for t in resp.context["tasks"]]
@@ -1185,6 +1209,25 @@ class BuildArgsSearchChannelsTests(TestCase):
 
 
 class BuildArgsExportNetworkTests(TestCase):
+    def test_a_saved_calibration_is_named_on_the_command_line(self):
+        from runner.views import _validate_post_constraints
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Spring corpus", values={"reciprocal_swaps": 100})
+        post = FakePost({"calibration": "Spring corpus"})
+        _validate_post_constraints("structural_analysis", post)
+        args = _build_args("structural_analysis", post)
+        self.assertEqual(args[args.index("--calibration") + 1], "Spring corpus")
+        # Pulpit's own values: nothing is passed.
+        self.assertNotIn("--calibration", _build_args("structural_analysis", FakePost({"calibration": ""})))
+        self.assertNotIn("--calibration", _build_args("structural_analysis", FakePost()))
+
+    def test_a_calibration_that_is_not_saved_is_refused(self):
+        from runner.views import _validate_post_constraints
+
+        with self.assertRaisesMessage(ValueError, "There is no saved calibration named 'Autumn'"):
+            _validate_post_constraints("structural_analysis", FakePost({"calibration": "Autumn"}))
+
     def test_filter_labels_comma_joined(self):
         # The Scope filter checkboxes (container labels) join into one --filter-labels value.
         post = FakePost({"filter_labels": ["3", "5"]})
@@ -1703,6 +1746,31 @@ class DefaultsViewTests(TestCase):
             self.assertEqual(resp.status_code, 200)
             content = _saved_file_content(tmp, ".operations-structural")
             self.assertIn("backbone_alpha = 0.05", content.split("[communities]", 1)[-1])
+
+    def test_calibration_round_trip(self) -> None:
+        # The chosen calibration is saved by name under [computation] and projected back onto the form.
+        from webapp.models import Calibration
+
+        Calibration.objects.create(name="Spring corpus", values={})
+        with _RedirectConfigPathsForRunner() as tmp:
+            resp = self.client.post(
+                reverse("operations-defaults", args=["structural_analysis"]),
+                data={"title": "t", "calibration": "Spring corpus", "graph": "on"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            content = _saved_file_content(tmp, ".operations-structural")
+            self.assertIn('calibration = "Spring corpus"', content.split("[computation]", 1)[-1])
+            snapshot = resp.json()["item"]["id"]
+            values = self.client.get(
+                reverse("operations-defaults-item", args=["structural_analysis", snapshot])
+            ).json()["values"]
+            self.assertEqual(values["calibration"], "Spring corpus")
+            # A form naming a calibration that is not saved is not kept.
+            resp = self.client.post(
+                reverse("operations-defaults", args=["structural_analysis"]),
+                data={"title": "t", "calibration": "Autumn", "graph": "on"},
+            )
+            self.assertEqual(resp.status_code, 400)
 
     def test_fa2_iterations_multiplier_form_saved_as_string(self) -> None:
         with _RedirectConfigPathsForRunner() as tmp:
@@ -2461,6 +2529,15 @@ class TmpDirTests(_TmpMixin, TestCase):
         data = scan()
         self.assertEqual(data["blockers"], ["Structural Analysis is running in the Operations panel."])
         self.assertFalse(data["clearable"])
+
+    def test_running_calibration_blocks(self):
+        import os
+
+        from runner.tmp_dir import scan
+
+        self._leftover_crawl()
+        _write_meta(self.tmp_dir, "calibrate", pid=os.getpid())
+        self.assertEqual(scan()["blockers"], ["A calibration is running (Manage → Calibration)."])
 
     def test_terminal_crawl_blocks(self):
         from runner.tmp_dir import held_lock, scan

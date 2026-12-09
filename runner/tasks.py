@@ -17,7 +17,12 @@ from runner.control import CLEANUP_ENV, PAUSE_REQUEST_ENV, PAUSED_ENV
 
 logger = logging.getLogger(__name__)
 
-TASK_NAMES = ("crawl_channels", "search_channels", "structural_analysis", "compare_analysis")
+#: The commands of the Operations panel.
+PANEL_TASKS = ("crawl_channels", "search_channels", "structural_analysis", "compare_analysis")
+#: Commands launched from a page of their own, each with what to say while it runs: launched, followed and
+#: stopped like the panel's, but absent from the panel (``calibrate`` runs from Manage → Calibration).
+OTHER_TASKS: dict[str, str] = {"calibrate": "A calibration is running (Manage → Calibration)."}
+TASK_NAMES = (*PANEL_TASKS, *OTHER_TASKS)
 # The commands that honour a pause request (runner.control.PauseGate checkpoints).
 PAUSABLE_TASKS = frozenset({"crawl_channels", "search_channels"})
 

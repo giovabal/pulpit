@@ -1,0 +1,659 @@
+/* Manage → Calibration: the parameters that can be calibrated, the command's run and log, the results kept,
+   and the calibrations saved (a named set of values, chosen in Operations → Structural Analysis).
+   The server sends every table ready to draw (network.calibration.tables); this file lays them out. */
+(function() {
+    "use strict";
+    var API = "/manage/api/calibration/";
+    var POLL_MS = 2000;
+
+    var $parameters = document.getElementById("bo-calib-parameters");
+    var $parametersOf = document.getElementById("bo-calib-parameters-of");
+    var $checks = document.getElementById("bo-calib-checks");
+    var $effort = document.getElementById("bo-calib-effort");
+    var $effortHint = document.getElementById("bo-calib-effort-hint");
+    var $export = document.getElementById("bo-calib-export");
+    var $exportHint = document.getElementById("bo-calib-export-hint");
+    var $values = document.getElementById("bo-calib-values");
+    var $valuesHint = document.getElementById("bo-calib-values-hint");
+    var $jobs = document.getElementById("bo-calib-jobs");
+    var $jobsHint = document.getElementById("bo-calib-jobs-hint");
+    var $classes = document.getElementById("bo-calib-classes");
+    var $louvain = document.getElementById("bo-calib-louvain");
+    var $run = document.getElementById("bo-calib-run");
+    var $stop = document.getElementById("bo-calib-stop");
+    var $state = document.getElementById("bo-calib-state");
+    var $logWrap = document.getElementById("bo-calib-log-wrap");
+    var $log = document.getElementById("bo-calib-log");
+    var $resultTitle = document.getElementById("bo-calib-result-title");
+    var $resultOf = document.getElementById("bo-calib-result-of");
+    var $result = document.getElementById("bo-calib-result");
+    var $runs = document.getElementById("bo-calib-runs");
+    var $saved = document.getElementById("bo-calib-saved");
+    var $saveForm = document.getElementById("bo-calib-save");
+    var $saveTitle = document.getElementById("bo-calib-save-title");
+    var $saveName = document.getElementById("bo-calib-name");
+    var $saveDescription = document.getElementById("bo-calib-description");
+    var $saveValues = document.getElementById("bo-calib-save-values");
+    var $saveButton = document.getElementById("bo-calib-save-button");
+    var $saveTake = document.getElementById("bo-calib-save-take");
+    var $saveCancel = document.getElementById("bo-calib-save-cancel");
+    var $saveState = document.getElementById("bo-calib-save-state");
+    var $shownHeading = document.getElementById("bo-calib-shown-heading");
+
+    var info = null; // the last answer of the info endpoint
+    var shown = null; // the calibration whose result is on the page
+    var offset = 0; // bytes of the log already read
+    var since = null; // the run the offset belongs to
+    var timer = null;
+    var wasRunning = false;
+    var editing = null; // the saved calibration in the form, when one is being changed
+    var valuesFrom = null; // the run the form's values were taken from
+
+    // The verdicts that are bad news, good news, or neither.
+    var VERDICT_CLASS = {
+        holds: "ok",
+        calibrated: "ok",
+        raise: "off",
+        liberal: "off",
+        limit: "note",
+        cautious: "note",
+        unclear: "none",
+        skipped: "none"
+    };
+
+    function el(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = text;
+        return node;
+    }
+
+    function badge(verdict) {
+        var label = (info && info.verdicts[verdict]) || verdict;
+        return el("span", "bo-calib-verdict bo-calib-verdict--" + (VERDICT_CLASS[verdict] || "none"), label);
+    }
+
+    function fmtWhen(iso) {
+        if (!iso) return "–";
+        var d = new Date(iso);
+        return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) +
+            ", " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function fmtDuration(seconds) {
+        if (seconds === null || seconds === undefined) return "";
+        if (seconds < 90) return Math.round(seconds) + " s";
+        if (seconds < 5400) return Math.round(seconds / 60) + " min";
+        return (seconds / 3600).toFixed(1) + " h";
+    }
+
+    function checkTitle(key) {
+        var found = (info.checks || []).filter(function(check) { return check.key === key; })[0];
+        return found ? found.title : key;
+    }
+
+    // ── Parameters ──────────────────────────────────────────────────────────
+
+    function renderParameters(run) {
+        var found = {};
+        ((run && run.parameters) || []).forEach(function(row) { found[row.key] = row; });
+        $parameters.replaceChildren();
+        info.parameters.forEach(function(parameter) {
+            var tr = document.createElement("tr");
+            var name = el("td", "bo-calib-parameter-name");
+            name.appendChild(el("span", "bo-calib-parameter-title", parameter.name));
+            parameter.source.split(": ").forEach(function(part) {
+                name.appendChild(el("code", "bo-calib-source", part));
+            });
+            tr.appendChild(name);
+            tr.appendChild(el("td", "bo-calib-value", String(parameter.value)));
+            var what = el("td", "bo-calib-what");
+            what.appendChild(el("p", null, parameter.function));
+            what.appendChild(el("p", "bo-calib-depends", parameter.depends));
+            what.appendChild(el("p", "bo-calib-checked", "Checked by: " + checkTitle(parameter.check)));
+            tr.appendChild(what);
+            var here = el("td", "bo-calib-here");
+            var row = found[parameter.key];
+            if (row) {
+                here.appendChild(badge(row.verdict));
+                if (row.suggested !== null && row.suggested !== undefined) {
+                    here.appendChild(el("span", "bo-calib-suggested", "Suggested: " + row.suggested));
+                }
+                here.appendChild(el("p", "bo-calib-detail", row.detail));
+                if (String(row.value) !== String(parameter.value)) {
+                    here.appendChild(el("p", "bo-calib-detail", "Checked when the value was " + row.value + "."));
+                }
+            } else {
+                here.appendChild(badge("skipped"));
+            }
+            tr.appendChild(here);
+            $parameters.appendChild(tr);
+        });
+        $parametersOf.textContent = run ?
+            "What each value does, why its right size depends on the network, and what the calibration of " +
+            fmtWhen(run.started) + " found." :
+            "What each value does and why its right size depends on the network. No calibration has checked them yet.";
+    }
+
+    // ── The form ────────────────────────────────────────────────────────────
+
+    function renderForm() {
+        $checks.replaceChildren();
+        info.checks.forEach(function(check) {
+            var row = el("label", "bo-maint-strategy");
+            var box = document.createElement("input");
+            box.type = "checkbox";
+            box.value = check.key;
+            box.checked = true;
+            var body = el("div", "bo-maint-strategy-body");
+            body.appendChild(el("span", "bo-maint-strategy-label", check.title));
+            body.appendChild(el("span", "bo-maint-strategy-desc", check.question + " " + check.method));
+            row.appendChild(box);
+            row.appendChild(body);
+            $checks.appendChild(row);
+        });
+
+        $effort.replaceChildren();
+        info.efforts.forEach(function(effort) {
+            var option = el("option", null, effort.label);
+            option.value = effort.key;
+            option.selected = effort.key === info.default_effort;
+            $effort.appendChild(option);
+        });
+        showEffort();
+
+        $export.replaceChildren();
+        var panel = el("option", null, "The Operations panel's defaults");
+        panel.value = "";
+        $export.appendChild(panel);
+        info.exports.forEach(function(entry) {
+            var label = entry.name + (entry.nodes ? " (" + entry.nodes + " channels, " + entry.edges + " ties)" : "");
+            var option = el("option", null, "The export " + label);
+            option.value = entry.name;
+            $export.appendChild(option);
+        });
+        if (info.exports.length) $export.value = info.exports[0].name;
+        showExport();
+
+        renderValuesChoice();
+        $jobs.max = info.max_jobs;
+        $jobs.value = info.default_jobs;
+        $jobsHint.textContent = "This machine has " + info.max_jobs + " processor" + (info.max_jobs === 1 ? "" : "s") + ".";
+    }
+
+    function showEffort() {
+        var chosen = info.efforts.filter(function(effort) { return effort.key === $effort.value; })[0];
+        $effortHint.textContent = chosen ? chosen.summary : "";
+    }
+
+    function showExport() {
+        var chosen = info.exports.filter(function(entry) { return entry.name === $export.value; })[0];
+        if (!chosen) {
+            $exportHint.textContent = "What an analysis run from the panel with an untouched form would read.";
+            return;
+        }
+        var options = Object.keys(chosen.options).map(function(key) {
+            return key.replace(/_/g, " ") + " " + chosen.options[key];
+        });
+        $exportHint.textContent = "The network that analysis read" + (options.length ? ": " + options.join(", ") + "." : ".");
+    }
+
+    // Which values a run checks: Pulpit's own, or a saved calibration's.
+    function renderValuesChoice() {
+        var chosen = $values.value;
+        $values.replaceChildren();
+        var own = el("option", null, "Pulpit's own values");
+        own.value = "";
+        $values.appendChild(own);
+        info.saved.forEach(function(saved) {
+            var option = el("option", null, "The calibration " + saved.name);
+            option.value = saved.name;
+            $values.appendChild(option);
+        });
+        $values.value = info.saved.some(function(saved) { return saved.name === chosen; }) ? chosen : "";
+        showValuesChoice();
+    }
+
+    function showValuesChoice() {
+        var chosen = info.saved.filter(function(saved) { return saved.name === $values.value; })[0];
+        $valuesHint.textContent = chosen ? "Sets " + chosen.summary + "." : "The values every analysis uses unless a calibration is chosen.";
+    }
+
+    function request() {
+        var checks = Array.prototype.slice.call($checks.querySelectorAll("input:checked")).map(function(box) {
+            return box.value;
+        });
+        var body = { checks: checks, effort: $effort.value, like_export: $export.value, calibration: $values.value };
+        if ($jobs.value) body.jobs = Number($jobs.value);
+        if ($classes.value.trim()) body.weight_classes = $classes.value.trim();
+        if ($louvain.checked) body.optimisers = Object.keys(info.optimisers);
+        return body;
+    }
+
+    // ── The run and its log ─────────────────────────────────────────────────
+
+    function setRunning(running, text) {
+        $run.disabled = running || !info;
+        $stop.classList.toggle("d-none", !running);
+        $state.textContent = text || "";
+    }
+
+    function appendLines(lines) {
+        if (!lines.length) return;
+        var atBottom = $log.scrollTop + $log.clientHeight >= $log.scrollHeight - 8;
+        lines.forEach(function(line) {
+            $log.appendChild(el("span", line.cls || null, line.text + "\n"));
+        });
+        if (atBottom) $log.scrollTop = $log.scrollHeight;
+    }
+
+    async function poll() {
+        timer = null;
+        var state;
+        try {
+            var query = "?offset=" + offset + (since ? "&since=" + encodeURIComponent(since) : "");
+            state = await apiFetch(API + "status/" + query);
+        } catch (_) {
+            timer = setTimeout(poll, POLL_MS * 2);
+            return;
+        }
+        if (state.start_time !== since) {
+            // Another run than the one whose lines are shown.
+            since = state.start_time;
+            $log.replaceChildren();
+        }
+        offset = state.next_offset;
+        appendLines(state.lines);
+        if (state.lines.length || state.status !== "idle") $logWrap.classList.remove("d-none");
+        if (state.status === "running") {
+            wasRunning = true;
+            setRunning(true, "Running since " + fmtWhen(state.start_time) + ".");
+            timer = setTimeout(poll, POLL_MS);
+            return;
+        }
+        setRunning(false, state.status === "failed" ? "The last run stopped before the end." : "");
+        if (wasRunning) {
+            wasRunning = false;
+            await load(false);
+        }
+    }
+
+    function startPolling() {
+        if (timer === null) poll();
+    }
+
+    // ── Results ─────────────────────────────────────────────────────────────
+
+    function verdictTable(table) {
+        var wrap = el("div", "bo-calib-table");
+        wrap.appendChild(el("h3", "bo-maint-result-title", table.title));
+        var scroll = el("div", "bo-calib-scroll");
+        var node = el("table", "bo-table");
+        var head = document.createElement("tr");
+        table.headers.forEach(function(header) {
+            var th = el("th", null, header);
+            th.scope = "col";
+            head.appendChild(th);
+        });
+        var thead = document.createElement("thead");
+        thead.appendChild(head);
+        node.appendChild(thead);
+        var body = document.createElement("tbody");
+        table.rows.forEach(function(cells, index) {
+            var tr = document.createElement("tr");
+            var verdict = table.verdicts[index];
+            cells.forEach(function(cell, column) {
+                var td = el("td");
+                if (verdict && column === cells.length - 1 && info.verdicts[verdict] === cell) {
+                    td.appendChild(badge(verdict));
+                } else {
+                    td.textContent = cell === null ? "–" : cell;
+                }
+                tr.appendChild(td);
+            });
+            if (verdict) tr.className = "bo-calib-row--" + (VERDICT_CLASS[verdict] || "none");
+            body.appendChild(tr);
+        });
+        node.appendChild(body);
+        scroll.appendChild(node);
+        wrap.appendChild(scroll);
+        if (table.note) wrap.appendChild(el("p", "bo-maint-result-summary", table.note));
+        return wrap;
+    }
+
+    function renderResult(run) {
+        shown = run;
+        $result.replaceChildren();
+        if (!run) {
+            $resultTitle.textContent = "Result";
+            $resultOf.textContent = "No calibration has been run on this project yet.";
+            return;
+        }
+        $resultTitle.textContent = "Result of " + fmtWhen(run.started);
+        var states = {
+            running: "Still running: the checks that have ended are shown.",
+            stopped: "Stopped before the end: the checks that had ended are shown.",
+            interrupted: "Interrupted: the checks that had ended are shown.",
+            failed: "Failed" + (run.error ? " (" + run.error + ")" : "") + ": the checks that had ended are shown."
+        };
+        var parts = [];
+        if (run.network) parts.push(run.network);
+        parts.push("effort " + run.effort);
+        if (run.options && run.options.like_export) parts.push("network as in the export " + run.options.like_export);
+        if (run.options && run.options.calibration) parts.push("values of the calibration " + run.options.calibration);
+        if (run.seconds) parts.push(fmtDuration(run.seconds));
+        if (run.pulpit_version) parts.push("Pulpit " + run.pulpit_version);
+        $resultOf.textContent = parts.join(" · ") + "." + (states[run.status] ? " " + states[run.status] : "");
+
+        if (run.tests && run.tests.length) {
+            var tests = {
+                title: "Tests on graphs without structure",
+                note: "A calibrated test reads nothing where there is nothing. One that reads high flags " +
+                    "structure that is not there: take its borderline results as not significant. One that " +
+                    "reads low misses some: what it flags stands.",
+                headers: ["Test", "Figures", "Reading"],
+                rows: run.tests.map(function(row) { return [row.test, row.detail, info.verdicts[row.verdict]]; }),
+                verdicts: run.tests.map(function(row) { return row.verdict; })
+            };
+            $result.appendChild(verdictTable(tests));
+        }
+        (run.tables || []).forEach(function(table) {
+            $result.appendChild(verdictTable(table));
+        });
+        if (run.outdated) {
+            $result.appendChild(el("p", "bo-maint-result-summary",
+                "This calibration was kept by another version of Pulpit: its tables are not shown."));
+        }
+        Object.keys(run.skipped || {}).forEach(function(key) {
+            $result.appendChild(el("p", "bo-maint-result-summary", checkTitle(key) + " was not checked: " + run.skipped[key]));
+        });
+        if (!$result.children.length) {
+            $result.appendChild(el("p", "bo-empty", "No check has ended yet."));
+        }
+    }
+
+    function renderRuns() {
+        $runs.replaceChildren();
+        if (!info.runs.length) {
+            var empty = document.createElement("tr");
+            var cell = el("td", "bo-empty", "None yet.");
+            cell.colSpan = 7;
+            empty.appendChild(cell);
+            $runs.appendChild(empty);
+            return;
+        }
+        info.runs.forEach(function(run) {
+            var tr = document.createElement("tr");
+            if (shown && shown.id === run.id) tr.className = "bo-calib-run--shown";
+            tr.appendChild(el("td", null, fmtWhen(run.started)));
+            tr.appendChild(el("td", null, run.network || "–"));
+            tr.appendChild(el("td", null, run.effort));
+            tr.appendChild(el("td", null, run.checks.map(checkTitle).join(", ")));
+            tr.appendChild(el("td", null, run.status));
+            var summary = [];
+            if (run.summary.holds) summary.push(run.summary.holds + " hold");
+            if (run.summary.off) summary.push(run.summary.off + " do not");
+            if (run.summary.unclear) summary.push(run.summary.unclear + " unclear");
+            tr.appendChild(el("td", null, summary.join(", ") || "–"));
+            var actions = el("td", "bo-calib-actions");
+            var view = el("button", "bo-btn bo-btn--sm", "Show");
+            view.type = "button";
+            view.addEventListener("click", function() { show(run.id); });
+            var remove = el("button", "bo-btn bo-btn--sm bo-btn--danger", "Delete");
+            remove.type = "button";
+            remove.setAttribute("aria-label", "Delete the calibration of " + fmtWhen(run.started));
+            remove.addEventListener("click", function() { removeRun(run); });
+            actions.appendChild(view);
+            actions.appendChild(remove);
+            tr.appendChild(actions);
+            $runs.appendChild(tr);
+        });
+    }
+
+    // ── Saved calibrations ──────────────────────────────────────────────────
+
+    function renderSaved() {
+        $saved.replaceChildren();
+        if (!info.saved.length) {
+            var empty = document.createElement("tr");
+            var cell = el("td", "bo-empty", "None yet. Analyses use Pulpit's own values.");
+            cell.colSpan = 5;
+            empty.appendChild(cell);
+            $saved.appendChild(empty);
+            return;
+        }
+        info.saved.forEach(function(saved) {
+            var tr = document.createElement("tr");
+            if (editing === saved.id) tr.className = "bo-calib-run--shown";
+            tr.appendChild(el("td", "bo-calib-parameter-title", saved.name));
+            tr.appendChild(el("td", "bo-calib-description", saved.description || "–"));
+            tr.appendChild(el("td", null, saved.summary));
+            tr.appendChild(el("td", null, saved.run_started ? "the run of " + fmtWhen(saved.run_started) : "–"));
+            var actions = el("td", "bo-calib-actions");
+            var edit = el("button", "bo-btn bo-btn--sm", "Edit");
+            edit.type = "button";
+            edit.setAttribute("aria-label", "Edit the calibration " + saved.name);
+            edit.addEventListener("click", function() { editSaved(saved); });
+            var remove = el("button", "bo-btn bo-btn--sm bo-btn--danger", "Delete");
+            remove.type = "button";
+            remove.setAttribute("aria-label", "Delete the calibration " + saved.name);
+            remove.addEventListener("click", function() { removeSaved(saved); });
+            actions.appendChild(edit);
+            actions.appendChild(remove);
+            tr.appendChild(actions);
+            $saved.appendChild(tr);
+        });
+    }
+
+    // One row per parameter: Pulpit's value, what the result shown found, and the value to save.
+    function renderSaveValues(values) {
+        var found = {};
+        ((shown && shown.parameters) || []).forEach(function(row) { found[row.key] = row; });
+        $shownHeading.textContent = shown ? "Result of " + fmtWhen(shown.started) : "Result shown";
+        $saveValues.replaceChildren();
+        info.parameters.forEach(function(parameter) {
+            var tr = document.createElement("tr");
+            var name = el("td");
+            var label = el("label", "bo-calib-parameter-title", parameter.name);
+            label.htmlFor = "bo-calib-value-" + parameter.key;
+            name.appendChild(label);
+            tr.appendChild(name);
+            tr.appendChild(el("td", "bo-calib-value", String(parameter["default"])));
+            var result = el("td");
+            var row = found[parameter.key];
+            if (row && row.verdict !== "skipped") {
+                result.appendChild(badge(row.verdict));
+                var read = "checked at " + row.value;
+                if (row.suggested !== null && row.suggested !== undefined) read += ", suggests " + row.suggested;
+                result.appendChild(el("span", "bo-calib-suggested-note", read));
+            } else {
+                result.appendChild(el("span", "bo-calib-suggested-note", "not checked"));
+            }
+            tr.appendChild(result);
+            var cell = el("td");
+            var input = document.createElement("input");
+            input.type = "number";
+            input.id = "bo-calib-value-" + parameter.key;
+            input.className = "form-control form-control-sm bo-calib-value-input";
+            input.min = parameter.minimum;
+            input.max = parameter.maximum;
+            input.step = 1;
+            input.required = true;
+            input.value = values[parameter.key] !== undefined ? values[parameter.key] : parameter["default"];
+            input.setAttribute("data-key", parameter.key);
+            input.addEventListener("input", function() { markChanged(input, parameter); });
+            cell.appendChild(input);
+            tr.appendChild(cell);
+            $saveValues.appendChild(tr);
+            markChanged(input, parameter);
+        });
+        $saveTake.disabled = !(shown && shown.proposed);
+    }
+
+    function markChanged(input, parameter) {
+        input.classList.toggle("bo-calib-value-input--changed", String(input.value) !== String(parameter["default"]));
+    }
+
+    function formValues() {
+        var values = {};
+        Array.prototype.forEach.call($saveValues.querySelectorAll("input"), function(input) {
+            values[input.getAttribute("data-key")] = input.value;
+        });
+        return values;
+    }
+
+    function resetSaveForm() {
+        editing = null;
+        valuesFrom = null;
+        $saveTitle.textContent = "Save a calibration";
+        $saveButton.lastChild.textContent = "Save calibration";
+        $saveCancel.classList.add("d-none");
+        $saveName.value = "";
+        $saveDescription.value = "";
+        renderSaveValues(info.defaults);
+        renderSaved();
+    }
+
+    function editSaved(saved) {
+        editing = saved.id;
+        valuesFrom = saved.run;
+        $saveTitle.textContent = "Change the calibration " + saved.name;
+        $saveButton.lastChild.textContent = "Save changes";
+        $saveCancel.classList.remove("d-none");
+        $saveName.value = saved.name;
+        $saveDescription.value = saved.description;
+        $saveState.textContent = "";
+        renderSaveValues(saved.values);
+        renderSaved();
+        $saveForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    async function removeSaved(saved) {
+        var warning = "Delete the calibration " + saved.name + "? Exports made with it keep their own record of its values.";
+        if (!window.confirm(warning)) return;
+        try {
+            await apiFetch(API + "saved/" + saved.id + "/", { method: "DELETE" });
+            if (editing === saved.id) editing = null;
+            await load(false);
+        } catch (error) {
+            $saveState.textContent = error.message;
+        }
+    }
+
+    async function show(id) {
+        try {
+            var run = await apiFetch(API + "runs/" + id + "/");
+            renderResult(run);
+            renderParameters(run);
+            renderRuns();
+            renderSaveValues(formValues());
+            document.getElementById("bo-calib-result-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch (error) {
+            $state.textContent = error.message;
+        }
+    }
+
+    async function removeRun(run) {
+        if (!window.confirm("Delete the calibration of " + fmtWhen(run.started) + "?")) return;
+        try {
+            await apiFetch(API + "runs/" + run.id + "/", { method: "DELETE" });
+            await load(false);
+        } catch (error) {
+            $state.textContent = error.message;
+        }
+    }
+
+    // ── Loading ─────────────────────────────────────────────────────────────
+
+    async function load(first) {
+        try {
+            info = await apiFetch(API);
+        } catch (error) {
+            $state.textContent = "Could not load: " + error.message;
+            return;
+        }
+        if (first) renderForm();
+        else renderValuesChoice();
+        renderResult(info.latest);
+        renderParameters(info.latest);
+        renderRuns();
+        if (first || editing === null) resetSaveForm();
+        else renderSaved();
+        if (info.task.status === "running") {
+            startPolling();
+        } else {
+            setRunning(false, info.task.status === "failed" ? "The last run stopped before the end." : "");
+            if (first && info.task.status !== "idle") startPolling(); // the last run's log
+        }
+    }
+
+    $effort.addEventListener("change", showEffort);
+    $export.addEventListener("change", showExport);
+    $values.addEventListener("change", showValuesChoice);
+
+    $saveTake.addEventListener("click", function() {
+        if (!shown || !shown.proposed) return;
+        valuesFrom = shown.id;
+        renderSaveValues(shown.proposed);
+        $saveState.textContent = "Values of the result of " + fmtWhen(shown.started) + ": the suggested one where a value was too low.";
+    });
+
+    $saveCancel.addEventListener("click", function() {
+        $saveState.textContent = "";
+        resetSaveForm();
+    });
+
+    $saveForm.addEventListener("submit", async function(event) {
+        event.preventDefault();
+        var body = { name: $saveName.value, description: $saveDescription.value, values: formValues(), run: valuesFrom };
+        $saveButton.disabled = true;
+        try {
+            var kept = editing === null ?
+                await apiFetch(API + "saved/", { method: "POST", body: body }) :
+                await apiFetch(API + "saved/" + editing + "/", { method: "PATCH", body: body });
+            editing = null;
+            await load(false);
+            $saveState.textContent = "Saved as " + kept.name + ". Choose it in Operations → Structural Analysis.";
+        } catch (error) {
+            $saveState.textContent = error.message;
+        } finally {
+            $saveButton.disabled = false;
+        }
+    });
+
+    $run.addEventListener("click", async function() {
+        var body = request();
+        if (!body.checks.length) {
+            $state.textContent = "Choose at least one check.";
+            return;
+        }
+        setRunning(true, "Starting…");
+        try {
+            await apiFetch(API + "run/", { method: "POST", body: body });
+        } catch (error) {
+            setRunning(false, error.message);
+            return;
+        }
+        offset = 0;
+        since = null;
+        $log.replaceChildren();
+        $logWrap.classList.remove("d-none");
+        wasRunning = true;
+        startPolling();
+    });
+
+    $stop.addEventListener("click", async function() {
+        if (!window.confirm("Stop the calibration? The checks it finished are kept.")) return;
+        $stop.disabled = true;
+        try {
+            await apiFetch(API + "abort/", { method: "POST" });
+            $state.textContent = "Stopping…";
+        } catch (error) {
+            $state.textContent = error.message;
+        } finally {
+            $stop.disabled = false;
+        }
+    });
+
+    load(true);
+})();

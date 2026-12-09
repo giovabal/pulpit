@@ -278,6 +278,7 @@ Pulpit is a Python web application built on Django. The libraries, databases and
 | [Vacancy analysis](docs/vacancy-analysis.md) | 6 scores for identifying structural replacement channels after a node disappears |
 | [Robustness analysis](docs/robustness-analysis.md) | Resistance to node removal: 13 attack strategies, R-index over four damage metrics, configuration-model null with FDR-corrected p-values, ban-wave scenarios and ban-replay validation |
 | [Coordination analysis](docs/coordination-analysis.md) | Temporal co-forwarding maps: repeated near-simultaneous forwards of the same origin message, rendered as dedicated 2D/3D maps |
+| [Calibration](docs/calibration.md) | Check on your own network the values fixed in the code: whether the random networks settle, whether partitions are reproducible, whether the significance tests read nothing where there is nothing. Save a set of values under a name and run analyses with it |
 | [Interesting messages](docs/interesting-messages.md) | Per-channel z-scored engagement composite plus structural-reach metrics (cross-community reach, authority-weighted reach) |
 | [Web interface](docs/web-interface.md) | Browser UI: channel browser, channel detail pages, Operations panel, backoffice |
 | [Export formats](docs/export-formats.md) | All output files: graphs, tables, GEXF, GraphML, atomic write safety |

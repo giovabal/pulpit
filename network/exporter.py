@@ -1028,8 +1028,13 @@ def write_summary_json(
     scope_review: dict[str, int] | None = None,
     project_author: str = "",
     project_description: str = "",
+    calibration: dict[str, Any] | None = None,
 ) -> None:
     """Write summary.json at the export root with name, timestamp, result counts, and all CLI options.
+
+    ``calibration`` — the saved calibration the run read its fixed values from (``--calibration``): ``{"name",
+    "description", "values"}``, a value per parameter a calibration checks (``network.calibration``); ``null``
+    when the run used Pulpit's own.
 
     ``scope_review`` — the in-target channels flagged *needs review* when the analysis ran (:func:`scope_review`):
     ``{"in_target": n, "in_graph": k}``, k of them nodes of the graph; the Analysis page notes an export with any.
@@ -1093,6 +1098,7 @@ def write_summary_json(
         "community_distribution_threshold",
         "leiden_cpm_resolution",
         "community_backbone_alpha",
+        "calibration",
         "measures",
         "community_strategies",
         "network_stat_groups",
@@ -1167,6 +1173,7 @@ def write_summary_json(
         "community_fits": community_fits or {},
         "module_roles": module_roles or {},
         "homophily": homophily or [],
+        "calibration": calibration,
         "options": opts,
     }
     os.makedirs(graph_dir, exist_ok=True)

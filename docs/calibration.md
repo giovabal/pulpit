@@ -1,0 +1,215 @@
+# Calibration
+
+*Do the values fixed in Pulpit's code hold on your network?*
+
+Several results of an analysis rest on values that are fixed in the code: how many swap attempts turn a rewired network into a random one, how many seeded fits make a reported partition reproducible, how the random networks carry the weights. The code that uses them runs on each project's own data, so the random networks of your analysis are built from your network. But the evidence that those values are *enough* was measured once, on one real corpus. A network of another size, density or share of mutual ties may need more.
+
+A calibration repeats the checks on the network at hand and says, for each value it can check, whether it holds. The check itself changes nothing: it reads the network, computes, and reports. What it finds can then be **saved** as a set of values under a name, and **chosen for an analysis** in place of Pulpit's own.
+
+Run it from **Manage → Calibration** (`/manage/calibration/`) or from a terminal with `python manage.py calibrate`. Run it once the corpus is collected and labelled, and again when the network has changed much.
+
+---
+
+## What can be calibrated
+
+| Parameter | Value | What it does | Checked by |
+| :-------- | ----: | :----------- | :--------- |
+| Swap attempts per tie (`SWAPS_PER_EDGE`) | 10 | A random network that keeps the degrees is made by swapping the targets of two ties, again and again. Behind the *configuration* baseline of the whole-network statistics and the default random networks of the robustness analysis. | Random graphs settle |
+| Swap attempts per tie, reciprocity kept (`RECIPROCAL_SWAPS_PER_EDGE`) | 50 | The same for the random networks that also keep every channel's mutual ties. Behind the modularity test, the *reciprocal* baseline, the label flows and the reciprocal choice of the robustness analysis. | Random graphs settle |
+| Weight classes of mutual ties (`MUTUAL_WEIGHT_CLASSES`) | 5 | In the random networks that keep reciprocity, a heavy mutual tie stays answered by a heavy one: each channel's mutual ties are sorted by weight into this many classes, and pairs exchange partners within the same two classes only. | Modularity test |
+| Leiden: seeded fits (`LEIDEN_RUNS`) | 100 | Every Leiden detection runs this many times and reports the best fit. | Partitions are reproducible |
+| Louvain: seeded fits (`LOUVAIN_RUNS`) | 50 | The same for Louvain. | Partitions are reproducible |
+| Label flows: reference graphs (`FLOW_REFERENCE_GRAPHS`) | 200 | The ties each label is expected to send to each other label are the mean over this many rewirings. | Label flows |
+
+The page lists them with Pulpit's own values, which are read from the code. An analysis uses those unless a [saved calibration](#saved-calibrations) is chosen for it. The values an analysis read are recorded in its export's [`PARAMETERS.md`](export-formats.md#parametersmd--the-parameters-of-the-run).
+
+Three checks say nothing about a single value and test a whole procedure instead: the **modularity test**, the **whole-network baselines** (the `SIGNIFICANCE` statistics) and the **robustness null**. They answer one question: does the test read nothing where there is nothing?
+
+---
+
+## Running it
+
+**From the page.** Choose the checks, the effort, the network, the values to check (Pulpit's own, or a saved calibration's) and the number of worker processes, and press **Run calibration**. The run goes on in the background; the page follows its log, and **Stop** ends it, keeping the checks it finished. Every calibration is kept in the database and listed at the bottom of the page.
+
+**From a terminal.**
+
+```sh
+python manage.py calibrate --list                          # the parameters and the checks
+python manage.py calibrate                                 # every check, standard effort
+python manage.py calibrate --checks rewiring,fits --effort quick
+python manage.py calibrate --like-export my_export         # the network that export was made from
+python manage.py calibrate --checks modularity --weight-classes 1,3,8
+python manage.py calibrate --calibration "Spring corpus"    # check a saved calibration's values
+```
+
+| Option | What it does |
+| :----- | :----------- |
+| `--checks` | Comma-separated: `rewiring`, `fits`, `modularity`, `baselines`, `robustness`, `flows`, or `ALL` (default). |
+| `--effort` | `quick`, `standard` (default) or `thorough`: how many graphs each check reads. More graphs tell smaller deviations apart. |
+| `--jobs N` | Worker processes. Default: half the processors, at most 8. |
+| `--like-export NAME` | Build the network with the options the export `exports/NAME/` was made with. |
+| `--calibration NAME` | Check the values of a saved calibration in place of Pulpit's own. |
+| `--optimisers` | Optimisers the modularity check tests: `leiden_directed`, `leiden` (both by default), `louvain` (slow). |
+| `--weight-classes` | Other numbers of weight classes for the modularity check to try. The number in use is always tested. |
+| `--seed` | Seed of every random draw (default 42). A calibration with the same seed on the same network gives the same result. |
+| `--no-save` | Do not keep the result. |
+| `--json PATH` | Also write the result to a file. |
+
+**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges`, `--image-copy-edges`, `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`. The page offers the same two choices and starts on the most recent export. The whole date range is read, not each period of a timeline.
+
+**How long.** On a real corpus of 388 channels and 7,700 ties, on 12 worker processes: about 10 minutes at quick effort and half an hour at standard. The robustness null, the modularity test and the label flows take most of it. On one processor a standard calibration of that network takes several hours: choose the checks you need, or the quick effort first.
+
+---
+
+## The checks
+
+### Random graphs settle
+
+A rewired network is random only if the swaps went on long enough. Chains of swaps are followed from the data to four times the number of attempts in use. The statistics of the networks they pass through at a quarter, a half, once and twice that number are set against those at four times: reciprocity, clustering, transitivity, the component sizes, the four degree correlations and, where the modularity test reads them, the best modularity.
+
+A statistic has **settled** when it lies within 0.1 of its standard deviations of its value at four times the attempts, or within what the number of chains can tell apart, whichever is wider. The table gives, for each number of attempts, the statistic that lies furthest and the smallest deviation the chains could have told from none. Every statistic is read at every budget, so a deviation counts only beyond the standard errors that keep the chance of one false alarm per graph at 1%.
+
+Each graph the random networks are drawn from is checked on its own: the whole network, the robustness backbone, and the community backbone when one is set. A sparse backbone and the full network do not settle alike.
+
+### Partitions are reproducible
+
+Leiden and Louvain report the best of many seeded fits. More fits than an analysis runs are drawn here (four times as many, eight at thorough effort). Then, many times over, two separate sets of N fits are taken from them and the partitions the two would report are compared by Adjusted Rand Index, over all the channels with a tie and over those the fits [settle](community-detection.md#where-the-partition-is-settled).
+
+The number in use **holds** when two sets agree at 0.95 or more where the fits settle. It is **too low** when a larger number tested does. And **no value settles it** when doubling the fits gains nothing: the network then has several partitions of nearly the same quality, which no number of fits tells apart, and a statement about a community should rest on the settled channels.
+
+The block models (`SBM`, `SBM_ASSORTATIVE`) and `LEIDEN_TEMPORAL` are not checked here. Their fit summary, in every export, gives the split-half agreement of the fits that run.
+
+### Tests on graphs without structure
+
+The modularity test, the whole-network baselines and the robustness null compare the network with random versions of it. Each is only as good as those random versions. The check builds **structure-free graphs**, with the network's own degrees and weights and no groups, and runs the analysis' own test on each. A calibrated test reads z near 0 on them and flags about one in twenty.
+
+A structure-free graph is built in two steps.
+
+1. **The wiring** is the data's, rewired with four times the swaps in use, so a budget that turns out too small does not leave the data's structure in it. It keeps every channel's degrees, and in two of the four kinds its mutual ties too.
+2. **The weights** are each channel's own, dealt again over its new ties. Not by the rule the random networks themselves use, which would make the check circular. Every tie gets a score: a part for how cited its target is, a part for being returned, a part shared by the two ties of a mutual pair, and noise. A channel's heaviest weight goes to its highest score.
+
+The three parts are fitted until the graphs show three **habits** as strongly as the data does:
+
+| Habit | How it is read |
+| :---- | :------------- |
+| Heavier ties to the more cited channels | The correlation, over the ties, of a tie's rank among its channel's weights with its target's rank by in-degree among that channel's targets. |
+| Heavier ties to the channels that cite back | The mean rank of a channel's mutual ties less that of its one-way ties. |
+| A heavy tie answered by a heavy one | The correlation, over the mutual pairs, of a tie's rank among its channel's mutual ties with the rank of the tie that answers it. |
+
+Each alone makes a graph without groups look modular, or the reverse, when the random networks lose it. The log gives the habits of the data and those the graphs show.
+
+| Kind | Wiring keeps | Weights |
+| :--- | :----------- | :------ |
+| Degrees kept, weights dealt at random | the degrees | no habit |
+| Degrees kept, weights dealt as in the data | the degrees | the data's habits |
+| Mutual ties kept too, weights dealt at random | the degrees and the mutual ties | no habit |
+| Mutual ties kept too, weights dealt as in the data | the degrees and the mutual ties | the data's habits |
+
+Where every tie weighs the same (`--edge-weight-strategy NONE`) there is no habit to carry, and only the two kinds without one are built.
+
+**Modularity test.** The test of an analysis, with fewer random networks per graph, on every kind, with directed and undirected Leiden. The row *All kinds* is the test's reading. The **weight classes** are judged on the kind that carries the habit they keep: mutual ties kept, weights as in the data. `--weight-classes` tries other numbers on the same graphs.
+
+**Whole-network baselines.** Each graph is set against the baseline that keeps what it was built with: the configuration baseline for the kinds that keep the degrees, the reciprocal one for those that also keep the mutual ties. One row per statistic and baseline, with the three centralisations that read the weights (PageRank, HITS hub, HITS authority). A statistic every random network agrees on, such as the largest component of a network in one piece, has no z and is left out.
+
+**Robustness null.** The graphs are built from the backbone the robustness analysis runs on, and each is put through the ranked attacks (in-strength, out-strength, PageRank, betweenness, collective influence) against its own random networks, as many as `--robustness-null` and of the model `--robustness-null-model` names. One row per attack, the mean z of the R-index for each of the four damage metrics.
+
+The null is judged on the graphs it can account for. The default *configuration* null redraws the mutual ties, so to it they are structure, and it is judged on the two kinds that keep the degrees only. The graphs that also keep the mutual ties are read in rows of their own, *with the mutual ties only*, and not judged: they say how far the network's mutual ties alone move each attack. On a real corpus whose backbone had a fifth of its ties mutual, such graphs read 1 to 2 standard deviations more fragile than their random versions under most attacks, with nothing else in them. A z of that size in a robustness analysis is then no evidence of structure beyond the mutual ties. `--robustness-null-model reciprocal` keeps them, and is judged on all four kinds.
+
+### Label flows
+
+Two cases, each with the labels left where they are.
+
+- **Ties by the degrees alone.** The whole network is rewired. No label explains anything: no flow should be flagged, in either [reading](whole-network-statistics.md#citation-flows-between-labels), and the ties inside labels should not be either.
+- **Labels keep to themselves.** Every tie keeps its status, inside a label or between two, and the rest is redrawn, one label group at a time. Among the ties that leave a label, no flow should be flagged. The first reading flags flows in every such graph by construction, so it is not read here.
+
+The figure is the share of graphs with at least one flow flagged (q < 0.05). The target is 5%. A reading is **calibrated** when at most one graph in ten is flagged and the graphs read rule out one in three; it **reads high** when significantly more than one in ten is. With twenty graphs that is up to two flagged, and five or more. The reference graphs hold when no reading is off and all the readings together stay within one in ten: one reading alone is flagged three times in twenty by chance too often to ask it for more.
+
+Below the thorough effort the check uses fewer reference graphs and permutations than an analysis, to stay within minutes. The table's intervals say how much the graphs it read can tell.
+
+---
+
+## Reading the result
+
+For a parameter:
+
+| Verdict | Meaning |
+| :------ | :------ |
+| **Holds** | The value is enough on this network. |
+| **Too low** | It is not. The suggested value is the smallest one tested that is. |
+| **No value settles it** | For the fits only: more fits do not help. |
+| **Cannot tell** | Too few graphs or chains at this effort. Run a higher one. |
+| **Not checked** | The check was not run, or the network has nothing to check it on. |
+
+For a test:
+
+| Verdict | Meaning | What to do |
+| :------ | :------ | :--------- |
+| **Calibrated** | Its mean z on graphs without structure is within 0.5 of zero, and two standard errors rule out a mean beyond 1. | Read the test as it is. |
+| **Reads high** | Its mean z lies above 0.5 by more than two standard errors, or it flags significantly more than one graph in ten. It sees structure that is not there. | Take its borderline results as not significant: a z of 2 or 3 is no evidence. A z of 30 still is. |
+| **Reads low** | Its mean z lies below −0.5 by more than two standard errors. | What it flags stands. What it does not flag may still be there. |
+| **Cannot tell** | The graphs read do not decide. | Run a higher effort. |
+
+No test is exact. The thresholds are those a real corpus' calibration found for the present random networks: mean z between −0.2 and +0.5 where the habits are as strong as in the data. A result that is off by less than the tolerance is within what the method can promise.
+
+---
+
+## Saved calibrations
+
+A saved calibration is a set of values for the six parameters, kept under a name with a description. It is how a value the checks found too low gets used.
+
+**Saving one.** On the Calibration page, under *Saved calibrations*, give it a name and a description and set the values. **Take the values of the result shown** fills them from the calibration run on the page: the suggested value where one was too low, the value checked elsewhere. Each value can be changed by hand, within its bounds (whole numbers from 1; up to 50 weight classes, 10,000 for the others). A saved calibration can be edited and deleted; it remembers the run its values were taken from.
+
+**Using it.** In **Operations → Structural Analysis**, the *Calibration* box under *Edge weights* lists the saved calibrations. The first choice, **Pulpit's own values**, is what every analysis uses until you choose another. From a terminal:
+
+```sh
+python manage.py structural_analysis --calibration "Spring corpus" --community-strategies LEIDEN_DIRECTED --html
+```
+
+The run reads the calibration's values in place of Pulpit's own, for the whole analysis and every period of a timeline. A name that is not saved stops the run. *Save as defaults* keeps the choice with the rest of the form.
+
+**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description and the value of each of the six parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description and the values (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
+
+**Checking it.** Choose a saved calibration under *Values checked* (`calibrate --calibration NAME`) and the checks run with its values: the swap budget read is the saved one, the fits compared are as many as it says. Do this after saving, to confirm that the new values hold.
+
+**Comparing exports.** Two exports made with different values are not comparable where a result rests on them: a z-score against random networks drawn with other swap budgets, a partition that is the best of another number of fits. Keep one calibration for the analyses of a study, and name it in your methods.
+
+---
+
+## When a value does not hold
+
+If a parameter is too low on your network:
+
+1. **Run the check again at a higher effort**, to rule out chance. A verdict at quick effort is a first look.
+2. **Save a calibration** with the suggested value, and say in its description what it was checked on.
+3. **Check the saved calibration**, to confirm that its values hold.
+4. **Choose it** in the Structural Analysis form for the analyses of this project.
+5. **Say so in your methods**, with the name and the values: `PARAMETERS.md` lists them.
+6. **Report it** to the project: a network on which a default fails is a reason to revisit the default.
+
+If a test reads high and no parameter explains it, the random networks lose something your network does that the three habits do not cover. Read that test with the caution the table above gives, and report it.
+
+---
+
+## What it does not check
+
+- **The network of each period.** The whole range is read. A single early year with a few dozen channels is a different network; the tests have little power there, calibrated or not.
+- **The block models and Leiden temporal**, whose fits are costly. Read their fit summaries.
+- **The numbers of random networks** behind a z-score (`MODULARITY_NULL_SAMPLES`, `NETWORK_NULL_SAMPLES`, `LABEL_PERMUTATIONS`). They set how precisely a z or a p is known, not whether it is right, and their effect is stated with each result.
+- **Structure the three habits do not describe.** The structure-free graphs carry the network's degrees, its mutual ties and the three habits of its weights. A habit of another kind, kept by neither the graphs nor the random networks, goes unseen.
+- **The measures and the thresholds taken from the literature**, such as the role thresholds of Guimerà & Amaral or the near-copy similarity: those are conventions, discussed where they are used.
+
+---
+
+## References
+
+- Maslov, S. & Sneppen, K. (2002) "Specificity and stability in topology of protein networks." *Science* 296(5569), 910–913. [doi:10.1126/science.1065103](https://doi.org/10.1126/science.1065103) — the degree-preserving swaps.
+- Squartini, T. & Garlaschelli, D. (2011) "Analytical maximum-likelihood method to detect patterns in real networks." *New Journal of Physics* 13, 083001. [doi:10.1088/1367-2630/13/8/083001](https://doi.org/10.1088/1367-2630/13/8/083001) — the reciprocal configuration model.
+- Guimerà, R., Sales-Pardo, M. & Amaral, L.A.N. (2004) "Modularity from fluctuations in random graphs and complex networks." *Physical Review E* 70, 025101. [doi:10.1103/PhysRevE.70.025101](https://doi.org/10.1103/PhysRevE.70.025101) — why a test of modularity needs random networks.
+- Hennig, C. (2007) "Cluster-wise assessment of cluster stability." *Computational Statistics & Data Analysis* 52(1), 258–271. [doi:10.1016/j.csda.2006.11.025](https://doi.org/10.1016/j.csda.2006.11.025) — stability of a cluster across repeated fits.
+- Hubert, L. & Arabie, P. (1985) "Comparing partitions." *Journal of Classification* 2, 193–218. [doi:10.1007/BF01908075](https://doi.org/10.1007/BF01908075) — the Adjusted Rand Index.
+
+---
+
+← [README](../README.md) · [Workflow](workflow.md) · [Communities](community-detection.md) · [Network stats](whole-network-statistics.md) · [Robustness](robustness-analysis.md) · [Web interface](web-interface.md) · [Exports](export-formats.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

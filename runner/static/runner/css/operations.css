@@ -203,6 +203,18 @@
   margin-bottom: 0;
 }
 
+/* The last box of a column takes the height the neighbouring column leaves. */
+.ops-fieldset-col>.ops-fieldset--fill {
+  flex: 1;
+}
+
+.ops-calibration-note {
+  margin: .5rem 0 0;
+  color: var(--muted);
+  font-size: .72rem;
+  line-height: 1.5;
+}
+
 .ops-fieldset legend {
   font-size: .7rem;
   font-weight: 600;

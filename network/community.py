@@ -1471,6 +1471,19 @@ def _publish_stability(
     stability_out.fits = agreement.fits
 
 
+def _leiden_fit(ig_graph: ig.Graph, partition_type: Any, seed: int, **partition_kwargs: Any) -> tuple[float, list[int]]:
+    """One seeded ``leidenalg.find_partition`` run: ``(its quality, its membership vector)``."""
+    partition = leidenalg.find_partition(
+        ig_graph,
+        partition_type,
+        n_iterations=LEIDEN_N_ITERATIONS,
+        max_comm_size=LEIDEN_MAX_COMM_SIZE,
+        seed=seed,
+        **partition_kwargs,
+    )
+    return partition.quality(), list(partition.membership)
+
+
 def _best_leiden_membership(
     ig_graph: ig.Graph,
     partition_type: Any,
@@ -1487,17 +1500,7 @@ def _best_leiden_membership(
     compares the runs on ``compare_on`` and hands the comparison to ``agreement_out``). ``partition_kwargs``
     (weights, resolution) are passed to every run.
     """
-    runs: list[tuple[float, list[int]]] = []
-    for run in range(LEIDEN_RUNS):
-        partition = leidenalg.find_partition(
-            ig_graph,
-            partition_type,
-            n_iterations=LEIDEN_N_ITERATIONS,
-            max_comm_size=LEIDEN_MAX_COMM_SIZE,
-            seed=LEIDEN_SEED + run,
-            **partition_kwargs,
-        )
-        runs.append((partition.quality(), list(partition.membership)))
+    runs = [_leiden_fit(ig_graph, partition_type, LEIDEN_SEED + run, **partition_kwargs) for run in range(LEIDEN_RUNS)]
     return runs[
         _select_best_run(
             runs,
@@ -2318,6 +2321,43 @@ def detect_louvain(
     return _partition_with_stability(
         graph, membership, node_ids, palette_name, reverse=reverse, agreements=agreements, stability_out=stability_out
     )
+
+
+def seeded_fits(
+    graph: nx.DiGraph, strategy: str, seeds: Iterable[int]
+) -> tuple[list[tuple[float, list[int]]], list[int]]:
+    """The fits a modularity strategy chooses its partition among, one per seed in ``seeds``.
+
+    ``strategy`` is ``"leiden_directed"``, ``"leiden"`` or ``"louvain"``: each fit is the very run the detector
+    makes (:func:`_leiden_fit`, :func:`_louvain_run`), on the graph it builds. Returns the fits as
+    ``(modularity, community per node)`` over one node order and the positions the fits are compared on, the
+    channels with a tie (:func:`_tied_indices`). A detection is the best of the fits of seeds
+    ``SEED … SEED + RUNS − 1``; ``network.calibration`` draws more of them to see what other seeds would have
+    reported.
+    """
+    node_ids, node_id_map = _node_id_index(graph)
+    runs: list[tuple[float, list[int]]] = []
+    if strategy == "louvain":
+        undirected = to_undirected_sum(graph)
+        for seed in seeds:
+            quality, communities = _louvain_run(undirected, seed)
+            labels = [0] * len(node_ids)
+            for index, members in enumerate(communities):
+                for node_id in members:
+                    labels[node_id_map[node_id]] = index
+            runs.append((quality, labels))
+    elif strategy in ("leiden", "leiden_directed"):
+        build = _build_directed_igraph if strategy == "leiden_directed" else _build_undirected_igraph
+        ig_graph, weights = build(graph, node_ids, node_id_map)
+        if weights:
+            ig_graph.es["weight"] = weights
+        runs.extend(
+            _leiden_fit(ig_graph, leidenalg.ModularityVertexPartition, seed, weights="weight" if weights else None)
+            for seed in seeds
+        )
+    else:
+        raise ValueError(f"no seeded fits for strategy {strategy!r}")
+    return runs, _tied_indices(graph, node_ids)
 
 
 def detect_consensus(

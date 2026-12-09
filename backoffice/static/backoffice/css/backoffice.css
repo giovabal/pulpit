@@ -15,10 +15,11 @@
   overflow-x: auto;
 }
 
+/* Thirteen sections: at 10px a side they fit a 1366px window without scrolling the bar. */
 .bo-subnav-link {
   display: inline-flex;
   align-items: center;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) .625rem;
   font-size: .875rem;
   font-weight: 500;
   color: var(--muted);
@@ -1207,4 +1208,249 @@ tr:hover .bo-detail-btn {
   gap: var(--space-1);
   color: var(--muted);
   font-size: .85em;
+}
+
+/* ── Calibration page ───────────────────────────────────────────────────── */
+
+.bo-calib-scroll {
+  overflow-x: auto;
+}
+
+.bo-calib .bo-table td {
+  vertical-align: top;
+  font-size: .8125rem;
+}
+
+.bo-calib-parameter-name {
+  min-width: 13rem;
+}
+
+.bo-calib-parameter-title {
+  display: block;
+  font-weight: 600;
+  font-size: .875rem;
+}
+
+.bo-calib-source {
+  display: block;
+  margin-top: .25rem;
+  color: var(--muted);
+  font-size: .6875rem;
+  white-space: nowrap;
+}
+
+.bo-calib-source+.bo-calib-source {
+  margin-top: 0;
+}
+
+.bo-calib-value {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.bo-calib-what p,
+.bo-calib-here p {
+  margin: 0 0 .375rem;
+  line-height: 1.5;
+}
+
+.bo-calib-what {
+  min-width: 22rem;
+}
+
+.bo-calib-here {
+  min-width: 16rem;
+}
+
+.bo-calib-depends,
+.bo-calib-checked,
+.bo-calib-detail {
+  color: var(--muted);
+}
+
+.bo-calib-detail {
+  margin-top: .375rem;
+}
+
+.bo-calib-suggested {
+  margin-left: .5rem;
+  font-weight: 600;
+}
+
+.bo-calib-verdict {
+  display: inline-block;
+  padding: .0625rem .5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--hover);
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.bo-calib-verdict--ok {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.bo-calib-verdict--off {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.bo-calib-verdict--note {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.bo-calib-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.bo-calib-legend {
+  float: none;
+  width: auto;
+  margin-bottom: var(--space-2);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.bo-calib-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.bo-calib-option {
+  display: flex;
+  flex-direction: column;
+  gap: .25rem;
+  font-size: .875rem;
+}
+
+.bo-calib-option--check {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.bo-calib-option-label {
+  font-weight: 600;
+}
+
+.bo-calib-more {
+  margin-bottom: var(--space-4);
+  font-size: .875rem;
+}
+
+.bo-calib-more summary {
+  cursor: pointer;
+  color: var(--muted);
+  margin-bottom: var(--space-3);
+}
+
+.bo-calib-log {
+  margin-top: var(--space-5);
+}
+
+.bo-calib-logpane {
+  margin: 0;
+  padding: .75rem 1rem;
+  border-radius: var(--radius);
+  background: #1a1a2e;
+  color: #c8d3f5;
+  font-family: var(--font-mono);
+  font-size: .75rem;
+  line-height: 1.55;
+  max-height: 22rem;
+  overflow-y: scroll;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bo-calib-logpane .line-success {
+  color: #9ece6a;
+}
+
+.bo-calib-logpane .line-warning {
+  color: #e0af68;
+}
+
+.bo-calib-logpane .line-error {
+  color: #f7768e;
+}
+
+.bo-calib-table+.bo-calib-table {
+  margin-top: var(--space-6);
+}
+
+.bo-calib-table .bo-table td {
+  white-space: nowrap;
+}
+
+.bo-calib-row--off td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.bo-calib-row--note td:first-child {
+  box-shadow: inset 3px 0 0 var(--warning-accent);
+}
+
+.bo-calib-run--shown td {
+  background: var(--accent-bg);
+}
+
+.bo-calib-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.bo-calib-actions .bo-btn+.bo-btn {
+  margin-left: var(--space-2);
+}
+
+.bo-calib-option--span {
+  grid-column: span 2;
+}
+
+.bo-calib-save {
+  margin-top: var(--space-6);
+}
+
+.bo-calib-description {
+  max-width: 28rem;
+  color: var(--muted);
+}
+
+.bo-calib-values td {
+  vertical-align: middle;
+}
+
+.bo-calib-value-input {
+  width: 7rem;
+}
+
+.bo-calib-value-input--changed {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.bo-calib-suggested-note {
+  margin-left: .5rem;
+  color: var(--muted);
+}
+
+.bo-calib-save .bo-maint-actions {
+  margin-top: var(--space-4);
+  flex-wrap: wrap;
 }

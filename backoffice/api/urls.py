@@ -1,5 +1,14 @@
 from django.urls import path
 
+from .calibration import (
+    calibration_abort,
+    calibration_detail,
+    calibration_info,
+    calibration_run,
+    calibration_saved,
+    calibration_status,
+    calibrations,
+)
 from .maintenance import (
     check_updates,
     maintenance_info,
@@ -56,6 +65,13 @@ urlpatterns = [
     *router.urls,
     path("project/", ProjectView.as_view(), name="api-project"),
     path("palettes/<str:name>/colors/", palette_colors, name="api-palette-colors"),
+    path("calibration/", calibration_info, name="api-calibration-info"),
+    path("calibration/run/", calibration_run, name="api-calibration-run"),
+    path("calibration/abort/", calibration_abort, name="api-calibration-abort"),
+    path("calibration/status/", calibration_status, name="api-calibration-status"),
+    path("calibration/runs/<int:pk>/", calibration_detail, name="api-calibration-detail"),
+    path("calibration/saved/", calibrations, name="api-calibrations"),
+    path("calibration/saved/<int:pk>/", calibration_saved, name="api-calibration-saved"),
     path("maintenance/", maintenance_info, name="api-maintenance-info"),
     path("maintenance/check-updates/", check_updates, name="api-maintenance-check-updates"),
     path("maintenance/optimize/", maintenance_optimize, name="api-maintenance-optimize"),

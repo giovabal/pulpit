@@ -1119,10 +1119,16 @@ def _modularity_partition(mod_graph: "nx.DiGraph | nx.Graph", label_to_nodes: di
 
 
 def _null_modularities(
-    graph: nx.DiGraph, *, directed: bool, optimiser: str = "leiden"
+    graph: nx.DiGraph,
+    *,
+    directed: bool,
+    optimiser: str = "leiden",
+    samples: int = MODULARITY_NULL_SAMPLES,
+    seed: int = MODULARITY_NULL_SEED,
 ) -> tuple[float | None, list[float]]:
     """The two sides of the modularity significance test: the best modularity ``optimiser`` reaches on ``graph``
-    and on ``MODULARITY_NULL_SAMPLES`` random versions of it.
+    and on ``MODULARITY_NULL_SAMPLES`` random versions of it (``samples`` and ``seed`` are the analysis' own
+    unless ``network.calibration`` runs the test on many graphs with fewer random versions each).
 
     Each random graph keeps every channel's in/out-degree, its mutual and one-way ties, its own weights and how
     it deals them among more and less cited channels (:data:`MODULARITY_NULL_RULE`,
@@ -1137,16 +1143,14 @@ def _null_modularities(
     base = nx.DiGraph()
     base.add_nodes_from(graph.nodes())
     base.add_weighted_edges_from((u, v, float(data.get("weight", 1.0))) for u, v, data in graph.edges(data=True))
-    rng = np.random.default_rng(MODULARITY_NULL_SEED)
+    rng = np.random.default_rng(seed)
 
     def best(tested: nx.DiGraph) -> float:
         if optimiser == "louvain":
             return best_louvain_modularity(tested, runs=MODULARITY_NULL_RUNS)
         return best_modularity(tested, directed=directed, runs=MODULARITY_NULL_RUNS)
 
-    return best(base), [
-        best(rewire_profile_preserving(base, weight="weight", rng=rng)) for _ in range(MODULARITY_NULL_SAMPLES)
-    ]
+    return best(base), [best(rewire_profile_preserving(base, weight="weight", rng=rng)) for _ in range(samples)]
 
 
 #: The keys :func:`_modularity_significance` returns, ``None`` each when the graph cannot be tested.
@@ -1167,6 +1171,8 @@ def _modularity_significance(
     directed: bool,
     cache: "dict[tuple[int, bool, str], tuple[float | None, list[float]]]",
     optimiser: str = "leiden",
+    samples: int = MODULARITY_NULL_SAMPLES,
+    seed: int = MODULARITY_NULL_SEED,
 ) -> dict[str, float | None]:
     """How far a graph's best modularity exceeds what random graphs with the same habits can be made to reach.
 
@@ -1190,7 +1196,7 @@ def _modularity_significance(
     """
     key = (id(graph), directed, optimiser)
     if key not in cache:
-        cache[key] = _null_modularities(graph, directed=directed, optimiser=optimiser)
+        cache[key] = _null_modularities(graph, directed=directed, optimiser=optimiser, samples=samples, seed=seed)
     tested, null = cache[key]
     if tested is None or not null:
         return dict.fromkeys(MODULARITY_SIGNIFICANCE_KEYS)

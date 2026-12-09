@@ -275,8 +275,11 @@ def _draw(
     tested: dict[str, float | None],
     draws: dict[str, dict[str, list[float]]],
 ) -> None:
-    """Fill ``draws[null][statistic]`` with the statistics of ``samples`` random graphs per baseline."""
+    """Fill ``draws[null][statistic]`` with the statistics of ``samples`` random graphs per baseline in ``draws``
+    (a baseline's random stream is seeded by its position among all of them, whichever are drawn)."""
     for index, null in enumerate(NULL_MODELS):
+        if null not in draws:
+            continue
         rng = np.random.default_rng([seed, index])
         for _ in range(samples):
             if null == "configuration":
@@ -304,8 +307,12 @@ def network_significance(
     centrality_keys: list[str],
     samples: int = NETWORK_NULL_SAMPLES,
     seed: int = NETWORK_NULL_SEED,
+    baselines: tuple[str, ...] = NULL_MODELS,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """``{statistic: {baseline: {"mean", "z", "p"} | {"fixed": True}}}`` for the whole-network statistics.
+
+    ``baselines`` are the ones drawn, all three in an analysis (``network.calibration`` tests a graph against the
+    one baseline that keeps what the graph was made with).
 
     ``statistics`` is :func:`network.community_stats.tie_statistics` and ``centralization`` the centralisation
     index the network table reports (passed in so this module needs no import of ``community_stats``).
@@ -319,7 +326,8 @@ def network_significance(
         return {}
     observed = _all_statistics(light, dead, selected_groups, keys, statistics, centralization)
     tested = {key: value for key, value in observed.items() if value is not None}
-    draws: dict[str, dict[str, list[float]]] = {null: {key: [] for key in tested} for null in NULL_MODELS}
+    drawn = [null for null in NULL_MODELS if null in baselines]
+    draws: dict[str, dict[str, list[float]]] = {null: {key: [] for key in tested} for null in drawn}
     # HITS warns when its power iteration stops short; on hundreds of random graphs that would flood the log
     # with warnings about graphs nobody looks at, so they are silenced for the null draws only.
     with _quiet_hits():
@@ -328,7 +336,7 @@ def network_significance(
     result: dict[str, dict[str, dict[str, Any]]] = {}
     for key, value in tested.items():
         per_null: dict[str, dict[str, Any]] = {}
-        for null in NULL_MODELS:
+        for null in drawn:
             if key in FIXED_BY_NULL[null]:
                 per_null[null] = {"fixed": True}
                 continue

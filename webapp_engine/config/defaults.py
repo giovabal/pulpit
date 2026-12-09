@@ -156,6 +156,8 @@ STRUCTURAL_DEFAULTS: dict = {
         "mrqap_permutations": 1000,
         # Event impact: weeks on each side of an event's week.
         "event_window_weeks": 26,
+        # The saved calibration (Manage → Calibration) the form starts on, by name; "" = Pulpit's own values.
+        "calibration": "",
     },
     "layouts": {
         "layouts_2d": [],

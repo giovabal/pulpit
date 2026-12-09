@@ -434,6 +434,24 @@ def run_robustness(
     }
 
 
+def strategy_r_indices(
+    g: nx.DiGraph,
+    strategies: list[str],
+    *,
+    n_random_runs: int,
+    reach_sample: int,
+    rng: np.random.Generator,
+) -> dict[str, dict[str, float]]:
+    """``{strategy: {metric: R}}`` on *g*: the R-index of each attack's residual-size curves, computed as
+    :func:`run_robustness` computes it on the data and on every random graph (no efficiency curve, no null).
+    ``network.calibration`` reads it on graphs without structure and on their own random versions."""
+    indices: dict[str, dict[str, float]] = {}
+    for token in strategies:
+        _, curves = _compute_strategy_curves(g, parse_strategy(token), n_random_runs, reach_sample, rng)
+        indices[parse_strategy(token)] = {metric: r_index(curves[metric]) for metric in _METRICS}
+    return indices
+
+
 # ── private helpers ──────────────────────────────────────────────────────────
 
 
@@ -495,4 +513,5 @@ __all__ = [
     "STATIC_STRATEGIES",
     "STRATEGY_SPECS",
     "run_robustness",
+    "strategy_r_indices",
 ]

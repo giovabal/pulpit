@@ -91,5 +91,9 @@ class ProjectView(StaffRequiredMixin, TemplateView):
     template_name = "backoffice/project.html"
 
 
+class CalibrationView(StaffRequiredMixin, TemplateView):
+    template_name = "backoffice/calibration.html"
+
+
 class MaintenanceView(StaffRequiredMixin, TemplateView):
     template_name = "backoffice/maintenance.html"

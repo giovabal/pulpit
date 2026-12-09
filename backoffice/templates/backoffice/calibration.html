@@ -1,0 +1,229 @@
+{% extends "backoffice/base.html" %}
+{% load static %}
+{% load vstatic %}
+
+{% block bo_heading %}Calibration{% endblock bo_heading %}
+
+{% block bo_content %}
+<div class="bo-maint bo-calib">
+  <div class="bo-panel">
+    <div class="bo-section-header">
+      <h2 class="bo-section-title">Calibration</h2>
+    </div>
+    <p class="bo-maint-intro">
+      Some results of an analysis rest on values fixed in Pulpit's code: how many swaps make a
+      rewired network a random one, how many seeded fits make a reported partition reproducible, how
+      the random networks carry the weights. They were chosen by checking them on one real corpus.
+      A calibration repeats those checks on <strong>this project's network</strong> and says, for each
+      value, whether it holds here. A set of values can then be saved under a name and chosen for an
+      analysis, in the <em>Calibration</em> box of Operations → Structural Analysis. Until one is chosen,
+      analyses use Pulpit's own values.
+      {% if REPOSITORY_URL %}
+      <a href="{{ REPOSITORY_URL }}/blob/main/docs/calibration.md" target="_blank" rel="noopener">How it works</a>.
+      {% endif %}
+    </p>
+  </div>
+
+  <div class="bo-panel">
+    <div class="bo-section-header">
+      <h2 class="bo-section-title">Parameters that can be calibrated</h2>
+    </div>
+    <p class="bo-maint-intro" id="bo-calib-parameters-of">
+      What each value does, why its right size depends on the network, and what the latest calibration
+      found.
+    </p>
+    <div class="bo-calib-scroll">
+      <table class="bo-table bo-calib-parameters">
+        <thead>
+          <tr>
+            <th scope="col">Parameter</th>
+            <th class="bo-th--num" scope="col">Value</th>
+            <th scope="col">What it does</th>
+            <th scope="col">On this network</th>
+          </tr>
+        </thead>
+        <tbody id="bo-calib-parameters">
+          <tr><td colspan="4" class="bo-empty">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="bo-panel">
+    <div class="bo-section-header">
+      <h2 class="bo-section-title">Run a calibration</h2>
+    </div>
+    <p class="bo-maint-intro">
+      Choose what to check. A calibration takes from minutes to hours, depending on the size of the
+      network, the effort and the processors it may use; it runs in the background and can be stopped,
+      keeping the checks it finished. The same run from a terminal:
+      <code>python manage.py calibrate</code>.
+    </p>
+
+    <fieldset class="bo-calib-fieldset">
+      <legend class="bo-calib-legend">Checks</legend>
+      <div id="bo-calib-checks" class="bo-maint-strategies">
+        <p class="bo-empty">Loading…</p>
+      </div>
+    </fieldset>
+
+    <div class="bo-calib-options">
+      <label class="bo-calib-option" for="bo-calib-effort">
+        <span class="bo-calib-option-label">Effort</span>
+        <select id="bo-calib-effort" class="form-select form-select-sm"></select>
+        <span class="bo-maint-hint" id="bo-calib-effort-hint"></span>
+      </label>
+      <label class="bo-calib-option" for="bo-calib-export">
+        <span class="bo-calib-option-label">Network built as in</span>
+        <select id="bo-calib-export" class="form-select form-select-sm"></select>
+        <span class="bo-maint-hint" id="bo-calib-export-hint"></span>
+      </label>
+      <label class="bo-calib-option" for="bo-calib-values">
+        <span class="bo-calib-option-label">Values checked</span>
+        <select id="bo-calib-values" class="form-select form-select-sm"></select>
+        <span class="bo-maint-hint" id="bo-calib-values-hint"></span>
+      </label>
+      <label class="bo-calib-option" for="bo-calib-jobs">
+        <span class="bo-calib-option-label">Worker processes</span>
+        <input id="bo-calib-jobs" class="form-control form-control-sm" type="number" min="1" step="1">
+        <span class="bo-maint-hint" id="bo-calib-jobs-hint"></span>
+      </label>
+    </div>
+
+    <details class="bo-calib-more">
+      <summary>More options for the modularity test</summary>
+      <div class="bo-calib-options">
+        <label class="bo-calib-option" for="bo-calib-classes">
+          <span class="bo-calib-option-label">Other numbers of weight classes to try</span>
+          <input id="bo-calib-classes" class="form-control form-control-sm" type="text" inputmode="numeric"
+                 placeholder="e.g. 1, 3, 8" autocomplete="off">
+          <span class="bo-maint-hint">The number in use is always tested. Each other number repeats the test.</span>
+        </label>
+        <label class="bo-calib-option bo-calib-option--check" for="bo-calib-louvain">
+          <input id="bo-calib-louvain" type="checkbox">
+          <span>Also test with Louvain (slow)</span>
+        </label>
+      </div>
+    </details>
+
+    <div class="bo-maint-actions">
+      <button class="bo-btn" id="bo-calib-run" type="button" disabled>
+        <i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run calibration
+      </button>
+      <button class="bo-btn bo-btn--danger d-none" id="bo-calib-stop" type="button">
+        <i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop
+      </button>
+      <span class="bo-maint-hint" id="bo-calib-state" role="status" aria-live="polite"></span>
+    </div>
+
+    <div id="bo-calib-log-wrap" class="bo-calib-log d-none">
+      <h3 class="bo-maint-result-title">Log</h3>
+      <pre class="bo-calib-logpane" id="bo-calib-log" tabindex="0" aria-label="Calibration log"></pre>
+    </div>
+  </div>
+
+  <div class="bo-panel" id="bo-calib-result-panel">
+    <div class="bo-section-header">
+      <h2 class="bo-section-title" id="bo-calib-result-title">Result</h2>
+    </div>
+    <p class="bo-maint-intro" id="bo-calib-result-of">No calibration has been run on this project yet.</p>
+    <div id="bo-calib-result"></div>
+  </div>
+
+  <div class="bo-panel" id="bo-calib-saved-panel">
+    <div class="bo-section-header">
+      <h2 class="bo-section-title">Saved calibrations</h2>
+    </div>
+    <p class="bo-maint-intro">
+      A calibration is a set of values for the parameters above, saved under a name. Choose it in
+      <a href="{% url 'operations' %}">Operations → Structural Analysis</a>, in the <em>Calibration</em> box,
+      to run an analysis with it in place of Pulpit's own values: the export records its name and its
+      values. To check a saved calibration on the network, choose it under <em>Values checked</em> above.
+    </p>
+    <div class="bo-calib-scroll">
+      <table class="bo-table">
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Description</th>
+            <th scope="col">What it sets</th>
+            <th scope="col">Values from</th>
+            <th scope="col"><span class="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="bo-calib-saved">
+          <tr><td colspan="5" class="bo-empty">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <form id="bo-calib-save" class="bo-calib-save" novalidate>
+      <h3 class="bo-maint-result-title" id="bo-calib-save-title">Save a calibration</h3>
+      <div class="bo-calib-options">
+        <label class="bo-calib-option" for="bo-calib-name">
+          <span class="bo-calib-option-label">Name</span>
+          <input id="bo-calib-name" class="form-control form-control-sm" type="text" maxlength="80" required
+                 autocomplete="off" placeholder="e.g. Corpus of spring 2026">
+          <span class="bo-maint-hint">What you will choose it by in Structural Analysis.</span>
+        </label>
+        <label class="bo-calib-option bo-calib-option--span" for="bo-calib-description">
+          <span class="bo-calib-option-label">Description</span>
+          <textarea id="bo-calib-description" class="form-control form-control-sm" rows="2"
+                    placeholder="What it was checked on, and why these values"></textarea>
+        </label>
+      </div>
+      <div class="bo-calib-scroll">
+        <table class="bo-table bo-calib-values">
+          <thead>
+            <tr>
+              <th scope="col">Parameter</th>
+              <th class="bo-th--num" scope="col">Pulpit's value</th>
+              <th scope="col" id="bo-calib-shown-heading">Result shown</th>
+              <th scope="col">Value to save</th>
+            </tr>
+          </thead>
+          <tbody id="bo-calib-save-values"></tbody>
+        </table>
+      </div>
+      <div class="bo-maint-actions">
+        <button class="bo-btn" id="bo-calib-save-button" type="submit">
+          <i class="bi bi-bookmark-plus me-1" aria-hidden="true"></i>Save calibration
+        </button>
+        <button class="bo-btn" id="bo-calib-save-take" type="button">Take the values of the result shown</button>
+        <button class="bo-btn bo-btn--ghost d-none" id="bo-calib-save-cancel" type="button">Cancel</button>
+        <span class="bo-maint-hint" id="bo-calib-save-state" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </div>
+
+  <div class="bo-panel">
+    <div class="bo-section-header">
+      <h2 class="bo-section-title">Calibration runs kept</h2>
+    </div>
+    <div class="bo-calib-scroll">
+      <table class="bo-table">
+        <thead>
+          <tr>
+            <th scope="col">Started</th>
+            <th scope="col">Network</th>
+            <th scope="col">Effort</th>
+            <th scope="col">Checks</th>
+            <th scope="col">State</th>
+            <th scope="col">Parameters</th>
+            <th scope="col"><span class="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="bo-calib-runs">
+          <tr><td colspan="7" class="bo-empty">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock bo_content %}
+
+{% block extra_scripts %}
+{{ block.super }}
+<script src="{% vstatic 'backoffice/js/crud.js' %}"></script>
+<script src="{% vstatic 'backoffice/js/calibration.js' %}"></script>
+{% endblock extra_scripts %}

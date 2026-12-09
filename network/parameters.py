@@ -422,9 +422,15 @@ def collect_fixed_parameters(
     first declaration, with every active scope in ``scopes``. Sections come in
     :data:`SECTION_ORDER` (empty ones omitted); inside a section, rows are grouped by scope and keep
     their declaration order.
+
+    A value a calibration can set (``network.calibration.PARAMETERS``) is listed as the run read it, with
+    Pulpit's own in its note when a calibration set another.
     """
+    from network.calibration import values_by_source  # lazily: it imports the analysis modules
+
     active = set(scopes)
     params = declared_parameters() if declared is None else list(declared)
+    calibrated = values_by_source()
     listed: list[ListedParameter] = []
     position: dict[tuple[str, str], int] = {}
     for param in params:
@@ -438,6 +444,14 @@ def collect_fixed_parameters(
             continue
         position[identity] = len(listed)
         values = {f.name: getattr(param, f.name) for f in fields(FixedParameter)}  # no deep copy of the value
+        if param.source in calibrated:
+            # A value a calibration can set: what the run read, not what the module held when it was imported.
+            in_use, own = calibrated[param.source]
+            values["value"] = in_use
+            if in_use != own:
+                values["note"] = f"Set by the run's calibration; Pulpit's own value is {format_value(own)}. " + (
+                    param.note or ""
+                )
         listed.append(ListedParameter(**values, scopes=(param.scope,)))
     grouped: dict[str, list[tuple[tuple[int, str], int, ListedParameter]]] = {}
     for index, param in enumerate(listed):
@@ -1466,7 +1480,43 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
         topics.append(("Timeline", rows))
     else:
         _off("timeline", "--timeline-step")
+    calibration_rows = _calibration_rows(opts)
+    if calibration_rows:
+        topics.append(("Calibration", calibration_rows))
     return topics, off
+
+
+def _calibration_rows(opts: Any) -> list[Row]:
+    """The calibration the run was made with (``--calibration``) and every value it holds: those of the parts
+    that did not run too, which the fixed parameters below leave out. Empty without one."""
+    name = getattr(opts, "calibration_name", "") or ""
+    if not name:
+        return []
+    from network.calibration import DEFAULTS, PARAMETERS
+
+    values = getattr(opts, "calibration_values", None) or {}
+    description = " ".join((getattr(opts, "calibration_description", "") or "").split())
+    rows: list[Row] = [
+        (
+            "Calibration",
+            name,
+            _code("--calibration"),
+            "A saved set of values for the parameters a calibration checks, read in place of Pulpit's own."
+            + (f" {description}" if description else ""),
+        )
+    ]
+    for parameter in PARAMETERS:
+        value = values.get(parameter.key, DEFAULTS[parameter.key])
+        own = DEFAULTS[parameter.key]
+        rows.append(
+            (
+                parameter.name,
+                format_value(value),
+                "—",
+                "Pulpit's own value." if value == own else f"Pulpit's own value is {format_value(own)}.",
+            )
+        )
+    return rows
 
 
 # ── Document ──────────────────────────────────────────────────────────────────

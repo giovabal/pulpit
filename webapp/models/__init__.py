@@ -17,3 +17,4 @@ from .emoji_models import CustomEmoji, CustomEmojiPack, MessageCustomEmoji, Mess
 from .link_models import Domain, DomainCategory  # NOQA
 from .commenter_models import CommenterReview  # NOQA
 from .history_models import ChannelState, ChannelSubscriberCount, MessageVersion, SimilarChannelList  # NOQA
+from .calibration_models import Calibration, CalibrationRun  # NOQA

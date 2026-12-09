@@ -2,6 +2,7 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 
 from .views import (
+    CalibrationView,
     ChannelsView,
     ChannelUpdateView,
     CommentersManageView,
@@ -33,6 +34,7 @@ urlpatterns = [
     path("users/", UsersView.as_view(), name="users"),
     path("vacancies/", VacanciesManageView.as_view(), name="vacancies"),
     path("project/", ProjectView.as_view(), name="project"),
+    path("calibration/", CalibrationView.as_view(), name="calibration"),
     path("maintenance/", MaintenanceView.as_view(), name="maintenance"),
     path("api/", include("backoffice.api.urls")),
 ]

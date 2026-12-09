@@ -515,14 +515,17 @@ def _group_mixing(
     permutations: int,
     seed: int,
     *,
-    reference_graphs: int = FLOW_REFERENCE_GRAPHS,
+    reference_graphs: int | None = None,
     references: dict[tuple[str, ...], _FlowReference] | None = None,
 ) -> dict[str, Any] | None:
     """The label-mixing payload of one partition group, or ``None`` when it has < 2 labels or no tie.
 
     ``references`` holds the random graphs of the sets of labelled channels already met in this run: two
-    groups labelling the same channels read the same ones.
+    groups labelling the same channels read the same ones. ``reference_graphs`` is
+    :data:`FLOW_REFERENCE_GRAPHS` unless given, read when this runs (a calibration may have set it).
     """
+    if reference_graphs is None:
+        reference_graphs = FLOW_REFERENCE_GRAPHS
     nodes = sorted(node_labels)
     label_ids = sorted({node_labels[n] for n in nodes}, key=lambda pk: (label_names.get(pk, ""), pk))
     if len(label_ids) < 2:
@@ -755,9 +758,11 @@ def compute_label_mixing(
     *,
     permutations: int = LABEL_PERMUTATIONS,
     seed: int = LABEL_MIXING_SEED,
-    reference_graphs: int = FLOW_REFERENCE_GRAPHS,
+    reference_graphs: int | None = None,
+    only_group: int | None = None,
 ) -> dict[str, Any]:
-    """Homophily statistics and label flow matrices of every partition label group (module docstring).
+    """Homophily statistics and label flow matrices of every partition label group (module docstring), or of
+    the one group ``only_group`` names (its id).
 
     Labels are the window-resolved ones ``build_graph`` writes to ``node["data"]["group_partitions"]``
     for every partition group, so no ``LABELGROUP<id>`` strategy needs to be selected. Returns
@@ -766,6 +771,8 @@ def compute_label_mixing(
     """
     from webapp.models import Label
 
+    if reference_graphs is None:
+        reference_graphs = FLOW_REFERENCE_GRAPHS  # read now: a calibration may have set it for this run
     empty = {"permutations": permutations, "reference_graphs": reference_graphs, "groups": []}
     dead = dead_leaf_ids(graph)
     observed = {n for n in graph if n not in dead}
@@ -782,7 +789,7 @@ def compute_label_mixing(
     references: dict[tuple[str, ...], _FlowReference] = {}
     for group_id, group_name in _partition_groups():
         node_labels = per_group.get(group_id)
-        if not node_labels:
+        if not node_labels or (only_group is not None and group_id != only_group):
             continue
         payload = _group_mixing(
             graph,

@@ -153,6 +153,14 @@ class BackofficePageTests(TestCase):
     def test_domains_page(self):
         self._check("domains")
 
+    def test_calibration_page(self):
+        self._check("calibration")
+        resp = self.client.get("/manage/calibration/")
+        self.assertContains(resp, "Parameters that can be calibrated")
+        self.assertContains(resp, "backoffice/js/calibration.js")
+        # Every page of the section links to it.
+        self.assertContains(self.client.get(reverse("backoffice:channels")), 'href="/manage/calibration/"')
+
 
 # ---------------------------------------------------------------------------
 # Helpers shared by API tests
@@ -1492,3 +1500,315 @@ class DomainViewSetTests(_ApiTestCase):
         self.assertEqual(self.jdelete(_api(f"domain-categories/{category['id']}/")).status_code, 204)
         site.refresh_from_db()
         self.assertIsNone(site.category)
+
+
+# ---------------------------------------------------------------------------
+# backoffice/api/calibration — catalogue, launch, log, kept runs (checks tested in network.tests_calibration)
+# ---------------------------------------------------------------------------
+
+
+class CalibrationApiTests(_ApiTestCase):
+    IDLE = {"status": "idle", "start_time": None, "end_time": None, "args": [], "exit_code": None, "pid": None}
+    RUNNING = {**IDLE, "status": "running", "start_time": "2026-12-01T10:00:00+00:00", "pid": 4321}
+
+    def setUp(self):
+        from django.utils import timezone
+
+        from network import calibration
+        from webapp.models import Calibration, CalibrationRun
+
+        self.CalibrationRun = CalibrationRun
+        self.Calibration = Calibration
+        self.defaults = dict(calibration.DEFAULTS)
+        self.payload = {
+            "version": 1,
+            "graph": {"nodes": 40, "ties": 220, "mutual_share": 0.3, "dead_leaves": 0},
+            "seconds": 12.5,
+            "checks": {
+                "fits": {
+                    "rows": [
+                        {
+                            "label": "Leiden",
+                            "verdict": "holds",
+                            "rows": [
+                                {"fits": 100, "multiple": 1.0, "ari": 0.97, "ari_settled": 1.0, "found_best": 0.5}
+                            ],
+                        }
+                    ]
+                }
+            },
+            "parameters": [
+                {"key": "leiden_runs", "name": "Leiden: seeded fits", "value": 100, "verdict": "holds", "detail": "ok"},
+                {
+                    "key": "swaps",
+                    "name": "Swap attempts per tie",
+                    "value": 10,
+                    "verdict": "raise",
+                    "suggested": 20,
+                    "detail": "low",
+                },
+            ],
+            "tests": [],
+            "skipped": {},
+        }
+        self.run_row = CalibrationRun.objects.create(
+            started=timezone.now(),
+            finished=timezone.now(),
+            status=CalibrationRun.DONE,
+            effort="quick",
+            checks=["fits"],
+            options={"like_export": None},
+            payload=self.payload,
+        )
+
+    def _status(self, state):
+        return mock.patch("runner.tasks.get_status", return_value=state)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_info_lists_the_parameters_and_the_latest_result(self):
+        from network import calibration
+
+        with self._status(self.IDLE):
+            body = self.jget(_api("calibration/")).json()
+        self.assertEqual([p["key"] for p in body["parameters"]], [p.key for p in calibration.PARAMETERS])
+        self.assertTrue(all(p["function"] and p["depends"] and p["value"] for p in body["parameters"]))
+        self.assertEqual([c["key"] for c in body["checks"]], list(calibration.ALL_CHECKS))
+        self.assertEqual([e["key"] for e in body["efforts"]], ["quick", "standard", "thorough"])
+        self.assertGreaterEqual(body["max_jobs"], body["default_jobs"])
+        self.assertEqual(body["task"]["status"], "idle")
+        latest = body["latest"]
+        self.assertEqual(
+            (latest["id"], latest["status"], latest["network"][:11]), (self.run_row.pk, "done", "40 channels")
+        )
+        self.assertEqual(latest["summary"], {"holds": 1, "off": 1, "unclear": 0})
+        self.assertEqual([t["key"] for t in latest["tables"]], ["fits"])
+        self.assertEqual(latest["tables"][0]["verdicts"], ["holds"])
+        self.assertEqual([r["id"] for r in body["runs"]], [self.run_row.pk])
+        self.assertNotIn("tables", body["runs"][0])
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_info_lists_the_exports_whose_options_can_be_taken(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)), self._status(self.IDLE):
+            for name, created in (("older", "2026-01-01"), ("newer", "2026-02-01"), ("staging.tmp", "2026-03-01")):
+                export = Path(folder) / "exports" / name
+                export.mkdir(parents=True)
+                summary = {"created_at": created, "nodes": 5, "edges": 9}
+                summary["options"] = {
+                    "edge_weight_strategy": "TOTAL",
+                    "measures": "PAGERANK",
+                    "draw_dead_leaves": False,
+                }
+                (export / "summary.json").write_text(json.dumps(summary))
+            exports = self.jget(_api("calibration/")).json()["exports"]
+        self.assertEqual([e["name"] for e in exports], ["newer", "older"])
+        self.assertEqual(exports[0]["options"], {"edge_weight_strategy": "TOTAL"})  # the graph-shaping ones, set
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_run_launches_the_command(self):
+        with mock.patch("runner.tasks.launch") as launch, self._status(self.RUNNING):
+            resp = self.jpost(
+                _api("calibration/run/"),
+                {
+                    "checks": ["fits", "rewiring"],
+                    "effort": "quick",
+                    "jobs": 1,
+                    "weight_classes": "8, 3",
+                    "like_export": "",
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        launch.assert_called_once_with(
+            "calibrate", ["--checks", "rewiring,fits", "--effort", "quick", "--jobs", "1", "--weight-classes", "3,8"]
+        )
+        self.assertEqual(resp.json()["task"]["status"], "running")
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_run_refuses_what_the_command_does_not_name(self):
+        bad = [
+            {"checks": []},
+            {"checks": ["fits", "--settings=evil"]},
+            {"checks": "fits"},
+            {"checks": ["fits"], "effort": "--pythonpath"},
+            {"checks": ["fits"], "jobs": 0},
+            {"checks": ["fits"], "jobs": "many"},
+            {"checks": ["fits"], "like_export": "../../etc"},
+            {"checks": ["fits"], "like_export": "missing"},
+            {"checks": ["fits"], "optimisers": ["leiden", "--settings"]},
+            {"checks": ["fits"], "weight_classes": "3,-x"},
+            {"checks": ["fits"], "weight_classes": "0"},
+        ]
+        with mock.patch("runner.tasks.launch") as launch:
+            for body in bad:
+                with self.subTest(body=body):
+                    self.assertEqual(self.jpost(_api("calibration/run/"), body).status_code, 400)
+        launch.assert_not_called()
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_run_returns_409_while_one_runs(self):
+        with mock.patch("runner.tasks.launch", side_effect=RuntimeError("running")):
+            resp = self.jpost(_api("calibration/run/"), {"checks": ["fits"]})
+        self.assertEqual(resp.status_code, 409)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_status_returns_the_new_log_lines(self):
+        lines = [{"text": "Create graph", "cls": ""}]
+        with self._status(self.RUNNING), mock.patch("runner.tasks.get_log_lines", return_value=(lines, 42)) as read:
+            body = self.jget(_api("calibration/status/?offset=7&since=then")).json()
+        read.assert_called_once_with("calibrate", 7, since="then")
+        self.assertEqual((body["status"], body["lines"], body["next_offset"]), ("running", lines, 42))
+        self.assertEqual(self.jget(_api("calibration/status/?offset=x")).status_code, 400)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_abort_stops_the_task(self):
+        with mock.patch("runner.tasks.abort", return_value=True) as abort:
+            self.assertEqual(self.jpost(_api("calibration/abort/"), {}).json(), {"sent": True})
+        abort.assert_called_once_with("calibrate")
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_kept_run_is_shown_and_deleted(self):
+        with self._status(self.IDLE):
+            body = self.jget(_api(f"calibration/runs/{self.run_row.pk}/")).json()
+            self.assertEqual(body["parameters"], self.payload["parameters"])
+            self.assertEqual(self.jget(_api("calibration/runs/99999/")).status_code, 404)
+            self.assertEqual(self.jdelete(_api(f"calibration/runs/{self.run_row.pk}/")).status_code, 204)
+        self.assertFalse(self.CalibrationRun.objects.exists())
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_run_kept_by_another_version_shows_its_conclusions_only(self):
+        self.CalibrationRun.objects.filter(pk=self.run_row.pk).update(payload={**self.payload, "version": 0})
+        with self._status(self.IDLE):
+            body = self.jget(_api(f"calibration/runs/{self.run_row.pk}/")).json()
+        self.assertEqual((body["tables"], body["outdated"]), ([], True))
+        self.assertEqual(len(body["parameters"]), 2)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_the_running_run_is_not_deleted(self):
+        self.CalibrationRun.objects.filter(pk=self.run_row.pk).update(status=self.CalibrationRun.RUNNING)
+        with self._status(self.RUNNING):
+            self.assertEqual(self.jdelete(_api(f"calibration/runs/{self.run_row.pk}/")).status_code, 409)
+        self.assertTrue(self.CalibrationRun.objects.exists())
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_run_left_running_by_a_killed_process_reads_as_interrupted(self):
+        from django.utils import timezone
+
+        stale = timezone.now() - datetime.timedelta(hours=2)
+        self.CalibrationRun.objects.filter(pk=self.run_row.pk).update(
+            status=self.CalibrationRun.RUNNING, _updated=stale
+        )
+        with self._status(self.IDLE):
+            self.assertEqual(self.jget(_api("calibration/")).json()["latest"]["status"], "interrupted")
+        with self._status(self.RUNNING):  # the task is alive: it is the one running
+            self.assertEqual(self.jget(_api("calibration/")).json()["latest"]["status"], "running")
+
+    @override_settings(WEB_ACCESS="OPEN")
+    def test_staff_only_when_access_is_restricted(self):
+        # The access middleware sends an anonymous visitor to the login page before any view runs.
+        with mock.patch("runner.tasks.launch") as launch:
+            self.assertIn(self.jget(_api("calibration/")).status_code, (302, 401, 403))
+            self.assertIn(self.jpost(_api("calibration/run/"), {"checks": ["fits"]}).status_code, (302, 401, 403))
+            self.assertEqual(self.client.get("/manage/calibration/").status_code, 302)
+        launch.assert_not_called()
+
+    # ── Saved calibrations ──────────────────────────────────────────────────
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_info_carries_what_a_calibration_is_saved_from(self):
+        self.Calibration.objects.create(name="Spring", description="d", values={"swaps": 20}, run=self.run_row)
+        with self._status(self.IDLE):
+            body = self.jget(_api("calibration/")).json()
+        self.assertEqual(body["defaults"], self.defaults)
+        self.assertEqual(body["latest"]["proposed"], {**self.defaults, "swaps": 20})  # the suggested value
+        self.assertEqual([p["default"] for p in body["parameters"]], list(self.defaults.values()))
+        self.assertTrue(all(p["minimum"] == 1 and p["maximum"] >= 50 for p in body["parameters"]))
+        (saved,) = body["saved"]
+        self.assertEqual((saved["name"], saved["description"], saved["run"]), ("Spring", "d", self.run_row.pk))
+        self.assertEqual(saved["values"], {**self.defaults, "swaps": 20})
+        self.assertEqual(saved["summary"], "Swap attempts per tie 20 (Pulpit's: 10)")
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_calibration_is_saved_with_a_name_and_a_description(self):
+        resp = self.jpost(
+            _api("calibration/saved/"),
+            {
+                "name": "  Spring   corpus ",
+                "description": " Checked in May. ",
+                "values": {"reciprocal_swaps": "100"},
+                "run": self.run_row.pk,
+            },
+        )
+        self.assertEqual(resp.status_code, 201)
+        row = self.Calibration.objects.get()
+        self.assertEqual((row.name, row.description, row.run_id), ("Spring corpus", "Checked in May.", self.run_row.pk))
+        self.assertEqual(row.values, {**self.defaults, "reciprocal_swaps": 100})  # every parameter, as numbers
+        self.assertEqual(resp.json()["summary"], "Swap attempts per tie, reciprocity kept 100 (Pulpit's: 50)")
+        self.assertEqual([c["name"] for c in self.jget(_api("calibration/saved/")).json()], ["Spring corpus"])
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_calibration_that_cannot_be_used_is_refused(self):
+        self.Calibration.objects.create(name="Taken", values={})
+        for body, message in (
+            ({"values": {}}, "needs a name"),
+            ({"name": "   "}, "needs a name"),
+            ({"name": "-x"}, "cannot begin with a dash"),
+            ({"name": "a" * 81}, "too long"),
+            ({"name": "Taken"}, "already saved"),
+            ({"name": "New", "values": {"swaps": 0}}, "between 1 and 10000"),
+            ({"name": "New", "values": {"other": 3}}, "Unknown parameter"),
+            ({"name": "New", "values": "10"}, "given per parameter"),
+            ({"name": "New", "run": 99999}, "does not exist"),
+            ({"name": "New", "description": 3}, "description is a text"),
+        ):
+            with self.subTest(body=body):
+                resp = self.jpost(_api("calibration/saved/"), body)
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn(message, resp.json()["detail"])
+        self.assertEqual(self.Calibration.objects.count(), 1)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_saved_calibration_is_changed_and_deleted(self):
+        row = self.Calibration.objects.create(name="Spring", description="d", values={"swaps": 20})
+        other = self.Calibration.objects.create(name="Autumn", values={})
+        url = _api(f"calibration/saved/{row.pk}/")
+        # Only what is sent changes.
+        self.assertEqual(self.jpatch(url, {"description": "new"}).status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual((row.name, row.description, row.values["swaps"]), ("Spring", "new", 20))
+        self.assertEqual(self.jpatch(url, {"name": "Spring", "values": {"swaps": 30}}).status_code, 200)  # its own name
+        row.refresh_from_db()
+        self.assertEqual(row.values, {**self.defaults, "swaps": 30})
+        self.assertEqual(self.jpatch(url, {"name": "Autumn"}).status_code, 400)
+        self.assertEqual(self.jpatch(url, {"values": {"swaps": -1}}).status_code, 400)
+        self.assertEqual(self.jpatch(_api("calibration/saved/99999/"), {"name": "x"}).status_code, 404)
+        self.assertEqual(self.jdelete(url).status_code, 204)
+        self.assertEqual(list(self.Calibration.objects.values_list("pk", flat=True)), [other.pk])
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_deleting_a_run_keeps_the_calibration_saved_from_it(self):
+        row = self.Calibration.objects.create(name="Spring", values={"swaps": 20}, run=self.run_row)
+        with self._status(self.IDLE):
+            self.assertEqual(self.jdelete(_api(f"calibration/runs/{self.run_row.pk}/")).status_code, 204)
+        row.refresh_from_db()
+        self.assertIsNone(row.run)
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_run_checks_a_saved_calibrations_values(self):
+        self.Calibration.objects.create(name="Spring corpus", values={"swaps": 20})
+        with mock.patch("runner.tasks.launch") as launch, self._status(self.RUNNING):
+            resp = self.jpost(_api("calibration/run/"), {"checks": ["rewiring"], "calibration": "Spring corpus"})
+            self.assertEqual(resp.status_code, 200)
+            launch.assert_called_once_with(
+                "calibrate", ["--checks", "rewiring", "--effort", "standard", "--calibration", "Spring corpus"]
+            )
+            for unknown in ("Autumn", "--settings=x", ["Spring corpus"]):
+                resp = self.jpost(_api("calibration/run/"), {"checks": ["rewiring"], "calibration": unknown})
+                self.assertEqual(resp.status_code, 400)
+        launch.assert_called_once()
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_values_kept_by_another_version_fall_back_to_pulpits_own(self):
+        self.Calibration.objects.create(name="Old", values={"renamed_parameter": 3})
+        self.assertEqual(self.jget(_api("calibration/saved/")).json()[0]["values"], self.defaults)

@@ -19,6 +19,7 @@ from django.utils import timezone
 from network import (
     activity_layer,
     audience_layer,
+    calibration,
     community,
     community_stats,
     coordination,
@@ -49,7 +50,7 @@ from network.tokens import split_tokens
 from network.utils import MESSAGE_SPAN_KEY, GraphData
 from runner.tmp_dir import LockHeldError, export_in_progress
 from webapp import scoring
-from webapp.models import Channel, ChannelLabel, Label, Message, Project
+from webapp.models import Calibration, Channel, ChannelLabel, Label, Message, Project
 from webapp.utils.channel_types import VALID_CHANNEL_TYPES
 from webapp.utils.colors import is_known_palette
 from webapp_engine.command_logging import styled_warning_logs
@@ -555,6 +556,12 @@ class ResolvedOptions:
 
     timeline_window: int | None = None
 
+    # The saved calibration the run reads its fixed values from (--calibration): its name, its description, and
+    # a value for every parameter a calibration checks. All empty = Pulpit's own values.
+    calibration_name: str = ""
+    calibration_description: str = ""
+    calibration_values: dict[str, int] = field(default_factory=dict)
+
     # Export naming
     export_name: str = ""
 
@@ -573,6 +580,28 @@ class ResolvedOptions:
     @property
     def do_coordination(self) -> bool:
         return self.do_coordination_2d or self.do_coordination_3d
+
+    def graph_arguments(self) -> dict[str, Any]:
+        """What every graph of the run is built with, the dates aside: the ``build_graph`` arguments of the
+        full-range graph and of each period's (``calibrate`` builds the graph it checks with the same ones)."""
+        return {
+            "draw_dead_leaves": self.draw_dead_leaves,
+            "dead_leaves_color": self.dead_leaves_color,
+            "channel_types": self.channel_types,
+            "filter_labels": self.filter_labels or None,
+            "edge_weight_strategy": self.edge_weight_strategy,
+            "include_mentions": self.include_mentions,
+            "include_self_references": self.include_self_references,
+            "include_lost": self.include_lost,
+            "include_private": self.include_private,
+            "environment_depth": self.environment_depth,
+            "include_near_copies": self.include_near_copies,
+            "near_copy_threshold": self.near_copy_threshold,
+            "near_copy_min_tokens": self.near_copy_min_tokens,
+            "near_copy_shingle_size": self.near_copy_shingle_size,
+            "include_image_copies": self.include_image_copies,
+            "image_copy_distance": self.image_copy_distance,
+        }
 
     def to_options_dict(self) -> dict[str, Any]:
         """Compatibility shim: ``_run_period_export`` still takes a plain dict."""
@@ -611,6 +640,7 @@ class ResolvedOptions:
             "diffusion_window": self.diffusion_window,
             "leiden_cpm_resolution": self.leiden_cpm_resolution,
             "community_backbone_alpha": self.community_backbone_alpha,
+            "calibration": self.calibration_name or None,
             "community_distribution_threshold": self.community_distribution_threshold,
             "vacancy_months_before": self.vacancy_months_before,
             "vacancy_months_after": self.vacancy_months_after,
@@ -1575,6 +1605,18 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument(
+            "--calibration",
+            dest="calibration",
+            default=None,
+            metavar="NAME",
+            help=(
+                "Run with the values of a saved calibration (Manage → Calibration) in place of Pulpit's own, for the "
+                "parameters a calibration checks: the swap attempts of the random networks, the weight classes of "
+                "mutual ties, the seeded fits of Leiden and Louvain, the reference graphs of the label flows. "
+                "PARAMETERS.md and summary.json record it. Without it, Pulpit's own values. See docs/calibration.md."
+            ),
+        )
+        parser.add_argument(
             "--name",
             dest="name",
             default="",
@@ -1584,6 +1626,25 @@ class Command(BaseCommand):
                 "Name is slug-sanitized (alphanumeric, hyphens, underscores)."
             ),
         )
+
+    @staticmethod
+    def _resolve_calibration(raw: "str | None") -> tuple[str, str, dict[str, int]]:
+        """``--calibration``: the saved calibration's name, description and checked values; all empty without one."""
+        name = (raw or "").strip()
+        if not name:
+            return "", "", {}
+        try:
+            saved = Calibration.objects.get(name=name)
+        except Calibration.DoesNotExist:
+            known = ", ".join(f"'{other}'" for other in Calibration.objects.values_list("name", flat=True)) or "none"
+            raise CommandError(
+                f"--calibration: there is no saved calibration named '{name}' (saved: {known}). "
+                "Save one in Manage → Calibration."
+            ) from None
+        try:
+            return saved.name, saved.description, calibration.clean_values(saved.values)
+        except ValueError as exc:
+            raise CommandError(f"--calibration '{name}': {exc}") from exc
 
     def _resolve_environment_depth(self, raw: "int | None") -> "int | None":
         """Normalise --environment-depth: ``None``/``0`` = off; deeper than anything registered is clamped with a warning."""
@@ -2246,24 +2307,7 @@ class Command(BaseCommand):
         exports always agree."""
         try:
             graph, _, _, _ = graph_builder.build_graph(
-                draw_dead_leaves=opts.draw_dead_leaves,
-                dead_leaves_color=opts.dead_leaves_color,
-                start_date=period.start,
-                end_date=period.end,
-                channel_types=opts.channel_types,
-                filter_labels=opts.filter_labels or None,
-                edge_weight_strategy=opts.edge_weight_strategy,
-                include_mentions=opts.include_mentions,
-                include_self_references=opts.include_self_references,
-                include_lost=opts.include_lost,
-                include_private=opts.include_private,
-                environment_depth=opts.environment_depth,
-                include_near_copies=opts.include_near_copies,
-                near_copy_threshold=opts.near_copy_threshold,
-                near_copy_min_tokens=opts.near_copy_min_tokens,
-                near_copy_shingle_size=opts.near_copy_shingle_size,
-                include_image_copies=opts.include_image_copies,
-                image_copy_distance=opts.image_copy_distance,
+                start_date=period.start, end_date=period.end, **opts.graph_arguments()
             )
         except ValueError:
             return None  # a period without relationships — no slice, matching the period loop's skip
@@ -3014,6 +3058,9 @@ class Command(BaseCommand):
         community_palette = raw_palette
         community_palette_reversed = _o("community_palette_reversed", reversed_default)
 
+        calibration_name, calibration_description, calibration_values = self._resolve_calibration(
+            options.get("calibration")
+        )
         return ResolvedOptions(
             do_graph=_o("graph", False),
             do_3dgraph=_o("graph_3d", False),
@@ -3098,6 +3145,9 @@ class Command(BaseCommand):
             coordination_window=coordination_window,
             coordination_min_events=coordination_min_events,
             export_name=export_name,
+            calibration_name=calibration_name,
+            calibration_description=calibration_description,
+            calibration_values=calibration_values,
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -3147,6 +3197,14 @@ class Command(BaseCommand):
             )
             return
 
+        # The values of the run's calibration stand in for Pulpit's own from here to the end of the run (the
+        # modules read them when they compute), and are put back when handle() ends.
+        if opts.calibration_name:
+            self._held.enter_context(calibration.applied(opts.calibration_values))
+            self.stdout.write(
+                f"Calibration '{opts.calibration_name}': {calibration.describe(opts.calibration_values)}."
+            )
+
         # exports/<name>.tmp/ and .old/ belong to this run until it ends: Maintenance → Temporary
         # files keeps them, and a second run of the same name stops here instead of trampling them.
         try:
@@ -3160,24 +3218,7 @@ class Command(BaseCommand):
         self.stdout.flush()
         try:
             graph, channel_dict, edge_list, channel_qs = graph_builder.build_graph(
-                draw_dead_leaves=opts.draw_dead_leaves,
-                dead_leaves_color=opts.dead_leaves_color,
-                start_date=opts.start_date,
-                end_date=opts.end_date,
-                channel_types=opts.channel_types,
-                filter_labels=opts.filter_labels or None,
-                edge_weight_strategy=opts.edge_weight_strategy,
-                include_mentions=opts.include_mentions,
-                include_self_references=opts.include_self_references,
-                include_lost=opts.include_lost,
-                include_private=opts.include_private,
-                environment_depth=opts.environment_depth,
-                include_near_copies=opts.include_near_copies,
-                near_copy_threshold=opts.near_copy_threshold,
-                near_copy_min_tokens=opts.near_copy_min_tokens,
-                near_copy_shingle_size=opts.near_copy_shingle_size,
-                include_image_copies=opts.include_image_copies,
-                image_copy_distance=opts.image_copy_distance,
+                start_date=opts.start_date, end_date=opts.end_date, **opts.graph_arguments()
             )
         except ValueError as e:
             raise CommandError(str(e)) from e
@@ -4093,6 +4134,15 @@ class Command(BaseCommand):
             ),
             project_author=project.author,
             project_description=project.description,
+            calibration=(
+                {
+                    "name": opts.calibration_name,
+                    "description": opts.calibration_description,
+                    "values": opts.calibration_values,
+                }
+                if opts.calibration_name
+                else None
+            ),
         )
         # Last, once every page and summary.json exist: the landing page, the navigation and the data dictionary
         # are built from the files on disk, then one search-engine / crawler policy covers the whole folder.

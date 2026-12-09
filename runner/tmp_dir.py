@@ -307,8 +307,11 @@ def _blockers(root: Path, active_crawl_entries: list[str]) -> list[str]:
 
     blockers = [
         f"{TASK_DEFINITIONS[name]['title']} is running in the Operations panel."
-        for name in tasks.TASK_NAMES
+        for name in tasks.PANEL_TASKS
         if tasks.get_status(name)["status"] == "running"
+    ]
+    blockers += [
+        running for name, running in tasks.OTHER_TASKS.items() if tasks.get_status(name)["status"] == "running"
     ]
     panel_crawl = tasks.get_status("crawl_channels")["status"] == "running"
     if active_crawl_entries and not panel_crawl:
