@@ -484,7 +484,7 @@ def size(count: float) -> str:
     """Bytes as ``300 KB``, ``850 MB``, ``6.2 GB`` or ``1.98 TB`` (1 GB = 1024 MB, as the system's own tools
     count)."""
     megabytes = count / 1024**2
-    if megabytes < 1:
+    if round(count / 1024) < 1024:  # by what is written: a total a hair under 1 MB is "1 MB", not "1024 KB"
         return f"{count / 1024:.0f} KB"
     if megabytes < 1000:
         return f"{megabytes:.0f} MB"

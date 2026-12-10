@@ -80,7 +80,8 @@
 
     // An amount of traffic or of disk activity: small ones in KB, where a run's memory never goes.
     function fmtAmount(value) {
-        return value < 1048576 ? Math.round(value / 1024) + " KB" : fmtBytes(value);
+        // By what is written: an amount a hair under 1 MB is "1 MB", not "1024 KB".
+        return Math.round(value / 1024) < 1024 ? Math.round(value / 1024) + " KB" : fmtBytes(value);
     }
 
     // Bytes a second.

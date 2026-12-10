@@ -3370,6 +3370,17 @@ class ResourcesMonitorTests(TestCase):
             "memory 622 MB at most, of the machine's 30.3 GB.",
         )
 
+    def test_sizes_are_told_in_the_unit_they_round_to(self):
+        from runner.resources import size
+
+        mb = 1024**2
+        # A total summed from rates can fall a hair under a round figure: it is still that figure.
+        self.assertEqual(
+            [size(count) for count in (300 * 1024, mb - 600, mb - 0.0001, mb, 850 * mb)],
+            ["300 KB", "1023 KB", "1 MB", "1 MB", "850 MB"],
+        )
+        self.assertEqual([size(count) for count in (6.2 * 1024 * mb, 2029 * 1024 * mb)], ["6.2 GB", "1.98 TB"])
+
     def _counters(self, **interfaces):
         from types import SimpleNamespace
 
