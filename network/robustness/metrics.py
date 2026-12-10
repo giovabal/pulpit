@@ -146,6 +146,35 @@ def attack_curve(
     return curve
 
 
+def reach_draws(G: nx.DiGraph, removal_order: list[Any], reach_sample: int | None, rng: np.random.Generator) -> bool:
+    """Draw from ``rng`` what :func:`attack_curve` draws for ``metric="REACH"`` on this graph and order, and
+    compute nothing: the generator ends in the state the curve would leave it in. Returns whether anything was
+    drawn (nothing is on a graph no larger than the sample).
+
+    It is what lets a curve be computed elsewhere without disturbing the stream every curve shares
+    (``network.robustness.runner``): the generator's state is noted, moved past the curve here, and the curve
+    is later computed from the noted state. It mirrors :func:`attack_curve` and :func:`_reach_size` step by
+    step, and must be kept in step with them.
+    """
+    n0 = G.number_of_nodes()
+    if n0 <= 1 or reach_sample is None or n0 <= reach_sample:
+        return False
+    present = set(G.nodes())
+    remaining = n0
+
+    def step() -> None:
+        if remaining > reach_sample:
+            rng.choice(remaining, size=reach_sample, replace=False)
+
+    step()
+    for nid in removal_order:
+        if nid in present:
+            present.discard(nid)
+            remaining -= 1
+        step()
+    return True
+
+
 def r_index(curve: list[float]) -> float:
     """Robustness ``R = (1/N) · Σ_{q=1..N} S(q)`` (Schneider et al. 2011).
 
@@ -376,5 +405,43 @@ def _reach_size(
         indices = rng.choice(nq, size=sample, replace=False)
         sources = [nodes[i] for i in indices]
         scale = nq / sample
-    pair_total = sum(len(nx.descendants(g, s)) for s in sources)
+    if nq <= REACH_COMPONENTS_MAX_NODES:
+        reached = _reach_counts(g)
+        pair_total = sum(reached[s] for s in sources)
+    else:
+        pair_total = sum(len(nx.descendants(g, s)) for s in sources)
     return (pair_total * scale) / (n0 * (n0 - 1))
+
+
+#: Up to this many nodes the reachable pairs are counted through the strongly connected components
+#: (:func:`_reach_counts`), which keeps one set of bits per component: memory grows with the square of the
+#: node count (about 50 MB here). Beyond it, node by node. The count is the same whole number either way.
+REACH_COMPONENTS_MAX_NODES = 20_000
+
+
+def _reach_counts(g: nx.DiGraph) -> dict[Any, int]:
+    """How many other nodes each node of ``g`` reaches: ``len(nx.descendants(g, node))`` for every node, in
+    one pass instead of one search per node.
+
+    The nodes of a strongly connected component reach the same nodes, and a component reaches its own nodes
+    and whatever the components it points to reach. So the components are taken from the last in the order
+    of the ties to the first, each one's reach kept as a set of bits (a whole number, one bit per node) and
+    joined with a single ``or`` per tie between components. On a few hundred channels a REACH curve costs a
+    tenth of what the searches cost; the numbers are exact, hence identical.
+    """
+    position = {node: i for i, node in enumerate(g)}
+    condensed = nx.condensation(g)
+    reach: dict[int, int] = {}
+    for component in reversed(list(nx.topological_sort(condensed))):
+        bits = 0
+        for node in condensed.nodes[component]["members"]:
+            bits |= 1 << position[node]
+        for successor in condensed.successors(component):
+            bits |= reach[successor]
+        reach[component] = bits
+    counts: dict[Any, int] = {}
+    for component, bits in reach.items():
+        reached = bits.bit_count() - 1
+        for node in condensed.nodes[component]["members"]:
+            counts[node] = reached
+    return counts

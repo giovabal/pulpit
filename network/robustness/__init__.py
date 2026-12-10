@@ -36,7 +36,11 @@ from network.robustness.null_model import (
     z_score,
 )
 from network.robustness.replay import FIXED_PARAMETERS as _REPLAY_FIXED, ban_replay_rows
-from network.robustness.runner import FIXED_PARAMETERS as _RUNNER_FIXED, RobustnessConfig, run_robustness
+from network.robustness.runner import (
+    FIXED_PARAMETERS as _RUNNER_FIXED,
+    RobustnessConfig,
+    run_robustness,
+)
 from network.robustness.scenarios import FIXED_PARAMETERS as _SCENARIOS_FIXED, ban_wave_rows
 
 #: Every value fixed in the robustness package (``PARAMETERS.md``), gathered from its modules.

@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shlex
 import shutil
@@ -22,6 +23,7 @@ from network import (
     robustness as net_robustness,
     site as net_site,
     vacancy_analysis,
+    workers as net_workers,
 )
 from network.tokens import split_tokens
 from runner import tasks
@@ -169,6 +171,11 @@ class OperationsView(View):
             "SA_DOMINANCE_PERMUTATIONS": settings.SA_DOMINANCE_PERMUTATIONS,
             "SA_MRQAP": settings.SA_MRQAP,
             "SA_MRQAP_PERMUTATIONS": settings.SA_MRQAP_PERMUTATIONS,
+            # Worker processes: the saved choice (0 = left to Pulpit), what Pulpit takes then, and the most
+            # this machine has.
+            "SA_JOBS": settings.SA_JOBS,
+            "SA_JOBS_AUTO": net_workers.default_jobs(),
+            "SA_JOBS_MAX": os.cpu_count() or 1,
             "SA_DYADIC_EXPORT": settings.SA_DYADIC_EXPORT,
             "SA_COMMUNITY_DISTRIBUTION_THRESHOLD": settings.SA_COMMUNITY_DISTRIBUTION_THRESHOLD,
             "SA_COMMUNITY_BACKBONE_ALPHA": settings.SA_COMMUNITY_BACKBONE_ALPHA,
@@ -914,6 +921,7 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
         ("value", "dominance_permutations", "--dominance-permutations"),
         ("bool_explicit", "mrqap", "--mrqap", "--no-mrqap"),
         ("value", "mrqap_permutations", "--mrqap-permutations"),
+        ("value", "jobs", "--jobs"),
         ("bool_explicit", "dyadic_export", "--dyadic-export", "--no-dyadic-export"),
         ("bool_explicit", "interest_structural", "--interest-structural", "--no-interest-structural"),
         ("value", "interest_window_days", "--interest-window-days"),
@@ -1045,6 +1053,7 @@ TASK_DEFAULT_SPECS: dict[str, list[tuple]] = {
         ("dominance_permutations", "computation.dominance_permutations", "int"),
         ("mrqap", "outputs.mrqap", "bool"),
         ("mrqap_permutations", "computation.mrqap_permutations", "int"),
+        ("jobs", "computation.jobs", "int"),
         ("dyadic_export", "outputs.dyadic_export", "bool"),
         ("consensus_matrix", "outputs.consensus_matrix", "bool"),
         ("draw_dead_leaves", "outputs.draw_dead_leaves", "bool"),
@@ -1159,6 +1168,14 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
             net_publication.normalise_public_url(post.get("public_url", ""))
         except ValueError as exc:
             raise ValueError(f"Public URL: {exc}") from exc
+        jobs = (post.get("jobs") or "").strip()
+        if jobs:
+            most = os.cpu_count() or 1
+            if not jobs.isdigit() or not 1 <= int(jobs) <= most:
+                raise ValueError(
+                    f"Worker processes: a whole number between 1 and {most}, this machine's processors "
+                    "(empty = left to Pulpit)."
+                )
         measure_tokens = post.getlist("measures") or []
         # The manual label-group partitions (their own fieldset) and the algorithmic strategies are
         # one combined --community-strategies value, so validate them together — a MODULEROLE basis

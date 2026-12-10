@@ -1,0 +1,427 @@
+"""The worker processes of a structural analysis (``network.workers``), and the rule they stand on: an analysis
+writes the same files whatever the number of workers."""
+
+import datetime
+import io
+import json
+import logging
+import os
+import pickle
+import shutil
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import SimpleTestCase, TestCase, override_settings
+
+from network import community, label_mixing, workers
+from network.management.commands.structural_analysis import Command
+from webapp.models import LabelGroup, Message
+from webapp.test_helpers import make_channel, make_label
+
+
+def _swaps_per_edge() -> int:
+    """What a worker reads of a calibrated constant."""
+    from network.robustness import null_model
+
+    return null_model.SWAPS_PER_EDGE
+
+
+def _warn_and_answer(value: int) -> int:
+    logging.disable(logging.NOTSET)  # the test settings silence logging, in a worker of the tests too
+    logging.getLogger("network.tests_workers").warning("a warning from a worker")
+    return value * 2
+
+
+def _fail() -> None:
+    raise ValueError("no such thing")
+
+
+class TaskTests(SimpleTestCase):
+    def test_one_job_computes_here_when_the_result_is_asked_for(self) -> None:
+        done: list[int] = []
+        pool = workers.Workers(1)
+        self.assertFalse(pool.spread)
+        task = pool.submit(lambda value: done.append(value) or value + 1, 41)
+        # Nothing yet: a run in one process computes each thing where it always did.
+        self.assertEqual(done, [])
+        self.assertEqual(task.result(), 42)
+        self.assertEqual(task.result(), 42)
+        self.assertEqual(done, [41])
+        pool.close()  # nothing to stop
+
+    def test_the_libraries_are_told_one_thread_unless_someone_chose(self) -> None:
+        environment = {"OMP_NUM_THREADS": "4"}
+        told = workers.one_thread_each(environment)
+        self.assertEqual(told["OMP_NUM_THREADS"], "4")
+        self.assertEqual({told[name] for name in workers.THREAD_VARIABLES if name != "OMP_NUM_THREADS"}, {"1"})
+        self.assertEqual(set(environment), set(workers.THREAD_VARIABLES))
+
+    def test_half_the_processors_eight_at_most(self) -> None:
+        for processors, jobs in ((1, 1), (2, 1), (4, 2), (24, 8), (None, 1)):
+            with patch("network.workers.os.cpu_count", return_value=processors):
+                self.assertEqual(workers.default_jobs(), jobs, processors)
+
+    def test_a_worker_leaves_when_the_analysis_is_gone(self) -> None:
+        looks = iter([100, 100, 7])  # the third look finds another parent: the analysis has ended
+
+        class Left(Exception):
+            pass
+
+        def leave(code: int) -> None:
+            raise Left(code)
+
+        with (
+            patch("network.workers.time.sleep"),
+            patch("network.workers.os.getppid", lambda: next(looks)),
+            patch("network.workers.os._exit", leave),
+            self.assertRaises(Left),
+        ):
+            workers._leave_with_the_analysis(100)
+
+
+class RealWorkersTests(SimpleTestCase):
+    """Two real worker processes. They are fresh interpreters: what they run is named, never sent."""
+
+    def setUp(self) -> None:
+        self.pool = workers.Workers(2, calibration_values={"swaps": 23})
+        self.addCleanup(self.pool.close)
+
+    def test_the_results_the_calibration_the_warnings_and_the_failures(self) -> None:
+        self.assertTrue(self.pool.spread)
+        tasks = [self.pool.submit(pow, 2, exponent) for exponent in range(6)]
+        self.assertEqual([task.result() for task in tasks], [1, 2, 4, 8, 16, 32])
+        # The run's calibration is set in every worker: its values are module constants of this process only.
+        self.assertEqual(self.pool.submit(_swaps_per_edge).result(), 23)
+        self.assertNotEqual(_swaps_per_edge(), 23)
+        # A worker's warning is said again here, by the analysis' own logging.
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        with self.assertLogs("network.tests_workers", level="WARNING") as logs:
+            self.assertEqual(self.pool.submit(_warn_and_answer, 21).result(), 42)
+        self.assertEqual(logs.output, ["WARNING:network.tests_workers:a warning from a worker"])
+        # What a computation raises is raised where its result is taken.
+        with self.assertRaisesMessage(ValueError, "no such thing"):
+            self.pool.submit(_fail).result()
+
+
+class AsIfApart(workers.Workers):
+    """Workers without processes: a computation is handed out as it would be — named, its arguments copied
+    through ``pickle`` — and computed at once in this process, which has the tests' database."""
+
+    spread = True
+
+    def __init__(self, jobs: int = 1, *, calibration_values: dict | None = None) -> None:
+        super().__init__(1, calibration_values=calibration_values)
+        self.handed: list[str] = []
+
+    def submit(self, function, /, *args, **kwargs) -> workers.Task:
+        self.handed.append(function.__name__)
+        function, args, kwargs = pickle.loads(pickle.dumps((function, args, kwargs)))
+        value = pickle.loads(pickle.dumps(function(*args, **kwargs)))
+        return workers.Task(lambda: value)
+
+
+class DetectionApartTests(TestCase):
+    def test_a_detection_apart_finds_what_the_detection_writes(self) -> None:
+        import networkx as nx
+
+        graph = nx.DiGraph()
+        for group in (range(0, 6), range(6, 12)):
+            for u in group:
+                for v in group:
+                    if u != v:
+                        graph.add_edge(str(u), str(v), weight=1.0, weight_raw=1.0)
+        graph.add_edge("0", "6", weight=0.1, weight_raw=0.1)
+        channel_dict = {node: {"data": {}} for node in graph}
+        instance = community.StrategyInstance("LEIDEN")
+        fit: dict = {}
+        stability = community.AssignmentStability()
+        expected = community.detect(
+            instance, "vaporwave", graph, channel_dict, diagnostics_out=fit, stability_out=stability
+        )
+        found = community.detect_apart(instance, "vaporwave", graph, channel_dict)
+        self.assertEqual((found.community_map, found.palette), expected)
+        self.assertEqual((found.fit, found.stability), (fit, stability))
+        self.assertIsNone(found.confidence)
+        self.assertTrue(community.worth_a_worker("LEIDEN") and community.worth_a_worker("LOUVAIN"))
+        self.assertFalse(community.worth_a_worker("KCORE") or community.worth_a_worker("LABELGROUP3"))
+        # A block model is not handed out whole: its fits are, one by one.
+        self.assertFalse(community.worth_a_worker("SBM") or community.worth_a_worker("SBM_ASSORTATIVE"))
+        self.assertTrue(community.is_sbm_family("SBM") and community.is_sbm_family("sbm_assortative"))
+        # A block model's confidence comes back as a value and is written by the analysis.
+        confidence = {"0": 0.75}
+        sbm = community.StrategyInstance("SBM")
+        community.take_detection(graph, channel_dict, sbm, community.Detection({}, {}, {}, stability, confidence))
+        self.assertEqual(channel_dict["0"]["data"][community.sbm_confidence_key(sbm.key)], 0.75)
+
+
+class BlockModelFitsTests(SimpleTestCase):
+    """The fits of a block model each have a seed of their own: a fit is the same wherever it is made, and a
+    detection reports the same partition whether its fits are made in a row or handed out."""
+
+    def setUp(self) -> None:
+        import importlib.util
+
+        if importlib.util.find_spec("graph_tool") is None:
+            self.skipTest("graph-tool not installed")
+        import networkx as nx
+        import numpy as np
+
+        rng = np.random.default_rng(8)
+        self.graph = nx.DiGraph()
+        self.graph.add_nodes_from(str(i) for i in range(36))
+        while self.graph.number_of_edges() < 260:
+            u, v = (int(x) for x in rng.integers(36, size=2))
+            if u != v and (u % 3 == v % 3 or rng.random() < 0.12):  # three knots and a few ties across
+                self.graph.add_edge(str(u), str(v), weight=1.0, weight_raw=1.0)
+
+    def test_a_fit_does_not_depend_on_the_fits_before_it(self) -> None:
+        model = community.sbm_model(self.graph, "NESTED")
+        in_a_row = [community.sbm_fit(model, index) for index in (0, 1, 2, 3)]
+        alone = community.sbm_fit(model, 3)
+        self.assertEqual(in_a_row[3][0], alone[0])
+        self.assertEqual(in_a_row[3][1].tolist(), alone[1].tolist())
+
+    def test_a_detection_from_handed_out_fits_is_the_detection(self) -> None:
+        with patch.object(community, "SBM_FIT_RESTARTS", 6):
+            for instance in (
+                community.StrategyInstance("SBM", (("mode", "NESTED"),)),
+                community.StrategyInstance("SBM", (("mode", "FLAT"), ("refine", "MCMC"))),
+                community.StrategyInstance("SBM_ASSORTATIVE"),
+            ):
+                channel_dict = {node: {"data": {}} for node in self.graph}
+                fit: dict = {}
+                alone = community.detect(instance, "vaporwave", self.graph, channel_dict, diagnostics_out=fit)
+                pool = AsIfApart()
+                handed = community.hand_out_sbm_fits(pool, instance, self.graph)
+                self.assertEqual(pool.handed, ["sbm_fit"] * 6, instance.token())
+                apart_dict = {node: {"data": {}} for node in self.graph}
+                apart_fit: dict = {}
+                apart = community.detect(
+                    instance, "vaporwave", self.graph, apart_dict, diagnostics_out=apart_fit, sbm_fits=handed
+                )
+                self.assertEqual(apart, alone, instance.token())
+                self.assertEqual(apart_fit, fit, instance.token())
+                self.assertEqual(apart_dict, channel_dict, instance.token())  # the MCMC's confidence too
+                self.assertEqual(fit["runs"], 6)
+
+
+class SameExportTests(TestCase):
+    """The rule: the files of an analysis do not depend on the worker processes."""
+
+    def setUp(self) -> None:
+        group = LabelGroup.objects.filter(is_primary=True).first()
+        if group is not None and not group.is_partition:
+            group.is_partition = True
+            group.save()
+        labels = [make_label("North", color="#FF0000"), make_label("South", color="#0000FF")]
+        channels = [make_channel(telegram_id=1000 + i, label=labels[i % 2], title=f"C{i}") for i in range(8)]
+        n = 1
+        for year in (2023, 2024):
+            day = datetime.datetime(year, 3, 1, tzinfo=datetime.UTC)
+            for i, a in enumerate(channels):
+                for j, b in enumerate(channels):
+                    # Two knots of channels and a few ties across, the second year a little denser.
+                    if i != j and ((i < 4) == (j < 4) or (i + j + year) % 5 == 0):
+                        Message.objects.create(
+                            telegram_id=n, channel=a, date=day + datetime.timedelta(hours=n), forwarded_from=b
+                        )
+                        n += 1
+
+    FLAGS = (
+        "--graph-2d",
+        "--graph-3d",
+        "--layouts-2d",
+        "FA2,KAMADA_KAWAI,CIRCULAR",
+        "--layouts-3d",
+        "FA2,KAMADA_KAWAI,SPECTRAL",
+        "--html",
+        "--csv",
+        "--community-strategies",
+        "LEIDEN,LEIDEN_DIRECTED,SBM(mode=FLAT),SBM_ASSORTATIVE",
+        "--measures",
+        "PAGERANK",
+        "--network-stat-groups",
+        "SIZE,HOMOPHILY",
+        "--robustness",
+        "--robustness-runs",
+        "3",
+        "--robustness-null",
+        "2",
+        "--mrqap",
+        "--mrqap-permutations",
+        "20",
+        "--timeline-step",
+        "year",
+    )
+
+    def _export(self, name: str) -> dict[str, object]:
+        """Run the analysis into a folder of its own and return its data files, read."""
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir)
+        out = io.StringIO()
+        with override_settings(BASE_DIR=Path(tmpdir)):
+            os.symlink(Path(__file__).resolve().parent.parent / "webapp_engine", Path(tmpdir) / "webapp_engine")
+            call_command("structural_analysis", *self.FLAGS, name=name, stdout=out, stderr=io.StringIO())
+        root = Path(tmpdir) / "exports" / name
+        files: dict[str, object] = {"log": [line for line in out.getvalue().splitlines() if "Worker" not in line]}
+        for path in sorted(root.rglob("*")):
+            relative = str(path.relative_to(root))
+            if path.suffix == ".json" and relative != "summary.json":
+                files[relative] = json.loads(path.read_text(encoding="utf-8"))
+            elif path.suffix == ".csv":
+                files[relative] = path.read_text(encoding="utf-8")
+        return files
+
+    def test_the_files_are_those_of_a_run_in_one_process(self) -> None:
+        alone = self._export("alone")
+        pools: list[AsIfApart] = []
+
+        def pool(*args, **kwargs) -> AsIfApart:
+            pools.append(AsIfApart(*args, **kwargs))
+            return pools[-1]
+
+        with patch("network.management.commands.structural_analysis.workers.Workers", pool):
+            apart = self._export("apart")
+        handed = set(pools[0].handed)
+        # Everything that can be handed out was: the detections, the fits of the block models, the maps and an extra layout, the random
+        # networks of the modularity tests and of the label flows, the attack curves of the robustness
+        # analysis, the regression, the activity, and each period of the timeline.
+        self.assertLessEqual(
+            {
+                "detect_apart",
+                "sbm_fit",
+                "map_positions",
+                "map_positions_3d",
+                "circular_positions",
+                "spectral_positions",
+                "_null_modularities",
+                "_flow_reference",
+                "_leaving_reference",
+                "order_curves",
+                "design_and_mrqap",
+                "compute_activity",
+                "export_period_apart",
+            },
+            handed,
+        )
+        self.assertEqual(pools[0].handed.count("export_period_apart"), 2)
+        self.assertEqual(sorted(alone), sorted(apart))
+        self.assertIn("data_2023/channels.json", alone)
+        for name in alone:
+            self.assertEqual(alone[name], apart[name], name)
+
+    def test_the_label_flows_from_handed_out_random_graphs(self) -> None:
+        from network import graph_builder
+
+        graph, *_ = graph_builder.build_graph(channel_types=["CHANNEL"])
+        plain = label_mixing.compute_label_mixing(graph, permutations=50, reference_graphs=5)
+        self.assertTrue(plain["groups"])
+        pool = AsIfApart()
+        handed = label_mixing.hand_out(pool, graph, reference_graphs=5)
+        self.assertEqual(sorted(set(pool.handed)), ["_flow_reference", "_leaving_reference"])
+        self.assertEqual(
+            label_mixing.compute_label_mixing(graph, permutations=50, reference_graphs=5, handed=handed), plain
+        )
+
+
+class RobustnessCurvesTests(SimpleTestCase):
+    """The robustness battery draws everything random itself, in one stream, and lets the curves be computed
+    anywhere: its figures are those of one process."""
+
+    @staticmethod
+    def _graph(nodes: int = 40, ties: int = 220):
+        import networkx as nx
+        import numpy as np
+
+        rng = np.random.default_rng(3)
+        graph = nx.DiGraph()
+        graph.add_nodes_from(str(i) for i in range(nodes))
+        while graph.number_of_edges() < ties:
+            u, v = (str(int(x)) for x in rng.integers(nodes, size=2))
+            if u != v:
+                graph.add_edge(u, v, weight=float(rng.pareto(2.0) + 0.05))
+        return graph
+
+    def test_the_stream_is_moved_past_a_curve_as_the_curve_moves_it(self) -> None:
+        from network.robustness.metrics import attack_curve, reach_draws
+
+        import numpy as np
+
+        graph = self._graph()
+        order = list(graph.nodes())[::-1] + ["not a node"]
+        for sample, draws in ((12, True), (40, False), (500, False), (None, False)):
+            computed, moved = np.random.default_rng(9), np.random.default_rng(9)
+            attack_curve(graph, order, "REACH", reach_sample=sample, rng=computed)
+            self.assertEqual(reach_draws(graph, order, sample, moved), draws, sample)
+            self.assertEqual(computed.bit_generator.state, moved.bit_generator.state, sample)
+
+    def test_reachable_pairs_through_components_are_those_of_a_search_per_node(self) -> None:
+        from network.robustness import metrics
+
+        import networkx as nx
+        import numpy as np
+
+        rng = np.random.default_rng(5)
+        for nodes, ties in ((1, 0), (12, 0), (30, 25), (30, 90), (60, 400)):
+            graph = nx.DiGraph()
+            graph.add_nodes_from(range(nodes))
+            while graph.number_of_edges() < ties:
+                u, v = (int(x) for x in rng.integers(nodes, size=2))
+                graph.add_edge(u, v)  # self-loops and cycles included
+            counts = metrics._reach_counts(graph)
+            self.assertEqual(counts, {node: len(nx.descendants(graph, node)) for node in graph}, (nodes, ties))
+        # The curve is the same number for number, exact or sampled, whichever way the pairs are counted.
+        graph = self._graph()
+        order = list(graph.nodes())
+        for sample in (12, 500):
+            through_components = metrics.attack_curve(
+                graph, order, "REACH", reach_sample=sample, rng=np.random.default_rng(2)
+            )
+            with patch.object(metrics, "REACH_COMPONENTS_MAX_NODES", 0):
+                node_by_node = metrics.attack_curve(
+                    graph, order, "REACH", reach_sample=sample, rng=np.random.default_rng(2)
+                )
+            self.assertEqual(through_components, node_by_node, sample)
+
+    def test_the_battery_with_workers_gives_the_figures_of_one_process(self) -> None:
+        from network.robustness import RobustnessConfig, run_robustness, runner
+
+        graph = self._graph()
+        partitions = {"thirds": {node: int(node) % 3 for node in graph}}
+        # More nodes than the REACH sample (curves that draw), no random strategy (the ban waves draw their
+        # own baseline), an alpha grid: every place the battery draws from its stream.
+        for strategies in (["random", "pagerank"], ["in_strength"]):
+            config = RobustnessConfig(
+                alpha=None, strategies=strategies, n_random_runs=5, n_null=2, reach_sample=12, alpha_grid=[0.5], seed=4
+            )
+            alone_steps: list[str] = []
+            alone = run_robustness(graph, partitions, config, progress=alone_steps.append)
+            pool = AsIfApart()
+            steps: list[str] = []
+            with patch.object(runner, "ORDERS_PER_TASK", 2):  # five orders in three computations
+                apart = run_robustness(graph, partitions, config, progress=steps.append, pool=pool)
+            self.assertEqual(set(pool.handed), {"order_curves"})
+            self.assertEqual(apart, alone)
+            self.assertEqual(steps, alone_steps)
+
+
+class JobsOptionTests(SimpleTestCase):
+    def test_the_number_given_the_saved_default_and_what_pulpit_takes_itself(self) -> None:
+        self.assertEqual(Command._resolve_jobs(3), 3)
+        with override_settings(SA_JOBS=5):
+            self.assertEqual(Command._resolve_jobs(None), 5)
+        # 0 in the saved defaults: left to Pulpit.
+        with override_settings(SA_JOBS=0), patch("network.workers.os.cpu_count", return_value=12):
+            self.assertEqual(Command._resolve_jobs(None), 6)
+        for wrong in (0, -2):
+            with self.assertRaisesMessage(CommandError, "--jobs takes a whole number from 1 up."):
+                Command._resolve_jobs(wrong)
+
+    def test_under_the_tests_an_analysis_runs_in_one_process(self) -> None:
+        from django.conf import settings
+
+        self.assertEqual(settings.SA_JOBS, 1)

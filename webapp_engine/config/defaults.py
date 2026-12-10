@@ -154,6 +154,9 @@ STRUCTURAL_DEFAULTS: dict = {
         "dominance_permutations": 200,
         # MRQAP: channel relabellings per predictor behind each dyadic-regression p-value.
         "mrqap_permutations": 1000,
+        # Worker processes the run's independent computations are handed to (--jobs). 0 = left to
+        # Pulpit: half the processors, eight at most. It changes the time a run takes, never its results.
+        "jobs": 0,
         # Event impact: weeks on each side of an event's week.
         "event_window_weeks": 26,
         # The saved calibration (Manage → Calibration) the form starts on, by name; "" = Pulpit's own values.

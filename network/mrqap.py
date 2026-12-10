@@ -215,6 +215,15 @@ def _ols(design_matrix: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarr
     return beta, t, r2
 
 
+def design_and_mrqap(
+    graph: nx.DiGraph, graph_data: GraphData, *, permutations: int = MRQAP_PERMUTATIONS_DEFAULT
+) -> "tuple[Design | str, dict[str, Any]]":
+    """The design and the regression in one computation, for a worker process (``network.workers``):
+    ``(build_design(…), compute_mrqap(…))``."""
+    design = build_design(graph, graph_data)
+    return design, compute_mrqap(graph, graph_data, permutations=permutations, design=design)
+
+
 def compute_mrqap(
     graph: nx.DiGraph,
     graph_data: GraphData,

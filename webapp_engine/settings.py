@@ -504,6 +504,9 @@ SA_DOMINANCE_MIN_EVENTS = _structural.computation.dominance_min_events
 SA_DOMINANCE_PERMUTATIONS = _structural.computation.dominance_permutations
 SA_MRQAP = _structural.outputs.mrqap
 SA_MRQAP_PERMUTATIONS = _structural.computation.mrqap_permutations
+# Worker processes of an analysis (0 = half the processors, eight at most). One under the test runner: a
+# worker is a process of its own and does not see the tests' in-memory database.
+SA_JOBS = 1 if TESTING else _structural.computation.jobs
 SA_DYADIC_EXPORT = _structural.outputs.dyadic_export
 SA_CONSENSUS_MATRIX = _structural.outputs.consensus_matrix
 # CPM resolution moved into the per-instance community-strategy tokens (v0.25).

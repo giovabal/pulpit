@@ -1153,6 +1153,30 @@ def _null_modularities(
     return best(base), [best(rewire_profile_preserving(base, weight="weight", rng=rng)) for _ in range(samples)]
 
 
+def hand_out_modularity_tests(
+    pool: Any, strategies: list[str], graph: nx.DiGraph, detection_graph: "nx.DiGraph | None" = None
+) -> dict[tuple[int, bool, str], Any]:
+    """Hand the modularity tests of ``strategies`` to the worker processes of ``pool`` (``network.workers``):
+    the ``null_cache`` to give :func:`compute_community_metrics`, holding a task where the result would be.
+
+    A test is about the graph, not about a partition (:func:`_modularity_significance`), so it can start
+    before the detections end; each task is :func:`_null_modularities` as the metrics would call it, on the
+    graph the strategy is reported on and with the same seed. One test per graph, objective and optimiser,
+    as in a run in one process."""
+    tested_graph = graph if detection_graph is None else detection_graph
+    cache: dict[tuple[int, bool, str], Any] = {}
+    for strategy_key in strategies:
+        canonical = canonical_strategy_key(strategy_key)
+        if canonical not in MODULARITY_SIGNIFICANCE_STRATEGIES:
+            continue
+        directed = canonical not in UNDIRECTED_BASIS_STRATEGIES
+        optimiser = "louvain" if canonical == "louvain" else "leiden"
+        key = (id(tested_graph), directed, optimiser)
+        if key not in cache:
+            cache[key] = pool.submit(_null_modularities, tested_graph, directed=directed, optimiser=optimiser)
+    return cache
+
+
 #: The keys :func:`_modularity_significance` returns, ``None`` each when the graph cannot be tested.
 MODULARITY_SIGNIFICANCE_KEYS = (
     "modularity_tested",
@@ -1197,6 +1221,8 @@ def _modularity_significance(
     key = (id(graph), directed, optimiser)
     if key not in cache:
         cache[key] = _null_modularities(graph, directed=directed, optimiser=optimiser, samples=samples, seed=seed)
+    elif not isinstance(cache[key], tuple):
+        cache[key] = cache[key].result()  # handed to a worker process (hand_out_modularity_tests)
     tested, null = cache[key]
     if tested is None or not null:
         return dict.fromkeys(MODULARITY_SIGNIFICANCE_KEYS)
@@ -1485,6 +1511,8 @@ def compute_community_metrics(
     selected_network_groups: "frozenset[str] | None" = None,
     detection_graph: "nx.DiGraph | None" = None,
     environment_depth: int | None = None,
+    null_cache: "dict[tuple[int, bool, str], Any] | None" = None,
+    label_mixing_handed: "Any | None" = None,
 ) -> CommunityTableData:
     """Pre-compute all structural metrics needed for community table outputs.
 
@@ -1543,7 +1571,7 @@ def compute_community_metrics(
     # ── Homophily by label group: assortativity, inbreeding homophily, label flows ──
     label_mixing: dict[str, Any] | None = None
     if _grp("HOMOPHILY"):
-        label_mixing = compute_label_mixing(graph)
+        label_mixing = compute_label_mixing(graph, handed=label_mixing_handed)
         network_summary["homophily"] = [
             {
                 "group": group["group"],
@@ -1576,8 +1604,9 @@ def compute_community_metrics(
     primary_group = (f"labelgroup{primary[0]}", primary[1]) if primary else None
     if status_callback:
         status_callback("network")
-    # Random graphs behind the modularity significance, shared by every strategy reported on the same graph.
-    null_cache: dict[tuple[int, bool, str], tuple[float | None, list[float]]] = {}
+    # Random graphs behind the modularity significance, shared by every strategy reported on the same graph;
+    # the caller's when it handed the tests to worker processes (hand_out_modularity_tests).
+    null_cache = {} if null_cache is None else null_cache
     for strategy_key in strategies:
         strategy_data = communities_data.get(strategy_key)
         if not strategy_data:

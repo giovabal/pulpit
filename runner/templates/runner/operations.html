@@ -918,6 +918,13 @@
                   </label>
                   <input type="number" name="community_backbone_alpha" id="community_backbone_alpha" placeholder="0" value="{{ ad.SA_COMMUNITY_BACKBONE_ALPHA }}" min="0" max="0.99" step="0.01">
                 </div>
+                <div class="ops-param">
+                  <label for="jobs">Worker processes
+                    <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                       title="How many processes the run's independent computations are handed to: the community detections, the layouts, the random networks of the label flows, the attack curves of the robustness analysis, the timeline's periods. More workers make a run shorter and change nothing of its results. Each takes memory: the Resources graphs under the log show how much. Empty = left to Pulpit: half this machine's {{ ad.SA_JOBS_MAX }} processors, eight at most ({{ ad.SA_JOBS_AUTO }} here). 1 = everything in one process."></i>
+                  </label>
+                  <input type="number" name="jobs" id="jobs" placeholder="{{ ad.SA_JOBS_AUTO }}" value="{% if ad.SA_JOBS %}{{ ad.SA_JOBS }}{% endif %}" min="1" max="{{ ad.SA_JOBS_MAX }}" step="1" data-width="sm">
+                </div>
               </div>
             </fieldset>
             <fieldset class="ops-fieldset">
@@ -2346,6 +2353,7 @@ function showToast(msg, type) {
         setVal('enddate',                        opts.enddate   || '');
         if (opts.dead_leaves_color) setVal('dead_leaves_color', opts.dead_leaves_color);
         setVal('fa2_iterations',                 opts.fa2_iterations);
+        setVal('jobs',                           opts.jobs ? opts.jobs : '');
         setVal('community_distribution_threshold', opts.community_distribution_threshold);
         setVal('community_backbone_alpha',       opts.community_backbone_alpha != null ? opts.community_backbone_alpha : '');
         // A calibration saved since, renamed or deleted is not among the choices: Pulpit's own values then.

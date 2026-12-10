@@ -52,7 +52,7 @@ permuted like the rest); self-loops are left out.
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from network.pages import PERIOD_HEADER
 from network.parameters import FixedParameter
@@ -506,26 +506,28 @@ def _leaving_reference(
     return counts.mean(axis=0), spread
 
 
-def _group_mixing(
-    graph: nx.DiGraph,
-    group_id: int,
-    group_name: str,
-    node_labels: dict[str, int],
-    label_names: dict[int, str],
-    permutations: int,
-    seed: int,
-    *,
-    reference_graphs: int | None = None,
-    references: dict[tuple[str, ...], _FlowReference] | None = None,
-) -> dict[str, Any] | None:
-    """The label-mixing payload of one partition group, or ``None`` when it has < 2 labels or no tie.
+class _LabelledTies(NamedTuple):
+    """The channels of one partition group and the ties between them, as arrays: what its statistics and its
+    random graphs are computed from. ``labels`` is each channel's label as a position in ``label_ids``;
+    ``src`` / ``dst`` / ``cites`` the ties between two labelled channels, as positions in ``nodes``, with their
+    citation counts; the four last, per label, the ties and citations sent to channels outside the group's
+    labels (``out_scope_*``) and sent in all (``sent_*_all``)."""
 
-    ``references`` holds the random graphs of the sets of labelled channels already met in this run: two
-    groups labelling the same channels read the same ones. ``reference_graphs`` is
-    :data:`FLOW_REFERENCE_GRAPHS` unless given, read when this runs (a calibration may have set it).
-    """
-    if reference_graphs is None:
-        reference_graphs = FLOW_REFERENCE_GRAPHS
+    nodes: list[str]
+    label_ids: list[int]
+    labels: np.ndarray
+    src: np.ndarray
+    dst: np.ndarray
+    cites: np.ndarray
+    out_scope_ties: np.ndarray
+    out_scope_cites: np.ndarray
+    sent_ties_all: np.ndarray
+    sent_cites_all: np.ndarray
+
+
+def _labelled_ties(graph: nx.DiGraph, node_labels: dict[str, int], label_names: dict[int, str]) -> _LabelledTies | None:
+    """The :class:`_LabelledTies` of one group, or ``None`` when it has fewer than two labels or no tie
+    between labelled channels."""
     nodes = sorted(node_labels)
     label_ids = sorted({node_labels[n] for n in nodes}, key=lambda pk: (label_names.get(pk, ""), pk))
     if len(label_ids) < 2:
@@ -534,7 +536,6 @@ def _group_mixing(
     node_index = {n: i for i, n in enumerate(nodes)}
     labels = np.array([label_index[node_labels[n]] for n in nodes], dtype=np.int64)
     n_labels = len(label_ids)
-    n_nodes = len(nodes)
 
     src, dst, cites = [], [], []
     out_scope_ties = np.zeros(n_labels)
@@ -557,10 +558,54 @@ def _group_mixing(
             out_scope_cites[li] += count
     if not src:
         return None
-    src_arr = np.array(src, dtype=np.int64)
-    dst_arr = np.array(dst, dtype=np.int64)
-    cite_arr = np.array(cites, dtype=float)
-    n_ties = len(src)
+    return _LabelledTies(
+        nodes,
+        label_ids,
+        labels,
+        np.array(src, dtype=np.int64),
+        np.array(dst, dtype=np.int64),
+        np.array(cites, dtype=float),
+        out_scope_ties,
+        out_scope_cites,
+        sent_ties_all,
+        sent_cites_all,
+    )
+
+
+def _group_mixing(
+    graph: nx.DiGraph,
+    group_id: int,
+    group_name: str,
+    node_labels: dict[str, int],
+    label_names: dict[int, str],
+    permutations: int,
+    seed: int,
+    *,
+    reference_graphs: int | None = None,
+    references: "dict[tuple[str, ...], Any] | None" = None,
+    leaving: "dict[int, Any] | None" = None,
+) -> dict[str, Any] | None:
+    """The label-mixing payload of one partition group, or ``None`` when it has < 2 labels or no tie.
+
+    ``references`` holds the random graphs of the sets of labelled channels already met in this run: two
+    groups labelling the same channels read the same ones. ``reference_graphs`` is
+    :data:`FLOW_REFERENCE_GRAPHS` unless given, read when this runs (a calibration may have set it).
+
+    Both sets of random graphs of a group may have been handed to worker processes (:func:`hand_out`):
+    ``references`` then holds, for the group's channels, the task computing :func:`_flow_reference`, and
+    ``leaving`` the task computing :func:`_leaving_reference` under the group's id. A task is the very call
+    made here otherwise, with the same seed.
+    """
+    if reference_graphs is None:
+        reference_graphs = FLOW_REFERENCE_GRAPHS
+    ties = _labelled_ties(graph, node_labels, label_names)
+    if ties is None:
+        return None
+    nodes, label_ids, labels, src_arr, dst_arr, cite_arr = ties[:6]
+    out_scope_ties, out_scope_cites, sent_ties_all, sent_cites_all = ties[6:]
+    n_labels = len(label_ids)
+    n_nodes = len(nodes)
+    n_ties = len(src_arr)
     cells = n_labels * n_labels
 
     def mixing_of(lab: np.ndarray, weights: np.ndarray | None) -> np.ndarray:
@@ -579,7 +624,9 @@ def _group_mixing(
     reference = references.get(tuple(nodes))
     if reference is None:
         reference = _flow_reference(n_nodes, src_arr, dst_arr, cite_arr, reference_graphs, seed)
-        references[tuple(nodes)] = reference
+    elif not isinstance(reference, _FlowReference):
+        reference = reference.result()  # handed to a worker process
+    references[tuple(nodes)] = reference
     deviation = _FlowDeviation(reference, sizes, n_ties)
     deviation_obs, inside_obs = deviation.of(labels, ties_obs)
 
@@ -587,9 +634,12 @@ def _group_mixing(
     # inside each label where they are. Its z is judged against the first reading's z of the shuffled
     # labellings, under which no label keeps to itself and the two readings are one.
     between = ~np.eye(n_labels, dtype=bool)
-    expected_leaving, spread_leaving = _leaving_reference(
-        n_nodes, src_arr, dst_arr, cite_arr, labels, reference_graphs, seed
-    )
+    if leaving and group_id in leaving:
+        expected_leaving, spread_leaving = leaving[group_id].result()  # handed to a worker process
+    else:
+        expected_leaving, spread_leaving = _leaving_reference(
+            n_nodes, src_arr, dst_arr, cite_arr, labels, reference_graphs, seed
+        )
     with np.errstate(invalid="ignore", divide="ignore"):
         leaving_obs = np.round((ties_obs - expected_leaving) / spread_leaving, _DEVIATION_DECIMALS)
     leaving_obs[~(between & (spread_leaving > 1e-6))] = np.nan
@@ -760,6 +810,7 @@ def compute_label_mixing(
     seed: int = LABEL_MIXING_SEED,
     reference_graphs: int | None = None,
     only_group: int | None = None,
+    handed: "HandedOut | None" = None,
 ) -> dict[str, Any]:
     """Homophily statistics and label flow matrices of every partition label group (module docstring), or of
     the one group ``only_group`` names (its id).
@@ -768,25 +819,18 @@ def compute_label_mixing(
     for every partition group, so no ``LABELGROUP<id>`` strategy needs to be selected. Returns
     ``{"permutations": K, "reference_graphs": R, "groups": [payload, …]}``, groups with fewer than two
     labels among the observed channels, or without a tie between labelled channels, left out.
-    """
-    from webapp.models import Label
 
+    ``handed`` holds the random graphs of the groups as tasks given to worker processes (:func:`hand_out`,
+    called on the same graph with the same ``seed`` and ``reference_graphs``).
+    """
     if reference_graphs is None:
         reference_graphs = FLOW_REFERENCE_GRAPHS  # read now: a calibration may have set it for this run
     empty = {"permutations": permutations, "reference_graphs": reference_graphs, "groups": []}
-    dead = dead_leaf_ids(graph)
-    observed = {n for n in graph if n not in dead}
-    per_group: dict[int, dict[str, int]] = {}
-    for node in observed:
-        for group_id, resolved in ((graph.nodes[node].get("data") or {}).get("group_partitions") or {}).items():
-            if resolved and resolved[0] is not None:
-                per_group.setdefault(int(group_id), {})[node] = int(resolved[0])
+    per_group, label_names = _labels_by_group(graph)
     if not per_group:
         return empty
-    label_ids = {pk for labels in per_group.values() for pk in labels.values()}
-    label_names = dict(Label.objects.filter(pk__in=label_ids).values_list("pk", "name"))
     groups: list[dict[str, Any]] = []
-    references: dict[tuple[str, ...], _FlowReference] = {}
+    references: dict[tuple[str, ...], Any] = dict(handed.references) if handed else {}
     for group_id, group_name in _partition_groups():
         node_labels = per_group.get(group_id)
         if not node_labels or (only_group is not None and group_id != only_group):
@@ -801,10 +845,64 @@ def compute_label_mixing(
             seed,
             reference_graphs=reference_graphs,
             references=references,
+            leaving=handed.leaving if handed else None,
         )
         if payload is not None:
             groups.append(payload)
     return {**empty, "groups": groups}
+
+
+def _labels_by_group(graph: nx.DiGraph) -> tuple[dict[int, dict[str, int]], dict[int, str]]:
+    """``({group id: {channel: label id}}, {label id: name})`` over the observed channels of ``graph``."""
+    from webapp.models import Label
+
+    dead = dead_leaf_ids(graph)
+    observed = {n for n in graph if n not in dead}
+    per_group: dict[int, dict[str, int]] = {}
+    for node in observed:
+        for group_id, resolved in ((graph.nodes[node].get("data") or {}).get("group_partitions") or {}).items():
+            if resolved and resolved[0] is not None:
+                per_group.setdefault(int(group_id), {})[node] = int(resolved[0])
+    if not per_group:
+        return {}, {}
+    label_ids = {pk for labels in per_group.values() for pk in labels.values()}
+    return per_group, dict(Label.objects.filter(pk__in=label_ids).values_list("pk", "name"))
+
+
+class HandedOut(NamedTuple):
+    """The random graphs of a graph's label groups, as tasks given to worker processes: ``references`` by the
+    labelled channels (:func:`_flow_reference`; two groups labelling the same channels share one), ``leaving``
+    by group id (:func:`_leaving_reference`)."""
+
+    references: dict[tuple[str, ...], Any]
+    leaving: dict[int, Any]
+
+
+def hand_out(
+    pool: Any, graph: nx.DiGraph, *, seed: int = LABEL_MIXING_SEED, reference_graphs: int | None = None
+) -> HandedOut:
+    """Hand the random graphs behind the label flows of ``graph`` to the worker processes of ``pool``
+    (``network.workers``): they are most of what :func:`compute_label_mixing` costs, and none needs another.
+    Each task is the call :func:`_group_mixing` would make itself, with the same seed, so the figures are
+    those of a run in one process."""
+    if reference_graphs is None:
+        reference_graphs = FLOW_REFERENCE_GRAPHS  # read now: a calibration may have set it for this run
+    per_group, label_names = _labels_by_group(graph)
+    handed = HandedOut({}, {})
+    for group_id, _name in _partition_groups():
+        node_labels = per_group.get(group_id)
+        ties = _labelled_ties(graph, node_labels, label_names) if node_labels else None
+        if ties is None:
+            continue
+        key, n_nodes = tuple(ties.nodes), len(ties.nodes)
+        if key not in handed.references:
+            handed.references[key] = pool.submit(
+                _flow_reference, n_nodes, ties.src, ties.dst, ties.cites, reference_graphs, seed
+            )
+        handed.leaving[group_id] = pool.submit(
+            _leaving_reference, n_nodes, ties.src, ties.dst, ties.cites, ties.labels, reference_graphs, seed
+        )
+    return handed
 
 
 # ── Flat row layouts shared by the XLSX sheets and network_label_flows.csv ─────────────────────────────

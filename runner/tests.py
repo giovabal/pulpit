@@ -712,6 +712,18 @@ class RunTaskViewTests(TestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertIn("Environment level", resp.json()["error"])
 
+    def test_run_rejects_more_worker_processes_than_the_machine_has_processors(self):
+        with (
+            patch("runner.views.tasks.get_status", return_value={"status": "idle"}),
+            patch("runner.views.os.cpu_count", return_value=4),
+        ):
+            for wrong in ("0", "5", "two"):
+                resp = self.client.post(
+                    reverse("operations-run", args=["structural_analysis"]), {"graph": "on", "jobs": wrong}
+                )
+                self.assertEqual(resp.status_code, 400, wrong)
+                self.assertIn("Worker processes: a whole number between 1 and 4", resp.json()["error"])
+
     def test_run_rejects_structural_public_url_without_scheme(self):
         with patch("runner.views.tasks.get_status", return_value={"status": "idle"}):
             resp = self.client.post(
@@ -1640,6 +1652,12 @@ class BuildArgsExportNetworkTests(TestCase):
         self.assertIn("--dyadic-export", args_on)
         self.assertEqual(args_on[args_on.index("--mrqap-permutations") + 1], "500")
         self.assertEqual(args_on[args_on.index("--network-stat-groups") + 1], "HOMOPHILY,SIGNIFICANCE")
+
+    def test_worker_processes_value_flag(self):
+        # Empty = left to Pulpit: the flag is not passed and the command takes its own default.
+        self.assertNotIn("--jobs", _build_args("structural_analysis", FakePost()))
+        args = _build_args("structural_analysis", FakePost({"jobs": "6"}))
+        self.assertEqual(args[args.index("--jobs") + 1], "6")
 
     def test_public_url_value_flag(self):
         self.assertNotIn("--public-url", _build_args("structural_analysis", FakePost()))

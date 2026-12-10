@@ -1499,13 +1499,21 @@ class CommunityFixedParametersTests(TestCase):
             c.detect_sbm(self._graph(), "vaporwave", "NESTED")
             c.detect_sbm_assortative(self._graph(), "vaporwave")
 
-        self.assertEqual({call.args[0] for call in seed.call_args_list}, {c.SBM_SEED})
+        # Fit k is seeded SBM_SEED + k, whichever detector makes it. With refine=MCMC the best fit is made
+        # again on its own seed and the posterior is sampled on the seed after the last fit's.
+        seeds = [call.args[0] for call in seed.call_args_list]
+        fit_seeds = list(range(c.SBM_SEED, c.SBM_SEED + c.SBM_FIT_RESTARTS))
+        self.assertEqual(seeds[: c.SBM_FIT_RESTARTS], fit_seeds)
+        self.assertIn(seeds[c.SBM_FIT_RESTARTS], fit_seeds)
+        self.assertEqual(seeds[c.SBM_FIT_RESTARTS + 1], c.SBM_SEED + c.SBM_FIT_RESTARTS)
+        self.assertEqual(seeds[c.SBM_FIT_RESTARTS + 2 :], fit_seeds * 2)
         fit_args = {"niter": c.SBM_FIT_NITER, "beta": c.SBM_FIT_BETA}
-        # Each family is the best of SBM_FIT_RESTARTS fits: the flat SBM, the nested SBM, and the planted
-        # partition (whose multilevel fit is minimize_blockmodel_dl with state=PPBlockState).
-        self.assertEqual(flat_sbm_fits, c.SBM_FIT_RESTARTS)
+        # Each family is the best of SBM_FIT_RESTARTS fits: the flat SBM (one more for the MCMC's start), the
+        # nested SBM, and the planted partition (whose multilevel fit is minimize_blockmodel_dl with
+        # state=PPBlockState).
+        self.assertEqual(flat_sbm_fits, c.SBM_FIT_RESTARTS + 1)
         self.assertEqual(nested.call_count, c.SBM_FIT_RESTARTS)
-        self.assertEqual(flat.call_count, 2 * c.SBM_FIT_RESTARTS)
+        self.assertEqual(flat.call_count, 2 * c.SBM_FIT_RESTARTS + 1)
         for call in [*flat.call_args_list[:flat_sbm_fits], *nested.call_args_list]:
             self.assertEqual(call.kwargs["state_args"]["deg_corr"], c.SBM_DEGREE_CORRECTED)
             self.assertEqual(call.kwargs["multilevel_mcmc_args"], fit_args)

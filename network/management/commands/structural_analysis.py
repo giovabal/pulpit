@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import datetime
+import io
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from network import (
     exporter,
     graph_builder,
     interest_structural,
+    label_mixing,
     layout,
     link_layer,
     measures,
@@ -41,6 +43,7 @@ from network import (
     site,
     tables,
     vacancy_analysis,
+    workers,
 )
 from network.graph_builder import VALID_EDGE_WEIGHT_STRATEGIES
 from network.image_copies import IMAGE_COPY_DISTANCE_DEFAULT
@@ -97,9 +100,15 @@ def _compute_extra_layouts(
     dim: int = 2,
     strategy_results: dict | None = None,
     on_progress: Callable[[str], None] | None = None,
+    known: "dict[str, dict] | None" = None,
+    tasks: "dict[str, workers.Task] | None" = None,
 ) -> dict[str, dict]:
     """Compute every extra layout in ``names`` (excluding FA2, which is the
-    primary layout) and return ``{lower_case_name: positions}``."""
+    primary layout) and return ``{lower_case_name: positions}``.
+
+    ``known`` holds the layouts of this very graph that are already computed — the map's Kamada-Kawai seed is
+    the ``KAMADA_KAWAI`` layout — and ``tasks`` the ones handed to worker processes
+    (:func:`_extra_layout_tasks`): neither is computed again."""
     funcs = _EXTRA_LAYOUT_FUNCS_2D if dim == 2 else _EXTRA_LAYOUT_FUNCS_3D
     out: dict[str, dict] = {}
     for name in names:
@@ -109,9 +118,22 @@ def _compute_extra_layouts(
             on_progress(name)
         if dim == 2 and name == "COMMUNITY_SHELL":
             out[name.lower()] = layout.community_shell_positions(graph, strategy_results or {})
+        elif known and name in known:
+            out[name.lower()] = known[name]
+        elif tasks and name in tasks:
+            out[name.lower()] = tasks[name].result()
         else:
             out[name.lower()] = funcs[name](graph)
     return out
+
+
+def _extra_layout_tasks(pool: "workers.Workers", graph: nx.DiGraph, names: list[str], dim: int) -> dict:
+    """Hand the extra layouts of ``names`` to the worker processes: ``{NAME: task}``. Each reads the graph
+    alone. Left out: FA2 (the map itself), KAMADA_KAWAI (the map's seed) and COMMUNITY_SHELL (it needs the
+    communities)."""
+    funcs = _EXTRA_LAYOUT_FUNCS_2D if dim == 2 else _EXTRA_LAYOUT_FUNCS_3D
+    apart = {"FA2", "KAMADA_KAWAI", "COMMUNITY_SHELL"}
+    return {name: pool.submit(funcs[name], graph) for name in names if name not in apart and name in funcs}
 
 
 def _pick_interest_community_strategy(strategies: "list[community.StrategyInstance]") -> str:
@@ -569,6 +591,10 @@ class ResolvedOptions:
     # Export naming
     export_name: str = ""
 
+    # Worker processes the run's independent computations are handed to (--jobs; 1 = none). It changes how
+    # long the run takes and nothing of what it writes, so it is no option of the export (to_options_dict).
+    jobs: int = 1
+
     @property
     def do_timeline(self) -> bool:
         return self.timeline_step in periods.STEPS
@@ -680,6 +706,33 @@ class ResolvedOptions:
             "coordination_window": self.coordination_window,
             "coordination_min_events": self.coordination_min_events,
         }
+
+
+def _plain_options(options: dict[str, Any]) -> dict[str, Any]:
+    """The run's options without what cannot be sent to another process (the output streams ``call_command``
+    was given): a period export reads the others."""
+    import pickle
+
+    plain = {}
+    for key, value in options.items():
+        try:
+            pickle.dumps(value)
+        except Exception:  # a stream, a lock: nothing a period reads
+            continue
+        plain[key] = value
+    return plain
+
+
+def export_period_apart(
+    period: "periods.Period", arguments: dict[str, Any], no_color: bool = False, force_color: bool = False
+) -> "tuple[dict | None, str]":
+    """One timeline period exported in a worker process (``network.workers``): ``(its timeline entry, what
+    it wrote to the log)``. The same :meth:`Command._run_period_export` as in a run in one process, on a
+    command of its own whose output is kept for the analysis to write in the periods' order."""
+    said = io.StringIO()
+    command = Command(stdout=said, stderr=said, no_color=no_color, force_color=force_color)
+    entry = command._run_period_export(period, **arguments)
+    return entry, said.getvalue()
 
 
 class Command(BaseCommand):
@@ -1173,6 +1226,19 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument(
+            "--jobs",
+            dest="jobs",
+            type=int,
+            default=None,
+            metavar="N",
+            help=(
+                "Worker processes the run's independent computations are handed to: the community detections, "
+                "the layouts, the random networks of the label flows, the attack curves of the robustness "
+                "analysis, the timeline's periods. The results do not depend on it; each worker takes memory. "
+                "1 = everything in one process. Default: half the processors, eight at most."
+            ),
+        )
+        parser.add_argument(
             "--mrqap-permutations",
             dest="mrqap_permutations",
             type=int,
@@ -1641,6 +1707,43 @@ class Command(BaseCommand):
         )
 
     @staticmethod
+    def _robustness_partitions(opts: ResolvedOptions, strategy_results: dict[str, tuple]) -> dict:
+        """The partitions the robustness analysis reads. Only those with more than one community: a trivial
+        partition would make every edge intra and produce a flat modular curve."""
+        partitions: dict = {}
+        for inst in opts.communities_strategy:
+            cmap = strategy_results[inst.key][0]
+            if len(set(cmap.values())) > 1:
+                partitions[inst.key] = cmap
+        return partitions
+
+    @staticmethod
+    def _robustness_config(opts: ResolvedOptions) -> "robustness.RobustnessConfig":
+        return robustness.RobustnessConfig(
+            alpha=opts.robustness_alpha,
+            strategies=list(opts.robustness_strategies) if opts.robustness_strategies else None,
+            n_random_runs=opts.robustness_runs,
+            n_null=opts.robustness_null,
+            null_model=opts.robustness_null_model,
+            seed=opts.robustness_seed,
+            reach_sample=opts.robustness_sample,
+            alpha_grid=list(opts.robustness_alpha_grid) or None,
+        )
+
+    @staticmethod
+    def _resolve_jobs(raw: "int | None") -> int:
+        """``--jobs``: the number given, else the panel's default (``[computation].jobs``), where 0 stands for
+        :func:`network.workers.default_jobs`."""
+        jobs = raw if raw is not None else getattr(settings, "SA_JOBS", 1)
+        try:
+            jobs = int(jobs)
+        except (TypeError, ValueError) as e:
+            raise CommandError("--jobs takes a whole number from 1 up.") from e
+        if raw is not None and jobs < 1:
+            raise CommandError("--jobs takes a whole number from 1 up.")
+        return jobs if jobs >= 1 else workers.default_jobs()
+
+    @staticmethod
     def _resolve_calibration(raw: "str | None") -> "tuple[Calibration | None, dict[str, int]]":
         """``--calibration``: the saved calibration and its checked values; ``(None, {})`` without one."""
         name = (raw or "").strip()
@@ -1901,23 +2004,64 @@ class Command(BaseCommand):
             """``best of N, stability s; k of n channels settled`` for a stochastic detector's progress line."""
             return f"; {note}" if (note := _fit_summary_text(fit)) else ""
 
+        # A detection reads the graph and writes nothing on it but its own result, so the ones that fit many
+        # times do not wait for one another: with worker processes they are all handed out here
+        # (community.detect_apart, the same computation on a copy of the graph), and each is taken below where
+        # a single process computes it. The parameterised strategy (LEIDEN_CPM γ) reads its tunable value from
+        # the instance; the global flags only seed bare-token defaults at parse time.
+        detect_arguments = (options["community_palette"], detect_on, channel_dict)
+        handed_out = (
+            {
+                inst.key: self._workers.submit(
+                    community.detect_apart, inst, *detect_arguments, reverse=options["community_palette_reversed"]
+                )
+                for inst in direct
+                if community.worth_a_worker(inst.name)
+            }
+            if self._workers.spread
+            else {}
+        )
+        # A block model is thirty fits, each with a seed of its own: they are handed out one by one, and the
+        # detection itself (which of them is best, what the others say of it) stays here.
+        try:
+            handed_fits = (
+                {
+                    inst.key: community.hand_out_sbm_fits(self._workers, inst, detect_on)
+                    for inst in direct
+                    if community.is_sbm_family(inst.name)
+                }
+                if self._workers.spread
+                else {}
+            )
+        except ValueError as e:
+            raise CommandError(str(e)) from e
         for instance in direct:
             self.stdout.write(f"- {instance.label} … ", ending="")
             self.stdout.flush()
             fit: dict[str, Any] = {}
             stability = community.AssignmentStability()
             try:
-                # The parameterised strategy (LEIDEN_CPM γ) reads its tunable value
-                # from the instance; the global flags only seed bare-token defaults at parse time.
-                community_map, community_palette = community.detect(
-                    instance,
-                    options["community_palette"],
-                    detect_on,
-                    channel_dict,
-                    reverse=options["community_palette_reversed"],
-                    diagnostics_out=fit,
-                    stability_out=stability,
-                )
+                if instance.key in handed_out:
+                    detection = handed_out[instance.key].result()
+                    community_map, community_palette, fit, stability = detection[:4]
+                    community.take_detection(graph, channel_dict, instance, detection)
+                elif instance.key in handed_fits:
+                    community_map, community_palette = community.detect(
+                        instance,
+                        *detect_arguments,
+                        reverse=options["community_palette_reversed"],
+                        diagnostics_out=fit,
+                        stability_out=stability,
+                        sbm_fits=handed_fits[instance.key],
+                    )
+                else:
+                    community_map, community_palette = community.detect(
+                        instance,
+                        *detect_arguments,
+                        reverse=options["community_palette_reversed"],
+                        diagnostics_out=fit,
+                        stability_out=stability,
+                    )
             except ValueError as e:
                 raise CommandError(str(e)) from e
             if fit and fits_out is not None:
@@ -2032,6 +2176,8 @@ class Command(BaseCommand):
         target_layout: str,
         reference_positions: "dict | None" = None,
         reference_positions_3d: "dict | None" = None,
+        map_tasks: "dict[int, workers.Task] | None" = None,
+        seeds_out: "dict[int, dict] | None" = None,
     ) -> tuple[dict, dict | None]:
         """Compute 2D (and optionally 3D) ForceAtlas2 positions.
 
@@ -2040,7 +2186,13 @@ class Command(BaseCommand):
         Kamada-Kawai run and seeds FA2 from the reference instead, running KK
         only for nodes absent from the reference.  For 2D the orientation is
         also corrected via discrete 90°-rotation alignment.
+
+        ``map_tasks`` holds the maps handed to worker processes, by dimension (``layout.map_positions`` /
+        ``map_positions_3d``: seed and map in one computation); a map laid out on its own (no reference) is
+        taken from there instead of being computed here. ``seeds_out`` receives the Kamada-Kawai seed of
+        each such map, by dimension: it is the ``KAMADA_KAWAI`` extra layout too.
         """
+        map_tasks = map_tasks or {}
         positions_3d: dict | None = None
         if not (do_graph or do_3dgraph):
             return {}, None
@@ -2070,12 +2222,20 @@ class Command(BaseCommand):
         else:
             self.stdout.write("- Kamada-Kawai … ", ending="")
             self.stdout.flush()
-            initial_pos = layout.kamada_kawai_positions(graph)
+            if 2 in map_tasks:
+                initial_pos, handed_positions = map_tasks[2].result()
+            else:
+                initial_pos = layout.kamada_kawai_positions(graph)
+            if seeds_out is not None:
+                seeds_out[2] = initial_pos
             self.stdout.write("done")
 
         self.stdout.write(f"- ForceAtlas2 ({fa2_iterations} iterations) … ", ending="")
         self.stdout.flush()
-        positions = layout.forceatlas2_positions(graph, initial_pos, fa2_iterations)
+        if reference_positions is None and 2 in map_tasks:
+            positions = handed_positions
+        else:
+            positions = layout.forceatlas2_positions(graph, initial_pos, fa2_iterations)
         self.stdout.write("done")
 
         if reference_positions is not None:
@@ -2114,11 +2274,19 @@ class Command(BaseCommand):
             else:
                 self.stdout.write("- Kamada-Kawai 3D … ", ending="")
                 self.stdout.flush()
-                initial_pos_3d = layout.kamada_kawai_positions_3d(graph)
+                if 3 in map_tasks:
+                    initial_pos_3d, handed_positions_3d = map_tasks[3].result()
+                else:
+                    initial_pos_3d = layout.kamada_kawai_positions_3d(graph)
+                if seeds_out is not None:
+                    seeds_out[3] = initial_pos_3d
                 self.stdout.write("done")
             self.stdout.write(f"- ForceAtlas2 3D ({fa2_iterations} iterations) … ", ending="")
             self.stdout.flush()
-            positions_3d = layout.forceatlas2_positions_3d(graph, initial_pos_3d, fa2_iterations)
+            if reference_positions_3d is None and 3 in map_tasks:
+                positions_3d = handed_positions_3d
+            else:
+                positions_3d = layout.forceatlas2_positions_3d(graph, initial_pos_3d, fa2_iterations)
             self.stdout.write("done")
 
         return positions, positions_3d
@@ -3171,6 +3339,7 @@ class Command(BaseCommand):
             coordination_window=coordination_window,
             coordination_min_events=coordination_min_events,
             export_name=export_name,
+            jobs=self._resolve_jobs(options.get("jobs")),
             calibration_name=saved_calibration.name if saved_calibration else "",
             calibration_description=saved_calibration.description if saved_calibration else "",
             calibration_values=calibration_values,
@@ -3178,6 +3347,9 @@ class Command(BaseCommand):
             calibration_timeline_window=saved_calibration.timeline_window if saved_calibration else None,
             calibration_other_timeline=calibration_other_timeline,
         )
+
+    #: The worker processes of the run (--jobs). None outside handle(): everything in this process.
+    _workers = workers.Workers(1)
 
     def handle(self, *args: Any, **options: Any) -> None:
         # Route logger.warning/error lines (exporter, interest_structural, …)
@@ -3236,6 +3408,16 @@ class Command(BaseCommand):
             if opts.calibration_other_timeline:
                 self.stdout.write(self.style.WARNING(f"Warning: {opts.calibration_other_timeline}"))
 
+        # One thread for the mathematical libraries, in this process and in the workers it starts: already so
+        # when the run comes through manage.py, made so here for a run that does not.
+        workers.one_thread_each()
+        workers.hold_loaded_libraries()
+        # The worker processes the run's independent computations are handed to (network.workers). They take
+        # the calibration's values too: those are set in this process only. Stopped when handle() ends.
+        self._workers = self._held.enter_context(workers.Workers(opts.jobs, calibration_values=opts.calibration_values))
+        if self._workers.spread:
+            self.stdout.write(f"Worker processes: {opts.jobs}.")
+
         # exports/<name>.tmp/ and .old/ belong to this run until it ends: Maintenance → Temporary
         # files keeps them, and a second run of the same name stops here instead of trampling them.
         try:
@@ -3270,6 +3452,27 @@ class Command(BaseCommand):
             )
         self.stdout.flush()
 
+        # The layouts read the graph alone, so with worker processes they are handed out now and taken where
+        # they are drawn, after the communities: the maps (seed and ForceAtlas2 in one computation each) and
+        # every extra layout that needs nothing else.
+        map_tasks: dict[int, workers.Task] = {}
+        extra_tasks: dict[int, dict[str, workers.Task]] = {2: {}, 3: {}}
+        if self._workers.spread and (opts.do_graph or opts.do_3dgraph):
+            iterations = layout.resolve_iterations(opts.fa2_iterations, graph.number_of_nodes())
+            map_tasks[2] = self._workers.submit(layout.map_positions, graph, iterations)
+            if opts.do_3dgraph:
+                map_tasks[3] = self._workers.submit(layout.map_positions_3d, graph, iterations)
+            if opts.do_graph:
+                extra_tasks[2] = _extra_layout_tasks(self._workers, graph, opts.extra_layout_names, 2)
+            if opts.do_3dgraph:
+                extra_tasks[3] = _extra_layout_tasks(self._workers, graph, opts.extra_layout_names_3d, 3)
+        # The Kamada-Kawai seed of each map, kept: it is the KAMADA_KAWAI extra layout of the same graph.
+        map_seeds: dict[int, dict] = {}
+        # So does the activity over time: it reads the graph's channels and the database.
+        activity_task: "workers.Task | None" = None
+        if self._workers.spread and opts.do_activity:
+            activity_task = self._workers.submit(activity_layer.compute_activity, graph, opts.start_date, opts.end_date)
+
         # LEIDEN_TEMPORAL is precomputed over every timeline year at once (its whole point is
         # coupling the slices), then applied by lookup — the plurality summary on this full-range
         # pass, each year's slice map inside the timeline loop below.
@@ -3301,8 +3504,27 @@ class Command(BaseCommand):
             community_resolutions=community_resolutions,
             community_fits=community_fits,
         )
+        # With the communities known, what waits only for them is handed to the worker processes and taken
+        # where a single process computes it: the random networks behind the community metrics (the
+        # modularity tests and the label flows).
+        need_community_metrics = opts.do_html or opts.do_xlsx or opts.do_consensus_matrix
+        null_cache: "dict | None" = None
+        label_mixing_handed: Any = None
+        if self._workers.spread:
+            if need_community_metrics:
+                null_cache = community_stats.hand_out_modularity_tests(
+                    self._workers, opts.strategies_lower, graph, detection_graph
+                )
+                if opts.selected_network_groups is None or "HOMOPHILY" in opts.selected_network_groups:
+                    label_mixing_handed = label_mixing.hand_out(self._workers, graph)
         positions, positions_3d = self._compute_layout(
-            graph, opts.do_graph, opts.do_3dgraph, opts.fa2_iterations, opts.target_layout
+            graph,
+            opts.do_graph,
+            opts.do_3dgraph,
+            opts.fa2_iterations,
+            opts.target_layout,
+            map_tasks=map_tasks,
+            seeds_out=map_seeds,
         )
         if opts.do_graph or opts.do_3dgraph:
             run_facts.fa2_iterations = layout.resolve_iterations(opts.fa2_iterations, graph.number_of_nodes())
@@ -3320,7 +3542,13 @@ class Command(BaseCommand):
             if non_fa2:
                 self.stdout.write("\nCompute extra 2D layouts")
                 extra_positions = _compute_extra_layouts(
-                    graph, non_fa2, dim=2, strategy_results=strategy_results, on_progress=_progress_2d
+                    graph,
+                    non_fa2,
+                    dim=2,
+                    strategy_results=strategy_results,
+                    on_progress=_progress_2d,
+                    known={"KAMADA_KAWAI": map_seeds[2]} if 2 in map_seeds else None,
+                    tasks=extra_tasks[2],
                 )
                 self.stdout.write("done")
 
@@ -3329,7 +3557,14 @@ class Command(BaseCommand):
             non_fa2_3d = [n for n in opts.extra_layout_names_3d if n != "FA2"]
             if non_fa2_3d:
                 self.stdout.write("\nCompute extra 3D layouts")
-                extra_positions_3d = _compute_extra_layouts(graph, non_fa2_3d, dim=3, on_progress=_progress_2d)
+                extra_positions_3d = _compute_extra_layouts(
+                    graph,
+                    non_fa2_3d,
+                    dim=3,
+                    on_progress=_progress_2d,
+                    known={"KAMADA_KAWAI": map_seeds[3]} if 3 in map_seeds else None,
+                    tasks=extra_tasks[3],
+                )
                 self.stdout.write("done")
 
         self.stdout.write("\nBuild graph data … ", ending="")
@@ -3350,6 +3585,14 @@ class Command(BaseCommand):
             notes_out=run_facts.measure_notes,
             roles_out=run_facts.module_roles,
         )
+
+        # The dyadic regression reads the graph and the channels' own figures, all there by now: handed to a
+        # worker process here, taken where it is written.
+        mrqap_task: "workers.Task | None" = None
+        if self._workers.spread and opts.do_mrqap:
+            mrqap_task = self._workers.submit(
+                mrqap.design_and_mrqap, graph, graph_data, permutations=opts.mrqap_permutations
+            )
 
         # Dominance runs on the finished graph_data (it reads the channel labels) and before the
         # exports so its David's score joins measures_labels — a sizeable column in the channel
@@ -3410,7 +3653,11 @@ class Command(BaseCommand):
         if opts.do_activity:
             self.stdout.write("- activity over time … ", ending="")
             self.stdout.flush()
-            activity_result = activity_layer.compute_activity(graph, opts.start_date, opts.end_date)
+            activity_result = (
+                activity_task.result()
+                if activity_task is not None
+                else activity_layer.compute_activity(graph, opts.start_date, opts.end_date)
+            )
             if activity_result.has_data:
                 run_facts.activity_months = len(activity_result.payload["months"])
                 self.stdout.write(
@@ -3498,10 +3745,13 @@ class Command(BaseCommand):
         if opts.do_mrqap:
             self.stdout.write("- dyadic regression (MRQAP) … ", ending="")
             self.stdout.flush()
-            mrqap_design = mrqap.build_design(graph, graph_data)
-            mrqap_payload = mrqap.compute_mrqap(
-                graph, graph_data, permutations=opts.mrqap_permutations, design=mrqap_design
-            )
+            if mrqap_task is not None:
+                mrqap_design, mrqap_payload = mrqap_task.result()
+            else:
+                mrqap_design = mrqap.build_design(graph, graph_data)
+                mrqap_payload = mrqap.compute_mrqap(
+                    graph, graph_data, permutations=opts.mrqap_permutations, design=mrqap_design
+                )
             if mrqap_payload["skipped"]:
                 self.stdout.write(self.style.WARNING(f"skipped ({mrqap_payload['skipped']})"))
             else:
@@ -3509,7 +3759,6 @@ class Command(BaseCommand):
             exporter.write_mrqap_json(mrqap_payload, root_target)
 
         community_table_data: dict | None = None
-        need_community_metrics = opts.do_html or opts.do_xlsx or opts.do_consensus_matrix
         if need_community_metrics:
             self.stdout.write("- community metrics")
             _steps = ["network"] + strategies
@@ -3540,6 +3789,8 @@ class Command(BaseCommand):
                 selected_network_groups=opts.selected_network_groups,
                 detection_graph=detection_graph,
                 environment_depth=opts.environment_depth,
+                null_cache=null_cache,
+                label_mixing_handed=label_mixing_handed,
             )
             if mrqap_payload is not None:
                 community_table_data["mrqap"] = mrqap_payload
@@ -3783,27 +4034,14 @@ class Command(BaseCommand):
                 self.stdout.write(f"  - {label} … ", ending="")
                 self.stdout.flush()
 
-            # Only feed partitions with more than one community — trivial partitions
-            # would make every edge intra and produce a flat modular curve.
-            partitions: dict = {}
-            for inst in opts.communities_strategy:
-                cmap = strategy_results[inst.key][0]
-                if len(set(cmap.values())) > 1:
-                    partitions[inst.key] = cmap
+            # The attack curves, nearly all of its cost, go to the worker processes; what is random is drawn
+            # here, in one stream (robustness.run_robustness).
             global_rob_payload = robustness.run_robustness(
                 graph,
-                partitions=partitions or None,
-                config=robustness.RobustnessConfig(
-                    alpha=opts.robustness_alpha,
-                    strategies=list(opts.robustness_strategies) if opts.robustness_strategies else None,
-                    n_random_runs=opts.robustness_runs,
-                    n_null=opts.robustness_null,
-                    null_model=opts.robustness_null_model,
-                    seed=opts.robustness_seed,
-                    reach_sample=opts.robustness_sample,
-                    alpha_grid=list(opts.robustness_alpha_grid) or None,
-                ),
+                partitions=self._robustness_partitions(opts, strategy_results) or None,
+                config=self._robustness_config(opts),
                 progress=_rob_progress,
+                pool=self._workers,
             )
             # Close the last progress step's dangling "… " before the replay line.
             if not _rob_first[0]:
@@ -3928,60 +4166,74 @@ class Command(BaseCommand):
                     f"\nTimeline export ({len(timeline)} periods by {opts.timeline_step}{window}: "
                     f"{timeline[0].label} → {timeline[-1].label})"
                 )
-                for period in timeline:
-                    entry = self._run_period_export(
-                        period,
-                        root_target,
-                        options,
-                        opts.measure_instances,
-                        opts.communities_strategy,
-                        strategies,
-                        opts.do_graph,
-                        opts.do_3dgraph,
-                        opts.do_xlsx,
-                        opts.channel_types,
-                        opts.filter_labels,
-                        opts.edge_weight_strategy,
-                        opts.fa2_iterations,
-                        opts.target_layout,
-                        opts.seo,
-                        project_title,
-                        opts.selected_network_groups,
-                        reference_positions=positions if opts.do_graph else None,
-                        reference_positions_3d=positions_3d if opts.do_3dgraph else None,
-                        extra_layout_names=opts.extra_layout_names or None,
-                        extra_layout_names_3d=opts.extra_layout_names_3d or None,
-                        do_robustness=opts.do_robustness,
-                        robustness_alpha=opts.robustness_alpha,
-                        robustness_strategies=opts.robustness_strategies,
-                        robustness_runs=opts.robustness_runs,
-                        robustness_null=opts.robustness_null,
-                        robustness_null_model=opts.robustness_null_model,
-                        robustness_seed=opts.robustness_seed,
-                        robustness_sample=opts.robustness_sample,
-                        do_interest_structural=opts.do_interest_structural,
-                        interest_window_days=opts.interest_window_days,
-                        interest_include_mentions=opts.interest_include_mentions,
-                        # Only when the full range produced ties: a year's ties are a
-                        # subset of the full range's, so an empty full range means
-                        # every per-year run would come back empty too.
-                        do_coordination=opts.do_coordination and coordination_written,
-                        do_coordination_3d=opts.do_coordination_3d,
-                        coordination_window=opts.coordination_window,
-                        coordination_min_events=opts.coordination_min_events,
-                        coord_reference_positions=coord_reference_positions,
-                        coord_reference_positions_3d=coord_reference_positions_3d,
-                        temporal_results=temporal_results,
-                        do_dominance=opts.do_dominance,
-                        dominance_min_events=opts.dominance_min_events,
-                        dominance_permutations=opts.dominance_permutations,
-                        do_mrqap=opts.do_mrqap,
-                        mrqap_permutations=opts.mrqap_permutations,
-                        do_dyadic_export=opts.do_dyadic_export,
-                        do_links=opts.do_links,
-                        # A full range without a reply in scope has none in any period either.
-                        do_audience=audience_result is not None,
-                    )
+                # A period needs nothing of another: with worker processes they are all handed out, and each
+                # is taken, with what it wrote to the log, in the periods' order.
+                period_arguments: dict[str, Any] = {
+                    "root_target": root_target,
+                    "options": options,
+                    "measure_instances": opts.measure_instances,
+                    "communities_strategy": opts.communities_strategy,
+                    "strategies": strategies,
+                    "do_graph": opts.do_graph,
+                    "do_3dgraph": opts.do_3dgraph,
+                    "do_xlsx": opts.do_xlsx,
+                    "channel_types": opts.channel_types,
+                    "filter_labels": opts.filter_labels,
+                    "edge_weight_strategy": opts.edge_weight_strategy,
+                    "fa2_iterations": opts.fa2_iterations,
+                    "target_layout": opts.target_layout,
+                    "seo": opts.seo,
+                    "project_title": project_title,
+                    "selected_network_groups": opts.selected_network_groups,
+                    "reference_positions": positions if opts.do_graph else None,
+                    "reference_positions_3d": positions_3d if opts.do_3dgraph else None,
+                    "extra_layout_names": opts.extra_layout_names or None,
+                    "extra_layout_names_3d": opts.extra_layout_names_3d or None,
+                    "do_robustness": opts.do_robustness,
+                    "robustness_alpha": opts.robustness_alpha,
+                    "robustness_strategies": opts.robustness_strategies,
+                    "robustness_runs": opts.robustness_runs,
+                    "robustness_null": opts.robustness_null,
+                    "robustness_null_model": opts.robustness_null_model,
+                    "robustness_seed": opts.robustness_seed,
+                    "robustness_sample": opts.robustness_sample,
+                    "do_interest_structural": opts.do_interest_structural,
+                    "interest_window_days": opts.interest_window_days,
+                    "interest_include_mentions": opts.interest_include_mentions,
+                    # Only when the full range produced ties: a year's ties are a
+                    # subset of the full range's, so an empty full range means
+                    # every per-year run would come back empty too.
+                    "do_coordination": opts.do_coordination and coordination_written,
+                    "do_coordination_3d": opts.do_coordination_3d,
+                    "coordination_window": opts.coordination_window,
+                    "coordination_min_events": opts.coordination_min_events,
+                    "coord_reference_positions": coord_reference_positions,
+                    "coord_reference_positions_3d": coord_reference_positions_3d,
+                    "temporal_results": temporal_results,
+                    "do_dominance": opts.do_dominance,
+                    "dominance_min_events": opts.dominance_min_events,
+                    "dominance_permutations": opts.dominance_permutations,
+                    "do_mrqap": opts.do_mrqap,
+                    "mrqap_permutations": opts.mrqap_permutations,
+                    "do_dyadic_export": opts.do_dyadic_export,
+                    "do_links": opts.do_links,
+                    # A full range without a reply in scope has none in any period either.
+                    "do_audience": audience_result is not None,
+                }
+                handed_periods: "list[workers.Task]" = []
+                if self._workers.spread and len(timeline) > 1:
+                    apart = {**period_arguments, "options": _plain_options(options)}
+                    colours = (bool(options.get("no_color")), bool(options.get("force_color")))
+                    handed_periods = [
+                        self._workers.submit(export_period_apart, period, apart, *colours) for period in timeline
+                    ]
+                for position, period in enumerate(timeline):
+                    if handed_periods:
+                        entry, said = handed_periods[position].result()
+                        self.stdout.write(said, ending="")
+                        self.stdout.flush()
+                    else:
+                        entry = self._run_period_export(period, **period_arguments)
                     if entry is not None:
                         timeline_entries.append(entry)
                 if timeline_entries:

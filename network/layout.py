@@ -301,7 +301,9 @@ def _extra_layout_parameters() -> list[FixedParameter]:
         EXTRA_LAYOUT_SEED,
         "EXTRA_LAYOUT_SEED",
         "random_state of t-SNE and UMAP and seed of the spring layouts (SPRING, and the spring layout whose "
-        "angles place the HYPERBOLIC nodes), so these layouts are reproducible.",
+        "angles place the HYPERBOLIC nodes), so these layouts are reproducible. t-SNE's positions also "
+        "depend, in their last digits, on the number of threads of the mathematical libraries, which Pulpit "
+        "holds to one in every process (OMP_NUM_THREADS and the like, unless set otherwise).",
     )
     shared(
         ("HYPERBOLIC", "SPECTRAL", "SPRING", "TSNE"),
@@ -667,6 +669,20 @@ def forceatlas2_positions(graph: nx.DiGraph, initial_pos: dict, iterations: int 
     return _build_forceatlas2(dim=2).forceatlas2_networkx_layout(
         _fa2_graph(graph), pos=initial_pos, iterations=iterations, weight_attr=FA2_WEIGHT_ATTR
     )
+
+
+def map_positions(graph: nx.DiGraph, iterations: int) -> tuple[dict, dict]:
+    """The 2D map of a graph laid out on its own: ``(the Kamada-Kawai seed, the ForceAtlas2 positions grown
+    from it)``. One computation, so that it can be handed to a worker process (``network.workers``); the seed
+    comes back with the map because it is also the ``KAMADA_KAWAI`` extra layout."""
+    seed = kamada_kawai_positions(graph)
+    return seed, forceatlas2_positions(graph, seed, iterations)
+
+
+def map_positions_3d(graph: nx.DiGraph, iterations: int) -> tuple[dict, dict]:
+    """The 3D counterpart of :func:`map_positions`."""
+    seed = kamada_kawai_positions_3d(graph)
+    return seed, forceatlas2_positions_3d(graph, seed, iterations)
 
 
 # ── Private helpers ──────────────────────────────────────────────────────────

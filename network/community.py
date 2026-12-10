@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import combinations
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.utils.text import slugify
 
@@ -705,8 +705,10 @@ CONSENSUS_CLUSTERING_RULE = (
     "channels when the share of input partitions co-assigning them is ≥ τ, weighted by that share; channels "
     "without a tie in the graph are left out of the co-assignment counts"
 )
-#: Seed of every SBM / SBM_ASSORTATIVE fit: graph-tool's own generator (``seed_rng``) and numpy's global
-#: one, which graph-tool's Python layer draws from (nested-level shuffles, MCMC sweeps, partition modes).
+#: Seed of the SBM / SBM_ASSORTATIVE fits: fit k seeds graph-tool's own generator (``seed_rng``) and numpy's
+#: global one, which graph-tool's Python layer draws from (nested-level shuffles, MCMC sweeps, partition
+#: modes), with ``SBM_SEED + k``; the posterior sampling of ``refine=MCMC`` with ``SBM_SEED +
+#: SBM_FIT_RESTARTS``. A fit therefore does not depend on the fits before it, and can be made by any process.
 #: Non-zero: graph-tool reads ``seed_rng(0)`` as "use the system's entropy source".
 SBM_SEED = 42
 #: SBM fits the degree-corrected block model — graph-tool's BlockState default.
@@ -717,7 +719,7 @@ SBM_FIT_NITER = 1
 SBM_FIT_BETA = math.inf
 #: Independent fits per SBM / SBM_ASSORTATIVE partition; the one with the lowest description length (the most
 #: probable partition) is reported — graph-tool's own advice, as a single agglomerative fit can stop in a poor local
-#: minimum. Run k draws on the continuing seeded stream, so the set of fits is reproducible. Thirty, not graph-tool's
+#: minimum. Fit k has its own seed (``SBM_SEED + k``), so the set of fits is reproducible. Thirty, not graph-tool's
 #: handful: the fits also measure each channel's assignment stability, a share too coarse to read over ten.
 SBM_FIT_RESTARTS = 30
 #: A channel is *settled* in a partition when at least this share of the other seeded fits put it in the community
@@ -1024,10 +1026,12 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         name="graph-tool seed",
         value=SBM_SEED,
         affects="Seeds graph-tool's generator (seed_rng) and numpy's global one for the duration of every fit, "
-        "so the same graph gives the same blocks (and refine=MCMC confidences) on every run.",
+        "so the same graph gives the same blocks (and refine=MCMC confidences) on every run. Fit k uses this "
+        "seed + k, the posterior sampling of refine=MCMC this seed + the number of fits.",
         constant="SBM_SEED",
         note="Non-zero on purpose: graph-tool reads seed_rng(0) as 'use the system's entropy source'. numpy's "
-        "previous global state is restored after the fit.",
+        "previous global state is restored after the fit. Until Pulpit 0.30 the fits drew on one continuing "
+        "stream from this seed: partitions of earlier exports come from other fits.",
     ),
     FixedParameter(
         name="Degree correction",
@@ -2460,8 +2464,8 @@ def _import_graph_tool() -> Any:
 
 
 @contextmanager
-def _seeded_graph_tool(gt: Any) -> Iterator[None]:
-    """Seed one SBM-family fit: graph-tool's generator and numpy's global one (``SBM_SEED``).
+def _seeded_graph_tool(gt: Any, seed: int = SBM_SEED) -> Iterator[None]:
+    """Seed one SBM-family computation: graph-tool's generator and numpy's global one, with ``seed``.
 
     graph-tool's Python layer draws from numpy's global generator (nested-level shuffles, MCMC
     sweeps, partition-mode initialisation), which ``seed_rng`` does not touch, so both are seeded;
@@ -2470,12 +2474,143 @@ def _seeded_graph_tool(gt: Any) -> Iterator[None]:
     import numpy as np
 
     saved = np.random.get_state()  # noqa: NPY002 — graph-tool draws from numpy's legacy global RNG
-    gt.seed_rng(SBM_SEED)
-    np.random.seed(SBM_SEED)  # noqa: NPY002
+    gt.seed_rng(seed)
+    np.random.seed(seed)  # noqa: NPY002
     try:
         yield
     finally:
         np.random.set_state(saved)  # noqa: NPY002
+
+
+def _graph_tool_for(strategy: str) -> Any:
+    """``graph_tool.all`` for an SBM-family strategy, or a ``ValueError`` that says how to install it."""
+    try:
+        return _import_graph_tool()
+    except ImportError as exc:  # pragma: no cover - optional heavy dependency
+        raise ValueError(
+            f"The {strategy} community strategy requires the 'graph-tool' package, which is not installed. "
+            "Install it via conda-forge ('conda install -c conda-forge graph-tool') or your system "
+            "package manager — it is not available from pip. See docs/community-detection.md."
+        ) from exc
+
+
+@dataclass(frozen=True)
+class SbmModel:
+    """An SBM-family model and the graph it is fitted on, as plain values: what a process needs to make one
+    fit, so that a fit can be handed to a worker process (``network.workers``).
+
+    ``strategy`` is ``"SBM"`` (directed, degree-corrected; ``nested`` or flat; ``weight_model`` empty,
+    ``POISSON`` or ``EXPONENTIAL`` with one of ``weights`` per edge) or ``"SBM_ASSORTATIVE"`` (the planted
+    partition on the undirected projection). ``edges`` are pairs of positions in the node order.
+    """
+
+    strategy: str
+    nodes: int
+    edges: tuple[tuple[int, int], ...]
+    nested: bool = False
+    weight_model: str = ""
+    weights: tuple[float, ...] = ()
+
+    def build(self, gt: Any) -> tuple[Any, dict[str, Any]]:
+        """``(the graph-tool graph, the state arguments of a fit)``."""
+        gt_graph = gt.Graph(directed=self.strategy == "SBM")
+        gt_graph.add_vertex(self.nodes)
+        state_args: dict[str, Any] = {}
+        if self.strategy == "SBM":
+            state_args["deg_corr"] = SBM_DEGREE_CORRECTED
+        if self.weight_model:
+            rec = gt_graph.new_edge_property("int" if self.weight_model == "POISSON" else "double")
+            gt_graph.add_edge_list(
+                [(s, t, w) for (s, t), w in zip(self.edges, self.weights, strict=True)], eprops=[rec]
+            )
+            state_args["recs"] = [rec]
+            state_args["rec_types"] = ["discrete-poisson" if self.weight_model == "POISSON" else "real-exponential"]
+        else:
+            gt_graph.add_edge_list(list(self.edges))
+        return gt_graph, state_args
+
+    def fit(self, gt: Any, gt_graph: Any, state_args: dict[str, Any]) -> Any:
+        """One complete fit: the multilevel minimisation and its zero-temperature refinement."""
+        fit_args = {"niter": SBM_FIT_NITER, "beta": SBM_FIT_BETA}
+        if self.strategy == "SBM_ASSORTATIVE":
+            fitted = gt.minimize_blockmodel_dl(gt_graph, state=gt.PPBlockState, multilevel_mcmc_args=fit_args)
+            fitted.multiflip_mcmc_sweep(beta=PP_GREEDY_BETA, niter=PP_GREEDY_NITER)
+            return fitted
+        if self.nested:
+            fitted = gt.minimize_nested_blockmodel_dl(gt_graph, state_args=state_args, multilevel_mcmc_args=fit_args)
+        else:
+            fitted = gt.minimize_blockmodel_dl(gt_graph, state_args=state_args, multilevel_mcmc_args=fit_args)
+        for _ in range(SBM_REFINE_SWEEPS):
+            fitted.multiflip_mcmc_sweep(beta=SBM_FIT_BETA, niter=SBM_REFINE_NITER)
+        return fitted
+
+    def blocks(self, fitted: Any) -> Any:
+        """The node-level partition of a fitted state (the bottom level of a nested one)."""
+        return (fitted.get_levels()[0] if self.nested else fitted).get_blocks()
+
+
+def sbm_fit(model: SbmModel, index: int) -> tuple[float, Any]:
+    """Fit ``index`` of an SBM-family detection: ``(its description length, its partition as an array)``.
+
+    Seeded ``SBM_SEED + index``, on a graph built for it: the fit is the same whichever process makes it and
+    whatever was fitted before, which is what lets the :data:`SBM_FIT_RESTARTS` fits of a detection be spread
+    over worker processes (:func:`hand_out_sbm_fits`).
+    """
+    import numpy as np
+
+    gt = _graph_tool_for(model.strategy)
+    with _seeded_graph_tool(gt, SBM_SEED + index):
+        gt_graph, state_args = model.build(gt)
+        fitted = model.fit(gt, gt_graph, state_args)
+        return float(fitted.entropy()), np.asarray(model.blocks(fitted).a).copy()
+
+
+def _sbm_runs(model: SbmModel, fits: "list[Any] | None") -> list[tuple[float, Any]]:
+    """The :data:`SBM_FIT_RESTARTS` fits of a detection, in order: made here one after the other, or taken
+    from ``fits`` when they were handed to worker processes."""
+    if fits is None:
+        return [sbm_fit(model, index) for index in range(SBM_FIT_RESTARTS)]
+    return [fit.result() if hasattr(fit, "result") else fit for fit in fits]
+
+
+def _best_sbm_run(
+    runs: list[tuple[float, Any]],
+    *,
+    diagnostics_out: "dict[str, Any] | None",
+    compare_on: "list[int] | None",
+    agreement_out: "list[_FitAgreement] | None",
+) -> int:
+    """Which of the fits has the lowest description length (the earliest of equals), recording how the others
+    agree with it (:func:`_select_best_run`, over ``compare_on``)."""
+    return _select_best_run(
+        runs,
+        objective="description length (nats)",
+        minimise=True,
+        diagnostics_out=diagnostics_out,
+        compare_on=compare_on,
+        agreement_out=agreement_out,
+    )
+
+
+def _sbm_posterior(
+    model: SbmModel, best: int, node_ids: list[str], sample_blocks: Callable[[Any], Any]
+) -> tuple[CommunityMap, dict[str, float]]:
+    """``refine=MCMC``: the best fit made again here — a fitted state does not travel between processes, and
+    its seed makes it the same state — then the posterior sampled from it, on a seed of its own
+    (``SBM_SEED + SBM_FIT_RESTARTS``)."""
+    import numpy as np
+
+    gt = _graph_tool_for(model.strategy)
+    with _seeded_graph_tool(gt, SBM_SEED + best):
+        gt_graph, state_args = model.build(gt)
+        state = model.fit(gt, gt_graph, state_args)
+    with _seeded_graph_tool(gt, SBM_SEED + SBM_FIT_RESTARTS):
+        if model.nested:
+            # Pad the hierarchy with empty levels so it can grow during sampling — graph-tool's documented
+            # equilibration pattern. (Older releases also took ``sampling=True`` here; graph-tool ≥ 2.4x
+            # dropped it — nested states are always sampling-ready — and warns on the unknown keyword.)
+            state = state.copy(bs=state.get_bs() + [np.zeros(1)] * SBM_NESTED_PAD_LEVELS)
+        return _mcmc_partition_mode(gt, state, gt_graph, node_ids, sample_blocks)
 
 
 def _mcmc_partition_mode(
@@ -2527,46 +2662,6 @@ def _tied_confidence(graph: nx.DiGraph, confidence: dict[str, float]) -> dict[st
     return {node_id: value for node_id, value in confidence.items() if has_tie(graph, node_id)}
 
 
-def _best_sbm_fit(
-    fit: Callable[[], Any],
-    blocks_of: Callable[[Any], Any],
-    *,
-    diagnostics_out: "dict[str, Any] | None" = None,
-    compare_on: "list[int] | None" = None,
-    fits_out: "list[tuple[float, Any]] | None" = None,
-    agreement_out: "list[_FitAgreement] | None" = None,
-) -> Any:
-    """The lowest-description-length state of :data:`SBM_FIT_RESTARTS` graph-tool fits.
-
-    ``fit()`` runs one complete fit (multilevel minimisation plus zero-temperature refinement) and returns its
-    state; ``blocks_of(state)`` reads the node-level partition for the agreement diagnostics, computed over
-    ``compare_on`` (:func:`_select_best_run`, which hands the comparison to ``agreement_out``); ``fits_out``
-    receives every fit as ``(description length, partition)``. The fits draw on the RNG stream
-    :func:`_seeded_graph_tool` seeded, so the set of fits — and the choice — is reproducible.
-    """
-    import numpy as np
-
-    runs: list[tuple[float, Any]] = []
-    best_state: Any = None
-    for _ in range(SBM_FIT_RESTARTS):
-        state = fit()
-        entropy = float(state.entropy())
-        if best_state is None or entropy < min(quality for quality, _ in runs):
-            best_state = state
-        runs.append((entropy, np.asarray(blocks_of(state).a).copy()))
-    _select_best_run(
-        runs,
-        objective="description length (nats)",
-        minimise=True,
-        diagnostics_out=diagnostics_out,
-        compare_on=compare_on,
-        agreement_out=agreement_out,
-    )
-    if fits_out is not None:
-        fits_out.extend(runs)
-    return best_state
-
-
 def _record_posterior_agreement(
     diagnostics_out: "dict[str, Any] | None",
     community_map: CommunityMap,
@@ -2605,6 +2700,7 @@ def detect_sbm(
     reverse: bool = False,
     diagnostics_out: "dict[str, Any] | None" = None,
     stability_out: "AssignmentStability | None" = None,
+    fits: "list[Any] | None" = None,
 ) -> tuple[CommunityMap, CommunityPalette, "dict[str, float] | None"]:
     """Bayesian degree-corrected stochastic block model (Karrer & Newman 2011; Peixoto 2014, 2017) via graph-tool.
 
@@ -2654,15 +2750,43 @@ def detect_sbm(
     block (1.0 = the data pin the channel down; low values = structurally ambiguous). Without
     ``MCMC`` the third return value is ``None``.
 
-    graph-tool's inference is stochastic (agglomerative + multiflip MCMC); the RNG is seeded
-    for a reproducible partition. Requires the ``graph-tool`` package (conda-forge / system
-    packages — it is *not* installable from pip; see docs/community-detection.md).
+    graph-tool's inference is stochastic (agglomerative + multiflip MCMC); each fit is seeded on its
+    own (:func:`sbm_fit`) for a reproducible partition. ``fits`` holds the fits when they were handed
+    to worker processes (:func:`hand_out_sbm_fits`); they are made here otherwise. Requires the
+    ``graph-tool`` package (conda-forge / system packages — it is *not* installable from pip; see
+    docs/community-detection.md).
     """
-    weights = (weights or "").upper()
     refine = (refine or "").upper()
     if not graph.number_of_nodes():
         return {}, {}, None
+    model = sbm_model(graph, mode, weights)
+    nested = model.nested
+    node_ids, _ = _node_id_index(graph)
+    tied = _tied_indices(graph, node_ids)
+    runs = _sbm_runs(model, fits)
+    agreements: list[_FitAgreement] = []
+    best = _best_sbm_run(runs, diagnostics_out=diagnostics_out, compare_on=tied, agreement_out=agreements)
 
+    confidence: dict[str, float] | None = None
+    community_map: CommunityMap
+    if refine == "MCMC":
+        community_map, confidence = _sbm_posterior(model, best, node_ids, lambda s: s.levels[0].b if nested else s.b)
+        agreements.append(_record_posterior_agreement(diagnostics_out, community_map, node_ids, runs, tied))
+        confidence = _tied_confidence(graph, confidence)
+    else:
+        blocks = runs[best][1]
+        community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}
+
+    final_map, palette = _finalize_partition(graph, community_map, palette_name, reverse=reverse)
+    _publish_stability(stability_out, agreements[-1] if agreements else None, node_ids, final_map, graph)
+    return final_map, palette, confidence
+
+
+def sbm_model(graph: nx.DiGraph, mode: str = SBM_DEFAULT_MODE, weights: str = SBM_DEFAULT_WEIGHTS) -> SbmModel:
+    """The :class:`SbmModel` of an ``SBM`` detection on ``graph``. Raises ``ValueError`` when the edge weights
+    do not fit the weight model asked for, before graph-tool is needed."""
+    weights = (weights or "").upper()
+    node_ids, node_id_map = _node_id_index(graph)
     edge_weights: list[float] = []
     if weights:
         # Raw tie weights: the per-graph ×10/max ``weight`` would turn TOTAL's integer counts into
@@ -2686,80 +2810,48 @@ def detect_sbm(
                 )
         else:  # defensive — parse_strategies already validated the enum
             raise ValueError(f"Unknown SBM weights model: {weights!r}. Choose POISSON or EXPONENTIAL.")
+    return SbmModel(
+        strategy="SBM",
+        nodes=len(node_ids),
+        edges=tuple((node_id_map[s], node_id_map[t]) for s, t in graph.edges()),
+        nested=mode.upper() != "FLAT",
+        weight_model=weights,
+        weights=tuple(edge_weights),
+    )
 
-    try:
-        gt = _import_graph_tool()
-    except ImportError as exc:  # pragma: no cover - optional heavy dependency
-        raise ValueError(
-            "The SBM community strategy requires the 'graph-tool' package, which is not installed. "
-            "Install it via conda-forge ('conda install -c conda-forge graph-tool') or your system "
-            "package manager — it is not available from pip. See docs/community-detection.md."
-        ) from exc
 
-    with _seeded_graph_tool(gt):
-        node_ids, node_id_map = _node_id_index(graph)
-        gt_graph = gt.Graph(directed=True)
-        gt_graph.add_vertex(len(node_ids))
-        state_args: dict[str, Any] = {"deg_corr": SBM_DEGREE_CORRECTED}
-        if weights:
-            rec = gt_graph.new_edge_property("int" if weights == "POISSON" else "double")
-            gt_graph.add_edge_list(
-                [(node_id_map[s], node_id_map[t], w) for (s, t), w in zip(graph.edges(), edge_weights, strict=True)],
-                eprops=[rec],
-            )
-            state_args["recs"] = [rec]
-            state_args["rec_types"] = ["discrete-poisson" if weights == "POISSON" else "real-exponential"]
-        else:
-            gt_graph.add_edge_list([(node_id_map[s], node_id_map[t]) for s, t in graph.edges()])
+def assortative_model(graph: nx.DiGraph) -> SbmModel:
+    """The :class:`SbmModel` of an ``SBM_ASSORTATIVE`` detection on ``graph``: the planted partition on the
+    undirected W+Wᵀ projection, unweighted."""
+    node_ids, node_id_map = _node_id_index(graph)
+    undirected = to_undirected_sum(graph)
+    return SbmModel(
+        strategy="SBM_ASSORTATIVE",
+        nodes=len(node_ids),
+        edges=tuple((node_id_map[s], node_id_map[t]) for s, t in undirected.edges()),
+    )
 
-        nested = mode.upper() != "FLAT"
-        fit_args = {"niter": SBM_FIT_NITER, "beta": SBM_FIT_BETA}
 
-        def _fit() -> Any:
-            if nested:
-                fitted = gt.minimize_nested_blockmodel_dl(
-                    gt_graph, state_args=state_args, multilevel_mcmc_args=fit_args
-                )
-            else:
-                fitted = gt.minimize_blockmodel_dl(gt_graph, state_args=state_args, multilevel_mcmc_args=fit_args)
-            for _ in range(SBM_REFINE_SWEEPS):
-                fitted.multiflip_mcmc_sweep(beta=SBM_FIT_BETA, niter=SBM_REFINE_NITER)
-            return fitted
+def is_sbm_family(strategy_name: str) -> bool:
+    """Whether a strategy is fitted by graph-tool, many times over: ``SBM`` and ``SBM_ASSORTATIVE``."""
+    return strategy_name.upper() in ("SBM", "SBM_ASSORTATIVE")
 
-        tied = _tied_indices(graph, node_ids)
-        fits: list[tuple[float, Any]] = []
-        agreements: list[_FitAgreement] = []
-        state = _best_sbm_fit(
-            _fit,
-            lambda fitted: (fitted.get_levels()[0] if nested else fitted).get_blocks(),
-            diagnostics_out=diagnostics_out,
-            compare_on=tied,
-            fits_out=fits,
-            agreement_out=agreements,
+
+def hand_out_sbm_fits(pool: Any, instance: "StrategyInstance", graph: nx.DiGraph) -> list[Any]:
+    """Hand the :data:`SBM_FIT_RESTARTS` fits of an SBM-family detection to the worker processes of ``pool``
+    (``network.workers``): the tasks to give :func:`detect` as ``sbm_fits``. Each fit has its own seed
+    (:func:`sbm_fit`), so the detection reports what it reports in one process. Raises what the detection
+    would raise on weights that do not fit the model."""
+    if not graph.number_of_nodes():
+        return []
+    if instance.name == "SBM":
+        params = instance.params_dict
+        model = sbm_model(
+            graph, str(params.get("mode", SBM_DEFAULT_MODE)), str(params.get("weights", SBM_DEFAULT_WEIGHTS) or "")
         )
-
-        confidence: dict[str, float] | None = None
-        community_map: CommunityMap
-        if refine == "MCMC":
-            import numpy as np
-
-            if nested:
-                # Pad the hierarchy with empty levels so it can grow during sampling — graph-tool's documented
-                # equilibration pattern. (Older releases also took ``sampling=True`` here; graph-tool ≥ 2.4x
-                # dropped it — nested states are always sampling-ready — and warns on the unknown keyword.)
-                state = state.copy(bs=state.get_bs() + [np.zeros(1)] * SBM_NESTED_PAD_LEVELS)
-            community_map, confidence = _mcmc_partition_mode(
-                gt, state, gt_graph, node_ids, lambda s: s.levels[0].b if nested else s.b
-            )
-            agreements.append(_record_posterior_agreement(diagnostics_out, community_map, node_ids, fits, tied))
-            confidence = _tied_confidence(graph, confidence)
-        else:
-            blocks = (state.get_levels()[0] if nested else state).get_blocks()
-            community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}
-
-    final_map, palette = _finalize_partition(graph, community_map, palette_name, reverse=reverse)
-    _publish_stability(stability_out, agreements[-1] if agreements else None, node_ids, final_map, graph)
-    return final_map, palette, confidence
+    else:
+        model = assortative_model(graph)
+    return [pool.submit(sbm_fit, model, index) for index in range(SBM_FIT_RESTARTS)]
 
 
 def detect_sbm_assortative(
@@ -2770,6 +2862,7 @@ def detect_sbm_assortative(
     reverse: bool = False,
     diagnostics_out: "dict[str, Any] | None" = None,
     stability_out: "AssignmentStability | None" = None,
+    fits: "list[Any] | None" = None,
 ) -> tuple[CommunityMap, CommunityPalette, "dict[str, float] | None"]:
     """Bayesian planted-partition communities (Zhang & Peixoto 2020) via graph-tool's ``PPBlockState``.
 
@@ -2805,50 +2898,22 @@ def detect_sbm_assortative(
     refine = (refine or "").upper()
     if not graph.number_of_nodes():
         return {}, {}, None
-    try:
-        gt = _import_graph_tool()
-    except ImportError as exc:  # pragma: no cover - optional heavy dependency
-        raise ValueError(
-            "The SBM_ASSORTATIVE community strategy requires the 'graph-tool' package, which is not "
-            "installed. Install it via conda-forge ('conda install -c conda-forge graph-tool') or your "
-            "system package manager — it is not available from pip. See docs/community-detection.md."
-        ) from exc
+    model = assortative_model(graph)
+    node_ids, _ = _node_id_index(graph)
+    tied = _tied_indices(graph, node_ids)
+    runs = _sbm_runs(model, fits)
+    agreements: list[_FitAgreement] = []
+    best = _best_sbm_run(runs, diagnostics_out=diagnostics_out, compare_on=tied, agreement_out=agreements)
 
-    with _seeded_graph_tool(gt):
-        node_ids, node_id_map = _node_id_index(graph)
-        undirected = to_undirected_sum(graph)
-        gt_graph = gt.Graph(directed=False)
-        gt_graph.add_vertex(len(node_ids))
-        gt_graph.add_edge_list([(node_id_map[s], node_id_map[t]) for s, t in undirected.edges()])
-
-        fit_args = {"niter": SBM_FIT_NITER, "beta": SBM_FIT_BETA}
-
-        def _fit() -> Any:
-            fitted = gt.minimize_blockmodel_dl(gt_graph, state=gt.PPBlockState, multilevel_mcmc_args=fit_args)
-            fitted.multiflip_mcmc_sweep(beta=PP_GREEDY_BETA, niter=PP_GREEDY_NITER)
-            return fitted
-
-        tied = _tied_indices(graph, node_ids)
-        fits: list[tuple[float, Any]] = []
-        agreements: list[_FitAgreement] = []
-        state = _best_sbm_fit(
-            _fit,
-            lambda fitted: fitted.get_blocks(),
-            diagnostics_out=diagnostics_out,
-            compare_on=tied,
-            fits_out=fits,
-            agreement_out=agreements,
-        )
-
-        confidence: dict[str, float] | None = None
-        community_map: CommunityMap
-        if refine == "MCMC":
-            community_map, confidence = _mcmc_partition_mode(gt, state, gt_graph, node_ids, lambda s: s.get_blocks())
-            agreements.append(_record_posterior_agreement(diagnostics_out, community_map, node_ids, fits, tied))
-            confidence = _tied_confidence(graph, confidence)
-        else:
-            blocks = state.get_blocks()
-            community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}
+    confidence: dict[str, float] | None = None
+    community_map: CommunityMap
+    if refine == "MCMC":
+        community_map, confidence = _sbm_posterior(model, best, node_ids, lambda s: s.get_blocks())
+        agreements.append(_record_posterior_agreement(diagnostics_out, community_map, node_ids, runs, tied))
+        confidence = _tied_confidence(graph, confidence)
+    else:
+        blocks = runs[best][1]
+        community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}
 
     final_map, palette = _finalize_partition(graph, community_map, palette_name, reverse=reverse)
     _publish_stability(stability_out, agreements[-1] if agreements else None, node_ids, final_map, graph)
@@ -2914,8 +2979,13 @@ def write_assignment_stability(
     }
 
 
-def detect(
-    instance: "StrategyInstance | str",
+def _no_confidence(found: tuple[CommunityMap, CommunityPalette]) -> tuple[CommunityMap, CommunityPalette, None]:
+    """What a detector without a confidence found, as :func:`_detect`'s three values."""
+    return (*found, None)
+
+
+def _detect(
+    instance: "StrategyInstance",
     palette_name: str,
     graph: nx.DiGraph,
     channel_dict: dict[str, Any],
@@ -2923,23 +2993,12 @@ def detect(
     reverse: bool = False,
     diagnostics_out: "dict[str, Any] | None" = None,
     stability_out: "AssignmentStability | None" = None,
-) -> tuple[CommunityMap, CommunityPalette]:
-    """Run community detection for one strategy instance. Returns (community_map, community_palette).
-
-    ``instance`` is a :class:`StrategyInstance`; a bare strategy-name string is also accepted (wrapped
-    as a parameter-free instance) for convenience. Parameterised strategies read their tunable values
-    from the instance — LEIDEN_CPM its ``resolution`` γ, which when omitted (auto) is the weighted edge
-    density of ``graph`` (:func:`cpm_resolution` reports the γ used).
-
-    ``diagnostics_out``, when given, receives the fit summary of the stochastic detectors — how many
-    seeded fits ran, the best and worst objective value, and how far the fits agree with the reported
-    partition (:func:`_select_best_run`). ``stability_out`` receives where they agree: each channel's
-    assignment stability and each community's stability (:class:`AssignmentStability`; the caller attaches them
-    with :func:`write_assignment_stability`). KCORE and the label-group partitions are deterministic and leave
-    both empty.
-    """
-    if isinstance(instance, str):
-        instance = StrategyInstance(instance.upper())
+    sbm_fits: "list[Any] | None" = None,
+) -> "tuple[CommunityMap, CommunityPalette, dict[str, float] | None]":
+    """The detection behind :func:`detect` and :func:`detect_apart`: ``(community_map, community_palette,
+    confidence)``, the last the SBM family's per-channel confidence under ``refine=MCMC`` and ``None``
+    otherwise. It reads ``graph`` and ``channel_dict`` and writes on neither. ``sbm_fits``: the fits of an
+    SBM-family detection when they were handed to worker processes (:func:`hand_out_sbm_fits`)."""
     strategy = instance.name
     params = instance.params_dict
     if strategy == "CONSENSUS":
@@ -2957,28 +3016,36 @@ def detect(
             "separately by the export pipeline (detect_leiden_temporal), not by detect()."
         )
     if strategy == "KCORE":
-        return detect_kcore(graph, palette_name, reverse=reverse)
+        return _no_confidence(detect_kcore(graph, palette_name, reverse=reverse))
     if strategy == "LEIDEN":
-        return detect_leiden(
-            graph, palette_name, reverse=reverse, diagnostics_out=diagnostics_out, stability_out=stability_out
+        return _no_confidence(
+            detect_leiden(
+                graph, palette_name, reverse=reverse, diagnostics_out=diagnostics_out, stability_out=stability_out
+            )
         )
     if strategy == "LEIDEN_DIRECTED":
-        return detect_leiden_directed(
-            graph, palette_name, reverse=reverse, diagnostics_out=diagnostics_out, stability_out=stability_out
+        return _no_confidence(
+            detect_leiden_directed(
+                graph, palette_name, reverse=reverse, diagnostics_out=diagnostics_out, stability_out=stability_out
+            )
         )
     if strategy == "LEIDEN_CPM":
         # An omitted / auto resolution reaches the detector as None → the graph's own density.
-        return detect_leiden_cpm(
-            graph,
-            palette_name,
-            instance_resolution(instance),
-            reverse=reverse,
-            diagnostics_out=diagnostics_out,
-            stability_out=stability_out,
+        return _no_confidence(
+            detect_leiden_cpm(
+                graph,
+                palette_name,
+                instance_resolution(instance),
+                reverse=reverse,
+                diagnostics_out=diagnostics_out,
+                stability_out=stability_out,
+            )
         )
     if strategy == "LOUVAIN":
-        return detect_louvain(
-            graph, palette_name, reverse=reverse, diagnostics_out=diagnostics_out, stability_out=stability_out
+        return _no_confidence(
+            detect_louvain(
+                graph, palette_name, reverse=reverse, diagnostics_out=diagnostics_out, stability_out=stability_out
+            )
         )
     if strategy == "SBM":
         community_map, community_palette, confidence = detect_sbm(
@@ -2990,9 +3057,9 @@ def detect(
             reverse=reverse,
             diagnostics_out=diagnostics_out,
             stability_out=stability_out,
+            fits=sbm_fits,
         )
-        _write_confidence(graph, channel_dict, instance, confidence)
-        return community_map, community_palette
+        return community_map, community_palette, confidence
     if strategy == "SBM_ASSORTATIVE":
         community_map, community_palette, confidence = detect_sbm_assortative(
             graph,
@@ -3001,15 +3068,108 @@ def detect(
             reverse=reverse,
             diagnostics_out=diagnostics_out,
             stability_out=stability_out,
+            fits=sbm_fits,
         )
-        _write_confidence(graph, channel_dict, instance, confidence)
-        return community_map, community_palette
+        return community_map, community_palette, confidence
     gid = labelgroup_id(strategy)
     if gid is not None:
         # LABELGROUP<id> builds its palette from each Label's own colour directly, so the
         # palette_name / reverse flags don't apply.
-        return detect_labelgroup(gid, channel_dict)
+        return _no_confidence(detect_labelgroup(gid, channel_dict))
     raise ValueError(f"Unknown community strategy: {strategy!r}. Choose from {sorted(VALID_STRATEGIES)}.")
+
+
+def detect(
+    instance: "StrategyInstance | str",
+    palette_name: str,
+    graph: nx.DiGraph,
+    channel_dict: dict[str, Any],
+    *,
+    reverse: bool = False,
+    diagnostics_out: "dict[str, Any] | None" = None,
+    stability_out: "AssignmentStability | None" = None,
+    sbm_fits: "list[Any] | None" = None,
+) -> tuple[CommunityMap, CommunityPalette]:
+    """Run community detection for one strategy instance. Returns (community_map, community_palette).
+
+    ``instance`` is a :class:`StrategyInstance`; a bare strategy-name string is also accepted (wrapped
+    as a parameter-free instance) for convenience. Parameterised strategies read their tunable values
+    from the instance — LEIDEN_CPM its ``resolution`` γ, which when omitted (auto) is the weighted edge
+    density of ``graph`` (:func:`cpm_resolution` reports the γ used).
+
+    ``diagnostics_out``, when given, receives the fit summary of the stochastic detectors — how many
+    seeded fits ran, the best and worst objective value, and how far the fits agree with the reported
+    partition (:func:`_select_best_run`). ``stability_out`` receives where they agree: each channel's
+    assignment stability and each community's stability (:class:`AssignmentStability`; the caller attaches them
+    with :func:`write_assignment_stability`). KCORE and the label-group partitions are deterministic and leave
+    both empty.
+
+    An SBM-family ``refine=MCMC`` confidence is written to the node data and ``channel_dict``
+    (:func:`_write_confidence`); :func:`detect_apart` is the same detection without that write. ``sbm_fits``
+    holds the fits of an SBM-family detection when they were handed to worker processes
+    (:func:`hand_out_sbm_fits`).
+    """
+    if isinstance(instance, str):
+        instance = StrategyInstance(instance.upper())
+    community_map, community_palette, confidence = _detect(
+        instance,
+        palette_name,
+        graph,
+        channel_dict,
+        reverse=reverse,
+        diagnostics_out=diagnostics_out,
+        stability_out=stability_out,
+        sbm_fits=sbm_fits,
+    )
+    _write_confidence(graph, channel_dict, instance, confidence)
+    return community_map, community_palette
+
+
+class Detection(NamedTuple):
+    """What one detection found, as plain values: what :func:`detect_apart` returns and :func:`take_detection`
+    takes. ``fit`` is the fit summary (``diagnostics_out``), ``stability`` where the fits agree, ``confidence``
+    the SBM family's per-channel confidence or ``None``."""
+
+    community_map: CommunityMap
+    palette: CommunityPalette
+    fit: dict[str, Any]
+    stability: AssignmentStability
+    confidence: "dict[str, float] | None"
+
+
+def detect_apart(
+    instance: "StrategyInstance",
+    palette_name: str,
+    graph: nx.DiGraph,
+    channel_dict: dict[str, Any],
+    *,
+    reverse: bool = False,
+) -> Detection:
+    """One detection that changes nothing it is given: everything it found comes back as a :class:`Detection`.
+    It is what a worker process runs (``network.workers``), on its own copy of the graph; the analysis then
+    writes the result onto the real one (:func:`take_detection`). The same computation as :func:`detect`."""
+    fit: dict[str, Any] = {}
+    stability = AssignmentStability()
+    community_map, palette, confidence = _detect(
+        instance, palette_name, graph, channel_dict, reverse=reverse, diagnostics_out=fit, stability_out=stability
+    )
+    return Detection(community_map, palette, fit, stability, confidence)
+
+
+def take_detection(
+    graph: nx.DiGraph, channel_dict: dict[str, Any], instance: "StrategyInstance", detection: Detection
+) -> None:
+    """Write onto the graph what :func:`detect` writes while it detects: the SBM family's confidence."""
+    _write_confidence(graph, channel_dict, instance, detection.confidence)
+
+
+def worth_a_worker(strategy_name: str) -> bool:
+    """Whether a detection is long enough to be handed to a worker process as a whole: the detectors that
+    fit many times, but for the SBM family, whose fits are handed out one by one instead
+    (:func:`hand_out_sbm_fits`). A label group and the k-core shells are read off the graph in no time, and a
+    label group reads the labels from the database."""
+    name = strategy_name.upper()
+    return name != "KCORE" and not is_metadata_strategy(name) and not is_sbm_family(name)
 
 
 def apply_to_graph(

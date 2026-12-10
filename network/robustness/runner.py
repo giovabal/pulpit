@@ -53,6 +53,7 @@ from network.robustness.metrics import (
     critical_threshold,
     efficiency_curve,
     r_index,
+    reach_draws,
     weighted_global_efficiency,
 )
 from network.robustness.modular import modular_robustness_curves
@@ -68,6 +69,9 @@ _METRIC_KEYS: dict[str, str] = {"wcc": "WCC", "scc": "SCC", "reach": "REACH", "s
 # orders — each grid point costs an all-pairs Dijkstra, so the full
 # n_random_runs averaging used for the (cheap) residual sizes is off the table.
 _EFFICIENCY_ORDERS_CAP = 10
+#: Removal orders whose curves make one computation handed to a worker process. It changes no figure: the
+#: curves come back order by order and are averaged as in one process.
+ORDERS_PER_TASK = 10
 
 #: The values fixed in this module (``PARAMETERS.md``).  α, the strategies, the random-order runs,
 #: the null graphs and model, the seed, the REACH sample and the α grid are run options
@@ -151,8 +155,15 @@ def run_robustness(
     config: RobustnessConfig | None = None,
     *,
     progress: Callable[[str], None] | None = None,
+    pool: Any = None,
 ) -> dict[str, Any]:
     """Run the full robustness battery on *G* and return a JSON-serialisable payload.
+
+    *pool* (``network.workers.Workers``) spreads the attack curves — nearly all of the battery's cost — over
+    worker processes. The figures are those of a run in one process, to the last digit: everything random
+    (the removal orders, the null graphs, what a sampled REACH curve draws) is drawn here, from the one
+    stream and in the same order, and a worker only computes the curves those draws determine
+    (:class:`_StrategyCurves`).
 
     *partitions* maps a partition label (e.g. ``"leiden"``) to a
     ``{node_id: community_id}`` dict — usually a strategy result from
@@ -260,15 +271,52 @@ def run_robustness(
     seen: set[str] = set()
     resolved = [c for c in resolved if not (c in seen or seen.add(c))]
 
+    # The curves of a strategy on a graph, in two moves: planned — what is random is drawn, and with worker
+    # processes the curves are handed out — and taken. One process computes at the planning, so each step
+    # is announced there; with workers the step is announced where its result is waited for.
+    spread = pool is not None and pool.spread
+
+    def plan(label: str, g: nx.DiGraph, canonical: str) -> _StrategyCurves:
+        if not spread:
+            progress(label)
+        return _StrategyCurves(g, canonical, config.n_random_runs, config.reach_sample, rng, pool)
+
+    def take(label: str, planned: _StrategyCurves) -> dict[str, list[float]]:
+        if spread:
+            progress(label)
+        return planned.mean_curves()
+
+    def plan_nulls() -> list[tuple[str, str, _StrategyCurves]]:
+        planned_nulls = []
+        for k, null_g in enumerate(
+            null_distribution(
+                backbone,
+                n_simulations=config.n_null,
+                rng=rng,
+                n_swaps=config.n_rewire_swaps,
+                model=config.null_model,
+            ),
+            start=1,
+        ):
+            for canonical in resolved:
+                label = f"null/{canonical}/{k}"
+                planned_nulls.append((label, canonical, plan(label, null_g, canonical)))
+        return planned_nulls
+
     # 4. Per-strategy curves on the (possibly filtered) backbone
     strategy_results: dict[str, dict[str, Any]] = {}
     strategy_orders: dict[str, list[list[Any]]] = {}
+    observed: dict[str, _StrategyCurves] = {}
+    nulls: list[tuple[str, str, _StrategyCurves]] | None = None
     for canonical in resolved:
-        progress(canonical)
-        orders, mean_curves = _compute_strategy_curves(
-            backbone, canonical, config.n_random_runs, config.reach_sample, rng
-        )
-        strategy_orders[canonical] = orders
+        observed[canonical] = plan(canonical, backbone, canonical)
+    if spread and config.n_null > 0:
+        # With workers the null graphs are planned before anything is waited for, so that every curve is
+        # handed out at once. The stream is drawn in the same order as below: nothing in between draws.
+        nulls = plan_nulls()
+    for canonical in resolved:
+        mean_curves = take(canonical, observed[canonical])
+        strategy_orders[canonical] = observed[canonical].orders
         strategy_results[canonical] = {
             "label": strategy_label(canonical),
             **{f"curve_{m}": mean_curves[m] for m in _METRICS},
@@ -297,25 +345,15 @@ def run_robustness(
         null_curves: dict[str, dict[str, list[list[float]]]] = {
             canonical: {m: [] for m in _METRICS} for canonical in resolved
         }
-        for k, null_g in enumerate(
-            null_distribution(
-                backbone,
-                n_simulations=config.n_null,
-                rng=rng,
-                n_swaps=config.n_rewire_swaps,
-                model=config.null_model,
-            ),
-            start=1,
-        ):
-            for canonical in resolved:
-                progress(f"null/{canonical}/{k}")
-                _, mean_curves_null = _compute_strategy_curves(
-                    null_g, canonical, config.n_random_runs, config.reach_sample, rng
-                )
-                for m in _METRICS:
-                    curve = mean_curves_null[m]
-                    null_curves[canonical][m].append(curve)
-                    null_rs[canonical][m].append(r_index(curve))
+        if nulls is None:
+            nulls = plan_nulls()
+        for label, canonical, planned in nulls:
+            mean_curves_null = take(label, planned)
+            for m in _METRICS:
+                curve = mean_curves_null[m]
+                null_curves[canonical][m].append(curve)
+                null_rs[canonical][m].append(r_index(curve))
+        nulls = []
         for canonical in resolved:
             null_data: dict[str, Any] = {"model": config.null_model}
             for m in _METRICS:
@@ -360,10 +398,8 @@ def run_robustness(
         if "random" in strategy_results:
             random_curves = {m: strategy_results["random"][f"curve_{m}"] for m in _METRICS}
         else:
-            progress("banwave/random-baseline")
-            _, random_curves = _compute_strategy_curves(
-                backbone, "random", config.n_random_runs, config.reach_sample, rng
-            )
+            baseline = plan("banwave/random-baseline", backbone, "random")
+            random_curves = take("banwave/random-baseline", baseline)
         ban_waves = {}
         for partition_name, partition in partitions.items():
             progress(f"banwave/{partition_name}")
@@ -397,10 +433,12 @@ def run_robustness(
                 "backbone_m": bb.number_of_edges(),
                 "r": {},
             }
+            at_alpha = {
+                canonical: _StrategyCurves(bb, canonical, config.n_random_runs, config.reach_sample, rng, pool)
+                for canonical in resolved
+            }
             for canonical in resolved:
-                _, mean_curves_a = _compute_strategy_curves(
-                    bb, canonical, config.n_random_runs, config.reach_sample, rng
-                )
+                mean_curves_a = at_alpha[canonical].mean_curves()
                 row["r"][canonical] = {m: r_index(mean_curves_a[m]) for m in _METRICS}
             rows_by_alpha.append(row)
         alpha_sensitivity = {"strategies": list(resolved), "rows": rows_by_alpha}
@@ -455,6 +493,99 @@ def strategy_r_indices(
 # ── private helpers ──────────────────────────────────────────────────────────
 
 
+def _strategy_orders(
+    g: nx.DiGraph, strategy_token: str, n_random_runs: int, rng: np.random.Generator
+) -> list[list[Any]]:
+    """The removal orders of *strategy_token* on *g*: ``n_random_runs`` independent orderings for
+    ``"random"``, the one deterministic order of every other strategy."""
+    if strategy_token == "random":
+        return [removal_order(g, "random", rng=rng) for _ in range(n_random_runs)]
+    return [removal_order(g, strategy_token, rng=rng)]
+
+
+def _reach_states(
+    g: nx.DiGraph, orders: list[list[Any]], reach_sample: int | None, rng: np.random.Generator
+) -> list[dict[str, Any] | None]:
+    """The state of ``rng`` at the start of each order's REACH curve, with ``rng`` moved past what that curve
+    draws (:func:`~network.robustness.metrics.reach_draws`); ``None`` for a curve that draws nothing, which is
+    every curve of a graph no larger than the sample. The other metrics draw nothing."""
+    states: list[dict[str, Any] | None] = []
+    for order in orders:
+        state = rng.bit_generator.state
+        states.append(state if reach_draws(g, order, reach_sample, rng) else None)
+    return states
+
+
+def order_curves(
+    g: nx.DiGraph, orders: list[list[Any]], reach_sample: int | None, states: list[dict[str, Any] | None]
+) -> dict[str, list[list[float]]]:
+    """The residual-size curve of every order, per metric: ``{metric: [curve of each order]}``.
+
+    Everything random was drawn before (:func:`_strategy_orders`, :func:`_reach_states`), so this computes the
+    same curves wherever and whenever it runs: it is what a worker process is handed
+    (``network.workers``). A REACH curve that samples resumes the generator from its noted state.
+    """
+    curves: dict[str, list[list[float]]] = {m: [] for m in _METRICS}
+    for order, state in zip(orders, states, strict=True):
+        for m in _METRICS:
+            kwargs: dict[str, Any] = {}
+            if m == "reach":
+                rng = np.random.default_rng()
+                if state is not None:
+                    rng.bit_generator.state = state
+                kwargs = {"reach_sample": reach_sample, "rng": rng}
+            curves[m].append(attack_curve(g, order, _METRIC_KEYS[m], **kwargs))
+    return curves
+
+
+class _StrategyCurves:
+    """The curves of one strategy on one graph: its orders drawn, its curves computed here or by workers.
+
+    Making one draws from ``rng`` exactly what computing the curves in place would draw, in the same order —
+    the orders, then what each order's REACH curve samples — so the stream every strategy and every null
+    graph shares runs as it does in one process, whoever computes the curves. With worker processes the orders
+    are handed out :data:`ORDERS_PER_TASK` at a time; without, the curves are computed at once.
+    """
+
+    def __init__(
+        self,
+        g: nx.DiGraph,
+        strategy_token: str,
+        n_random_runs: int,
+        reach_sample: int | None,
+        rng: np.random.Generator,
+        pool: Any = None,
+    ) -> None:
+        self.orders = _strategy_orders(g, strategy_token, n_random_runs, rng)
+        states = _reach_states(g, self.orders, reach_sample, rng)
+        self._tasks: list[Any] = []
+        self._means: dict[str, list[float]] | None = None
+        if pool is not None and pool.spread:
+            for first in range(0, len(self.orders), ORDERS_PER_TASK):
+                last = first + ORDERS_PER_TASK
+                self._tasks.append(
+                    pool.submit(order_curves, g, self.orders[first:last], reach_sample, states[first:last])
+                )
+        else:
+            self._means = self._mean(order_curves(g, self.orders, reach_sample, states))
+
+    @staticmethod
+    def _mean(curves: dict[str, list[list[float]]]) -> dict[str, list[float]]:
+        return {m: _mean_curve(curves[m]) for m in _METRICS}
+
+    def mean_curves(self) -> dict[str, list[float]]:
+        """``{metric: mean curve over the orders}``, waiting for the workers when they compute it."""
+        if self._means is None:
+            curves: dict[str, list[list[float]]] = {m: [] for m in _METRICS}
+            for task in self._tasks:
+                part = task.result()
+                for m in _METRICS:
+                    curves[m].extend(part[m])
+            self._means = self._mean(curves)
+            self._tasks = []
+        return self._means
+
+
 def _compute_strategy_curves(
     g: nx.DiGraph,
     strategy_token: str,
@@ -470,20 +601,8 @@ def _compute_strategy_curves(
     modular pass can reuse the first order and the efficiency pass can
     average over (a capped number of) them without recomputing.
     """
-    if strategy_token == "random":
-        orders = [removal_order(g, "random", rng=rng) for _ in range(n_random_runs)]
-    else:
-        orders = [removal_order(g, strategy_token, rng=rng)]
-
-    curves_per_metric: dict[str, list[list[float]]] = {m: [] for m in _METRICS}
-    for order in orders:
-        for m in _METRICS:
-            kwargs: dict[str, Any] = {}
-            if m == "reach":
-                kwargs = {"reach_sample": reach_sample, "rng": rng}
-            curves_per_metric[m].append(attack_curve(g, order, _METRIC_KEYS[m], **kwargs))
-
-    return orders, {m: _mean_curve(curves_per_metric[m]) for m in _METRICS}
+    planned = _StrategyCurves(g, strategy_token, n_random_runs, reach_sample, rng)
+    return planned.orders, planned.mean_curves()
 
 
 def _mean_curve(curves: list[list[float]]) -> list[float]:

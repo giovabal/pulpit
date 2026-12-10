@@ -234,6 +234,7 @@ Edge direction is fixed: a forward of Y's content by X produces an X→Y edge (c
 | `computation.event_window_weeks` | Event impact: weeks on each side of an event's week the model is fitted on. | `26` |
 | `computation.calibration` | The saved calibration (Manage → Calibration) the Structural Analysis form starts on, by name: the values of the parameters a [calibration](calibration.md#saved-calibrations) checks. Empty = Pulpit's own values. The command line names one with `--calibration`. | `""` |
 | `computation.mrqap_permutations` | MRQAP: channel relabellings per predictor behind each dyadic-regression p-value (the smallest p is 1/(N+1)); `0` = coefficients only. | `1000` |
+| `computation.jobs` | Worker processes a structural analysis spreads its work over (`--jobs`). `0` = left to Pulpit: half the processors, eight at most. It changes how long a run takes, never its results ([Workflow § Other useful analysis options](workflow.md#other-useful-analysis-options)). | `0` |
 
 ## `[interest]`
 
