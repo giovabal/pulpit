@@ -17,7 +17,7 @@ from django.core.management.base import BaseCommand
 from django.db import OperationalError, connection
 from django.db.models import Count, Exists, Max, Min, OuterRef, Q
 
-from crawler import history
+from crawler import history, waits
 from crawler.channel_crawler import ChannelCrawler, user_account_fields
 from crawler.client import TelegramAPIClient
 from crawler.custom_emoji import resolve_custom_emoji
@@ -213,7 +213,8 @@ def per_channel_step(
         printer.newline()
         stdout.write(style.WARNING(f"Flood wait {action} for {channel}: {exc}"))
         if not settings.IGNORE_FLOODWAIT:
-            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+            with waits.flood_wait():
+                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
     except Exception as exc:
         printer.newline()
         if _db_locked(exc):
@@ -787,7 +788,8 @@ class Command(BaseCommand):
                     )
                 )
                 if not settings.IGNORE_FLOODWAIT:
-                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                    with waits.flood_wait():
+                        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                 return None
             except Exception as error:  # noqa: BLE001 - logged for the operator
                 printer.newline()
@@ -815,7 +817,8 @@ class Command(BaseCommand):
                 self.style.WARNING(f"Skipping {action} for channel {channel.telegram_id} due to flood wait: {error}")
             )
             if not settings.IGNORE_FLOODWAIT:
-                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                with waits.flood_wait():
+                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
             return None
         except errors.rpcerrorlist.ChannelPrivateError:
             printer.newline()
@@ -873,7 +876,8 @@ class Command(BaseCommand):
             printer.newline()
             self.stdout.write(self.style.WARNING(f"Flood wait resolving entity for {channel}: {exc}"))
             if not settings.IGNORE_FLOODWAIT:
-                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                with waits.flood_wait():
+                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
             return
         except errors.rpcerrorlist.ChannelPrivateError:
             printer.newline()
@@ -1011,7 +1015,8 @@ class Command(BaseCommand):
                 self.style.WARNING(f"Skipping retry-lost for channel {channel.telegram_id} due to flood wait: {error}")
             )
             if not settings.IGNORE_FLOODWAIT:
-                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                with waits.flood_wait():
+                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
             return
         except errors.rpcerrorlist.ChannelPrivateError:
             printer.newline()
@@ -1061,7 +1066,8 @@ class Command(BaseCommand):
                 self.style.WARNING(f"Skipping refresh for channel {channel.telegram_id} due to flood wait: {error}")
             )
             if not settings.IGNORE_FLOODWAIT:
-                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                with waits.flood_wait():
+                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
             return
         except errors.rpcerrorlist.ChannelPrivateError:
             printer.newline()
@@ -1325,7 +1331,8 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(f"Flood wait for {channel}: {exc}"))
                 skipped += n
                 if not settings.IGNORE_FLOODWAIT:
-                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                    with waits.flood_wait():
+                        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                 continue
             except errors.rpcerrorlist.ChannelPrivateError:
                 printer.newline()
@@ -1351,7 +1358,8 @@ class Command(BaseCommand):
                     self.stdout.write(self.style.WARNING(f"Flood wait fetching messages for {channel}: {exc}"))
                     skipped += len(batch_tids)
                     if not settings.IGNORE_FLOODWAIT:
-                        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                        with waits.flood_wait():
+                            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                     continue
                 except Exception as exc:
                     printer.newline()
@@ -1780,14 +1788,19 @@ class Command(BaseCommand):
         try:
             self.stdout.write("Connecting to Telegram…", ending="")
             self.stdout.flush()
-            with TelegramClient(
-                settings.TELEGRAM_SESSION_NAME,
-                settings.TELEGRAM_API_ID,
-                settings.TELEGRAM_API_HASH,
-                connection_retries=settings.TELEGRAM_CONNECTION_RETRIES,
-                retry_delay=settings.TELEGRAM_RETRY_DELAY,
-                flood_sleep_threshold=settings.TELEGRAM_FLOOD_SLEEP_THRESHOLD,
-            ).start(phone=settings.TELEGRAM_PHONE_NUMBER) as client:
+            # Every Telethon call runs this loop until it is answered: the time spent in it is the time
+            # spent waiting for Telegram (crawler.waits).
+            with (
+                waits.watching(loop),
+                TelegramClient(
+                    settings.TELEGRAM_SESSION_NAME,
+                    settings.TELEGRAM_API_ID,
+                    settings.TELEGRAM_API_HASH,
+                    connection_retries=settings.TELEGRAM_CONNECTION_RETRIES,
+                    retry_delay=settings.TELEGRAM_RETRY_DELAY,
+                    flood_sleep_threshold=settings.TELEGRAM_FLOOD_SLEEP_THRESHOLD,
+                ).start(phone=settings.TELEGRAM_PHONE_NUMBER) as client,
+            ):
                 self.stdout.write(" done")
                 # A pause disconnects (closing the session file too) and reconnects on resume.
                 with self._pause.holding(client.disconnect, client.connect, label="the Telegram connection"):
@@ -1869,7 +1882,14 @@ class Command(BaseCommand):
         with sigterm_exits(), crawl_download_dir() as download_temp_dir:
             self._pause = PauseGate.from_env(stdout=self.stdout, style=self.style)
             self._download_temp_dir = download_temp_dir
-            self._handle(*args, **options)
+            waits.start()
+            try:
+                self._handle(*args, **options)
+            finally:
+                # However the run ends: a crawl mostly waits, and this says on what (crawler.waits).
+                line = waits.report(paused=self._pause.paused_seconds)
+                if line:
+                    self.stdout.write(line)
 
     def _handle(self, *args: Any, **options: Any) -> None:
         from django.core.management.base import CommandError
@@ -1976,7 +1996,8 @@ class Command(BaseCommand):
                                         self.stdout.write("", ending="\n")
                                         self.stdout.write(self.style.WARNING(f"Flood wait for {meta_ch}: {flood_err}"))
                                         if not settings.IGNORE_FLOODWAIT:
-                                            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                                            with waits.flood_wait():
+                                                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                                         continue
                                     except Exception as resolve_err:
                                         logger.warning("Could not resolve entity for %s: %s", meta_ch, resolve_err)
@@ -1997,7 +2018,8 @@ class Command(BaseCommand):
                                             "Flood wait downloading the profile picture for %s: %s", meta_ch, pic_err
                                         )
                                         if not settings.IGNORE_FLOODWAIT:
-                                            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                                            with waits.flood_wait():
+                                                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                                     except Exception as pic_err:
                                         logger.warning(
                                             "Could not download the profile picture for %s: %s", meta_ch, pic_err
@@ -2041,7 +2063,8 @@ class Command(BaseCommand):
                                                 self.style.WARNING(f"Flood wait while fetching about references: {exc}")
                                             )
                                             if not settings.IGNORE_FLOODWAIT:
-                                                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                                                with waits.flood_wait():
+                                                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                                             break
                                         except ValueError:
                                             pass
@@ -2074,7 +2097,8 @@ class Command(BaseCommand):
                                         self.style.WARNING(f"Flood wait while fetching recommended channels: {exc}")
                                     )
                                     if not settings.IGNORE_FLOODWAIT:
-                                        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                                        with waits.flood_wait():
+                                            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                                     break
                                 except Exception as exc:
                                     logger.warning("Error fetching recommended channels for %s: %s", ch_rec, exc)
@@ -2120,7 +2144,8 @@ class Command(BaseCommand):
                                             )
                                         )
                                         if not settings.IGNORE_FLOODWAIT:
-                                            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                                            with waits.flood_wait():
+                                                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                                         continue
                                     except Exception as error:  # noqa: BLE001 — one bad channel must not abort the run
                                         printer.newline()

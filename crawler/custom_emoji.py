@@ -28,6 +28,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from crawler import waits
 from crawler.client import TelegramAPIClient
 from webapp.models import CustomEmoji, CustomEmojiPack, MessageCustomEmoji
 
@@ -168,7 +169,8 @@ def _pending_ids(download: bool, check_files: bool) -> list[int]:
 def _flood_wait(error: errors.FloodWaitError, what: str) -> None:
     logger.warning("Flood wait while %s; the rest is retried later: %s", what, error)
     if not settings.IGNORE_FLOODWAIT:
-        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+        with waits.flood_wait():
+            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
 
 
 def _apply_document(emoji: CustomEmoji, document: Any, media_handler: Any, check_files: bool) -> bool:

@@ -2711,6 +2711,19 @@ class PauseGateTests(_TmpMixin, TestCase):
         self.assertIn("Paused: released the database and A and B.", self._lines())
         self.assertIn("Resumed after", self._lines())
 
+    def test_the_time_spent_paused_is_kept(self):
+        import itertools
+
+        gate = self._gate()
+        fake = _FakeConnections()
+        ticks = itertools.count(100.0, 30.0)  # each look at the clock is 30 seconds after the one before
+        with patch("runner.control.connections", fake), patch("runner.control.time.monotonic", lambda: next(ticks)):
+            self.assertEqual(gate.paused_seconds, 0.0)
+            for _ in range(2):  # two pauses add up
+                self.request.touch()
+                self.assertTrue(gate.checkpoint())
+        self.assertEqual(gate.paused_seconds, 60.0)
+
     def test_inside_a_transaction_waits_for_the_next_checkpoint(self):
         gate = self._gate()
         self.request.touch()

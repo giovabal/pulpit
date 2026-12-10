@@ -5,6 +5,8 @@ from time import sleep
 from django.conf import settings
 from django.utils import timezone
 
+from crawler import waits
+
 from telethon.sync import TelegramClient
 
 
@@ -19,5 +21,6 @@ class TelegramAPIClient:
     def wait(self) -> None:
         w = self.wait_time - (timezone.now() - self.last_call).total_seconds()
         if w > 0:
-            sleep(w + random.uniform(0, 0.5))
+            with waits.pacing():  # counted: most of a crawl's time is this (crawler.waits)
+                sleep(w + random.uniform(0, 0.5))
         self.last_call = timezone.now()

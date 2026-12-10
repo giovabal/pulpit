@@ -10,7 +10,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import Max, Q
 from django.utils import timezone
 
-from crawler import coverage, history
+from crawler import coverage, history, waits
 from crawler.client import TelegramAPIClient
 from crawler.commenting_channels import store_reply_sender
 from crawler.custom_emoji import (
@@ -1179,7 +1179,8 @@ class ChannelCrawler:
             except errors.rpcerrorlist.FloodWaitError:
                 logger.warning("Flood wait during forwarded-channel resolution; %d entries skipped", total - index + 1)
                 if not settings.IGNORE_FLOODWAIT:
-                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                    with waits.flood_wait():
+                        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                 break
             except errors.rpcerrorlist.ChannelPrivateError:
                 Message.objects.filter(pending_forward_telegram_id=channel_id).update(

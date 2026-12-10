@@ -11,6 +11,7 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from crawler import waits
 from crawler.channel_crawler import ChannelCrawler
 from crawler.client import TelegramAPIClient
 from crawler.commenting_channels import (
@@ -77,7 +78,8 @@ class Command(BaseCommand):
             except errors.FloodWaitError as exc:
                 self.stdout.write(self.style.WARNING(f"Flood wait ({exc.seconds}s): stopping; run again to continue."))
                 if not settings.IGNORE_FLOODWAIT:
-                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                    with waits.flood_wait():
+                        sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                 return
         added = sum(n for status, n in counts.items() if status != STATUS_USER_CLASH)
         summary = ", ".join(f"{counts[s]} {s.replace('_', ' ')}" for s in _OUTCOMES if counts.get(s))

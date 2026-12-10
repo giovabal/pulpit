@@ -91,6 +91,8 @@ class PauseGate:
         self.poll_seconds = poll_seconds
         self._sleep = sleep
         self._holds: list[_Hold] = []
+        #: The seconds the run has spent paused so far, for whoever accounts for its time.
+        self.paused_seconds = 0.0
 
     @classmethod
     def from_env(cls, *, stdout: Any = None, style: Any = None) -> PauseGate:
@@ -155,6 +157,7 @@ class PauseGate:
         finally:
             # Also on an abort while paused, so the panel never shows a finished run as paused.
             self.paused_path.unlink(missing_ok=True)
+            self.paused_seconds += time.monotonic() - started
         self._say(f"Resumed after {_duration(time.monotonic() - started)}.", "SUCCESS")
         return True
 

@@ -8,6 +8,7 @@ from django.core.management.base import BaseCommand
 from django.db.models import F, Q
 from django.utils import timezone
 
+from crawler import waits
 from crawler.channel_crawler import ChannelCrawler
 from crawler.client import TelegramAPIClient
 from crawler.media_handler import MediaHandler
@@ -114,7 +115,14 @@ class Command(BaseCommand):
         # sigterm_exits: an abort from the Operations panel disconnects from Telegram on the way out.
         with styled_warning_logs(self.style), sigterm_exits():
             self._pause = PauseGate.from_env(stdout=self.stdout, style=self.style)
-            self._handle(*args, **options)
+            waits.start()
+            try:
+                self._handle(*args, **options)
+            finally:
+                # However the run ends: a search mostly waits, and this says on what (crawler.waits).
+                line = waits.report(paused=self._pause.paused_seconds)
+                if line:
+                    self.stdout.write(line)
 
     def _handle(self, *args: Any, **options: Any) -> None:
         qs = SearchTerm.objects.all().order_by(F("last_check").asc(nulls_first=True))
@@ -134,6 +142,8 @@ class Command(BaseCommand):
                 retry_delay=settings.TELEGRAM_RETRY_DELAY,
                 flood_sleep_threshold=settings.TELEGRAM_FLOOD_SLEEP_THRESHOLD,
             ).start(phone=settings.TELEGRAM_PHONE_NUMBER) as client,
+            # Every Telethon call runs the client's loop until it is answered (crawler.waits).
+            waits.watching(client.loop),
             self._pause.holding(client.disconnect, client.connect, label="the Telegram connection"),
         ):
             api_client = TelegramAPIClient(client)
@@ -202,7 +212,8 @@ class Command(BaseCommand):
         except errors.FloodWaitError as exc:
             self.stdout.write(self.style.WARNING(f"flood wait, skipping: {exc}"))
             if not settings.IGNORE_FLOODWAIT:
-                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                with waits.flood_wait():
+                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
             return None
         except Exception as exc:  # noqa: BLE001 - one bad term must not abort the whole run
             logger.warning("Search failed for term %r: %s", word, exc)
@@ -237,7 +248,8 @@ class Command(BaseCommand):
         except errors.FloodWaitError as exc:
             self.stdout.write(self.style.WARNING(f"flood wait, skipping: {exc}"))
             if not settings.IGNORE_FLOODWAIT:
-                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                with waits.flood_wait():
+                    sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
             return "failed"
         except Exception as exc:  # noqa: BLE001 - one bad identifier must not abort the whole run
             logger.warning("Could not add channel %r: %s", raw, exc)

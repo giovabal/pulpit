@@ -195,6 +195,21 @@ The options panel is organized into four independent groups — each is its own 
 
 > **The first connection to Telegram:** if this is your first run, Telegram will send a verification code to your phone. Enter it in the terminal when prompted.
 
+### Where a crawl's time goes
+
+A crawl takes next to no processor: it waits. When it ends, or is stopped, its log says on what, in one line (a search does the same):
+
+```
+Where the time went: 26 min 10 s pacing the requests to Telegram (1,256 waits), 2 min 30 s waiting for Telegram's answers, no flood wait, 2 min 8 s in Pulpit's own work.
+```
+
+- **Pacing the requests** is Pulpit's own wait before each request, which keeps it under Telegram's limits: `TELEGRAM_CRAWLER_GRACE_TIME` seconds, 1 by default ([Configuration](configuration.md#telegram-client-tuning)). It is usually most of the run, and the one figure a setting changes. Shortening it makes a crawl faster and flood waits more likely.
+- **Waiting for Telegram's answers** is the time the requests themselves take, downloads included: Telegram's own speed and the connection's.
+- **Flood waits** are the seconds Telegram orders a client to wait when it asks too much. The short ones are waited out silently, which is why they show nowhere else in the log.
+- **Pulpit's own work** is what is left: the database, the files, the processor. Only this part depends on the machine, and the *Resources* graphs under the log show it ([Web interface](web-interface.md#operations-panel--operations)).
+
+Time spent paused from the Operations panel is told apart.
+
 ### Custom emoji
 
 A post's custom emoji — the premium, often animated emoji drawn over a span of its text — and its custom-emoji reactions are recorded as the post is stored, whatever the media toggles say: which emoji, at which position, and how many readers reacted with each. After each channel, Pulpit asks Telegram in batches what those emoji are — the plain emoji each stands for, its format and its **pack** (the custom emoji set, titled with one more lookup) — and, when **Sticker download** is on, downloads each emoji's file once, however many posts use it (`media/stickers/emoji/`). An emoji file is shared by every channel using it, so any pass with sticker downloads on — the main one or the environment one — fetches the files still missing. That is what the post cards draw and what the [Emoji packs](web-interface.md#emoji-packs--channelsemoji-packs) page counts per channel. A lookup cut short by a flood wait is resumed by the next crawl.
