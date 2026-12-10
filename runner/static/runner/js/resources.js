@@ -1,8 +1,9 @@
-// What a running task costs the machine, drawn under its log: two graphs over the run's time, processor and
-// memory, each with the task's own line and the whole machine's — and, for the tasks whose readings carry it
-// (the ones that talk to Telegram), a third: what the machine receives and sends over the network. The
-// readings come from the task's wrapper (runner/resources.py) through /operations/resources/<task>/; this
-// file only draws them.
+// What a running task costs the machine, drawn under its log: graphs over the run's time. Processor and
+// memory, each with the task's own line and the whole machine's; where the readings carry it, the disk (what
+// the task itself reads from and writes to storage) and, for the tasks that talk to Telegram, the network
+// (what the machine receives and sends). The room left on the disks the task writes to is told in words, and
+// on the handle when a disk is nearly full. The readings come from the task's wrapper (runner/resources.py)
+// through /operations/resources/<task>/; this file only draws them.
 //
 //   var monitor = PulpitResources.mount(container, url);
 //   monitor.follow();    a run is going on: read now, then every POLL_MS until it ends
@@ -54,14 +55,18 @@
         return Math.floor(seconds / 86400) + " d" + (hours ? " " + hours + " h" : "");
     }
 
+    // One decimal, two under a tenth of a core, as the server's closing line writes them: a task that mostly
+    // waits would otherwise read "0.0" whatever it took.
     function fmtCores(value) {
-        return value.toFixed(1);
+        return value < 0.095 ? value.toFixed(2) : value.toFixed(1);
     }
 
-    // 1 GB = 1024 MB, as the server's closing line counts.
+    // 1 GB = 1024 MB, as the server's closing line counts; a disk's room may be in TB.
     function fmtBytes(value) {
         var megabytes = value / 1048576;
-        return megabytes < 1000 ? Math.round(megabytes) + " MB" : (megabytes / 1024).toFixed(1) + " GB";
+        if (megabytes < 1000) return Math.round(megabytes) + " MB";
+        var gigabytes = megabytes / 1024;
+        return gigabytes < 1000 ? gigabytes.toFixed(1) + " GB" : (gigabytes / 1024).toFixed(2) + " TB";
     }
 
     // A value of the memory scale: round figures lose their decimal, and nothing is "0".
@@ -73,7 +78,7 @@
         return (Math.abs(gigabytes - Math.round(gigabytes)) < 0.05 ? Math.round(gigabytes) : gigabytes.toFixed(1)) + " GB";
     }
 
-    // An amount of traffic: small ones in KB, where a run's memory never goes.
+    // An amount of traffic or of disk activity: small ones in KB, where a run's memory never goes.
     function fmtAmount(value) {
         return value < 1048576 ? Math.round(value / 1024) + " KB" : fmtBytes(value);
     }
@@ -92,6 +97,57 @@
         return (Math.abs(megabytes - Math.round(megabytes)) < 0.05 ? Math.round(megabytes) : megabytes.toFixed(1)) + " MB/s";
     }
 
+    // The cores the task took on average: its processor time over the run's length, as the log's closing
+    // line counts it.
+    function taskCores(data) {
+        return data.elapsed > 0 ? (data.cpu_seconds || 0) / data.elapsed : 0;
+    }
+
+    // The mean of one column of the readings, each weighing the time it covers.
+    function meanReading(samples, column) {
+        var sum = 0;
+        var before = 0;
+        samples.forEach(function(sample) {
+            sum += (sample[column] || 0) * (sample[0] - before);
+            before = sample[0];
+        });
+        return before > 0 ? sum / before : 0;
+    }
+
+    // The task's processor use over the run in words. The highest reading alone misleads: every command
+    // starts with a burst over several cores, so a task that then waits would read as a heavy one.
+    function coresOverRun(data) {
+        return "on average " + fmtCores(taskCores(data)) + " cores, at most " + fmtCores(data.peak.cpu);
+    }
+
+    // "the media", "the media and the database", "the media, the exports and the database".
+    function listed(names) {
+        return names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+    }
+
+    // The room left on the disks the task writes to, as the log's closing line words it: each disk's free
+    // room, what it gained or lost since the run began (whoever wrote or deleted it), and what the disk
+    // holds when the task writes to several.
+    function spaceWords(data) {
+        var volumes = data.space || [];
+        return volumes.map(function(volume) {
+            var text = fmtBytes(volume.free) + " free " + (volumes.length > 1 ? "for " + listed(volume.names) : "on the disk");
+            var change = volume.free - volume.before;
+            if (Math.abs(change) >= 1048576) {
+                text += " (" + fmtAmount(Math.abs(change)) + (change < 0 ? " less" : " more") + " than before the run)";
+            }
+            return text;
+        });
+    }
+
+    // The disks that are nearly full, in words for the handle: what must be seen without unfolding anything.
+    function fullDisks(data) {
+        var volumes = data.space || [];
+        return volumes.filter(function(volume) { return volume.low; }).map(function(volume) {
+            return "the disk" + (volumes.length > 1 ? " of " + listed(volume.names) : "") + " is nearly full: " + fmtBytes(volume.free) + " free";
+        });
+    }
+
     // The smallest of 1, 2, 5 × a power of ten that is not below the value.
     function niceCeiling(value) {
         var power = Math.pow(10, Math.floor(Math.log10(value)));
@@ -101,18 +157,26 @@
 
     // ── the graphs ──────────────────────────────────────────────────────────────────────────────────────
 
-    // A sample is [seconds, task cores, task bytes, machine cores, machine bytes] and, with the network,
-    // [… bytes a second received, sent]. Each graph draws two of those columns as its two lines: `column` is
-    // where a line's figure is, `peak` its highest in data.peak, `tone` its colour (a line keeps its colour:
-    // the task's and the machine's on the first two graphs, two others for the network's, which are both the
-    // machine's). The first line of a graph is the one with a wash under it. `unit` is what the scale is
-    // rounded in, `capacity` where it stops, `wanted` whether the readings have the graph at all.
+    // A sample is [seconds, task cores, task bytes, machine cores, machine bytes], then, where they are read,
+    // [bytes a second received, sent] for the machine's network and after them [bytes a second read, written]
+    // for the task's disk (a column means the same in every file: the network's two are zeros where only the
+    // disk is read). Each graph draws two of those columns as its two lines: `column` is where a line's
+    // figure is, `peak` its highest in data.peak, `tone` its colour (a line keeps its colour: the task's and
+    // the machine's on the first two graphs, a pair of their own for the disk's two and for the network's
+    // two). The first line of a graph is the one with a wash under it. `unit` is what the scale is
+    // rounded in, `capacity` where it stops, `wanted` whether the readings have the graph at all. A line with
+    // an `average` is summed up, once the run is over, by its average before its highest reading.
     var CHARTS = [{
         key: "cpu",
         title: "Processor",
         series: [
-            { name: "This task", tone: "task", column: 1, peak: "cpu" },
-            { name: "Whole machine", tone: "machine", column: 3, peak: "machine_cpu" },
+            { name: "This task", tone: "task", column: 1, peak: "cpu", average: taskCores }, {
+                name: "Whole machine",
+                tone: "machine",
+                column: 3,
+                peak: "machine_cpu",
+                average: function(data) { return meanReading(data.samples, 3); },
+            },
         ],
         capacity: function(data) { return data.cores; },
         floor: 1,
@@ -132,6 +196,22 @@
         value: fmtBytes,
         tick: fmtBytesTick,
         now: function(value, data, index) { return fmtBytes(value) + (index ? " of " + fmtBytes(data.memory_total) : ""); },
+    }, {
+        key: "disk",
+        // The system counts this per process: both lines are the task's own, all its processes together.
+        title: "Disk, this task",
+        wanted: function(data) { return !!data.disk; },
+        series: [
+            { name: "Read", tone: "read", column: 7, peak: "read" },
+            { name: "Written", tone: "written", column: 8, peak: "written" },
+        ],
+        capacity: function() { return Infinity; },
+        // A database's small, steady writing should read as little.
+        floor: 100 * 1024,
+        unit: function(highest) { return highest >= 1000 * 1024 ? 1048576 : 1024; },
+        value: fmtRate,
+        tick: fmtRateTick,
+        now: function(value) { return fmtRate(value); },
     }, {
         key: "network",
         // The system counts traffic per interface, not per process: both lines are the whole machine's.
@@ -226,16 +306,23 @@
         this.span = span;
         this.bounds = { left: left, right: right };
 
-        // Beside each line's key: its last reading while the task runs, its highest once the run is over.
+        // Beside each line's key: its last reading while the task runs; once the run is over its highest,
+        // after its average where the line has one.
         var last = samples[samples.length - 1];
-        var lead = data.ended ? "at most " : "";
         var chart = this;
         var words = [];
         this.legend.replaceChildren();
         spec.series.forEach(function(series, index) {
-            var value = spec.now(data.ended ? data.peak[series.peak] : last[series.column] || 0, data, index);
-            chart.legend.appendChild(chart.legendItem("res-key--" + series.tone, series.name, lead + value));
-            words.push(series.name + (data.ended ? " at most " : " now ") + value);
+            var value;
+            if (!data.ended) {
+                value = spec.now(last[series.column] || 0, data, index);
+            } else if (series.average) {
+                value = "on average " + spec.now(series.average(data), data, index) + ", at most " + spec.value(data.peak[series.peak]);
+            } else {
+                value = "at most " + spec.now(data.peak[series.peak], data, index);
+            }
+            chart.legend.appendChild(chart.legendItem("res-key--" + series.tone, series.name, value));
+            words.push(series.name + (data.ended ? " " : " now ") + value);
         });
 
         var root = this.svg;
@@ -355,6 +442,10 @@
         this.handle.appendChild(el("span", "res-handle-label", "Resources"));
         this.brief = el("span", "res-handle-now");
         this.handle.appendChild(this.brief);
+        // Said on the handle itself, folded or not: a disk the task writes to is nearly full.
+        this.alert = el("span", "res-handle-alert");
+        this.alert.hidden = true;
+        this.handle.appendChild(this.alert);
         this.handle.addEventListener("click", function() { monitor.toggle(); });
         container.appendChild(this.handle);
         container.appendChild(this.body);
@@ -366,6 +457,7 @@
         var charts = el("div", "res-charts");
         this.charts.forEach(function(chart) { charts.appendChild(chart.figure); });
         this.body.appendChild(charts);
+        this.grid = charts;
 
         // The same readings as a table: for a screen reader, and for copying figures out.
         this.details = el("details", "res-table");
@@ -390,34 +482,47 @@
             return;
         }
         this.container.hidden = false;
-        // On the handle: what the task takes now, or took at most once it is over; with the network, what
-        // the machine is receiving, or received in all.
+        // On the handle: what the task takes now, or took over the run once it is over; with the network,
+        // what the machine is receiving, or received in all.
         var brief = data.ended ?
-            "at most " + fmtCores(data.peak.cpu) + " cores · " + fmtBytes(data.peak.memory) :
+            coresOverRun(data) + " · at most " + fmtBytes(data.peak.memory) :
             data.now ? fmtCores(data.now.cpu) + " cores · " + fmtBytes(data.now.memory) : "";
         if (data.network) {
             brief += " · " + (data.ended ? fmtAmount(data.network.received) : fmtRate(data.now ? data.now.received : 0)) + " received";
         }
         this.brief.textContent = brief;
+        var full = fullDisks(data);
+        this.alert.hidden = !full.length;
+        this.alert.textContent = full.join("; ");
         if (!this.open) return; // folded away: nothing to draw until the handle is pressed
         var hover = this.hover;
         // Which graphs these readings have, before any is drawn: a graph measures the room it is given.
+        var shown = 0;
         this.charts.forEach(function(chart) {
             chart.figure.hidden = !!chart.spec.wanted && !chart.spec.wanted(data);
+            if (!chart.figure.hidden) shown += 1;
         });
+        // How many there are decides how they are laid out (resources.css).
+        this.grid.dataset.graphs = shown;
         this.charts.forEach(function(chart) {
             if (!chart.figure.hidden) chart.draw(data, hover);
         });
         var parts = [];
         if (data.ended) {
             parts.push("a run of " + fmtElapsed(data.elapsed));
+            parts.push("processor time " + fmtElapsed(data.cpu_seconds || 0));
         } else if (data.now) {
             parts.push(data.now.processes + (data.now.processes === 1 ? " process" : " processes"));
         }
-        parts.push("at most " + fmtCores(data.peak.cpu) + " cores and " + fmtBytes(data.peak.memory));
+        parts.push(coresOverRun(data));
+        parts.push("at most " + fmtBytes(data.peak.memory));
+        if (data.disk) {
+            parts.push("the task read " + fmtAmount(data.disk.read) + " and wrote " + fmtAmount(data.disk.written));
+        }
         if (data.network) {
             parts.push("the machine received " + fmtAmount(data.network.received) + " and sent " + fmtAmount(data.network.sent));
         }
+        parts = parts.concat(spaceWords(data));
         if (data.every > 2) parts.push("one point every " + fmtElapsed(data.every));
         this.summary.textContent = parts.join(" · ");
         this.drawTable();
@@ -439,7 +544,9 @@
         var table = el("table", "res-readings");
         var head = el("tr");
         var network = !!this.data.network;
+        var disk = !!this.data.disk;
         var names = ["After", "This task: cores", "This task: memory", "Whole machine: cores", "Whole machine: memory"];
+        if (disk) names.push("This task: read", "This task: written");
         if (network) names.push("Whole machine: received", "Whole machine: sent");
         names.forEach(function(name) {
             var cell = el("th", null, name);
@@ -451,6 +558,7 @@
         this.data.samples.forEach(function(sample) {
             var row = el("tr");
             var cells = [fmtElapsed(sample[0]), fmtCores(sample[1]), fmtBytes(sample[2]), fmtCores(sample[3]), fmtBytes(sample[4])];
+            if (disk) cells.push(fmtRate(sample[7] || 0), fmtRate(sample[8] || 0));
             if (network) cells.push(fmtRate(sample[5] || 0), fmtRate(sample[6] || 0));
             cells.forEach(function(text) {
                 row.appendChild(el("td", null, text));
@@ -549,6 +657,7 @@
         this.stop();
         this.data = null;
         this.hover = null;
+        this.alert.hidden = true;
         this.container.hidden = true;
     };
 

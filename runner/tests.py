@@ -317,12 +317,40 @@ class LaunchGuardsTests(_TmpMixin, TestCase):
         self.assertEqual(env[resources.FILE_ENV], str(readings))
         self.assertEqual(Path(env[resources.MODULE_ENV]).name, "resources.py")
         self.assertFalse(readings.exists())
+        # The folders whose disks' free room is read, each under the name the closing line gives it.
+        places = resources.places_from(env[resources.PLACES_ENV])
+        self.assertEqual(places["the temporary files"], str(self.tmp_dir))
+        self.assertLessEqual({"the media", "the exports"}, set(places))
+
+    def test_the_places_a_task_writes_in(self):
+        from runner import tasks
+
+        fake = MagicMock()
+        fake.MEDIA_ROOT, fake.BASE_DIR = "/data/media", "/srv/pulpit"
+        fake.DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "/srv/pulpit/db.sqlite3"}}
+        with patch("runner.tasks.settings", fake):
+            self.assertEqual(
+                tasks.written_places(),
+                {
+                    "the media": "/data/media",
+                    "the database": "/srv/pulpit/db.sqlite3",
+                    "the exports": "/srv/pulpit/exports",
+                    "the temporary files": str(self.tmp_dir),
+                },
+            )
+            # A database server keeps its data where this process cannot tell; a database in memory is nowhere.
+            for database in (
+                {"ENGINE": "django.db.backends.postgresql", "NAME": "pulpit"},
+                {"ENGINE": "django.db.backends.sqlite3", "NAME": "file:memorydb_default?mode=memory&cache=shared"},
+            ):
+                fake.DATABASES = {"default": database}
+                self.assertNotIn("the database", tasks.written_places())
 
     def test_a_monitor_switched_off_tells_the_wrapper_nothing(self):
         from runner import resources
         from runner.tasks import launch
 
-        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV)
+        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV, resources.PLACES_ENV)
         stale = self.tmp_dir / "runner_crawl_channels.resources.json"
         stale.write_text("{}")  # of a run made while it was on
         mock_proc = MagicMock()
@@ -3233,12 +3261,15 @@ class ResourcesMonitorTests(TestCase):
         self.addCleanup(self._td.cleanup)
         self.path = Path(self._td.name) / "runner_task.resources.json"
 
-    def _monitor(self, **more):
+    def _monitor(self, disk=False, **more):
+        """A monitor of this process. Its disk activity is left out (as on a system that does not count it
+        per process) unless a test is about it, so that the figures here do not depend on the platform."""
         import os
 
-        from runner.resources import Monitor
+        from runner import resources
 
-        return Monitor(os.getpid(), self.path, **more)
+        with patch.object(resources, "DISK_ACTIVITY", disk):
+            return resources.Monitor(os.getpid(), self.path, **more)
 
     def test_a_reading_adds_up_the_task_and_reads_the_machine(self):
         import time
@@ -3306,6 +3337,25 @@ class ResourcesMonitorTests(TestCase):
         short = monitor.report()
         self.assertIn("The machine's swap grew by 512 MB meanwhile: it ran short of memory.", short)
         self.assertEqual(_classify_line(short, short), "line-warning")
+
+    def test_a_task_that_mostly_waits_does_not_read_as_no_cores_at_all(self):
+        from runner.resources import cores
+
+        # A crawl waits on the network: a twentieth of a core on average is not "0.0", nor "0.1".
+        self.assertEqual([cores(count) for count in (0.0, 0.004, 0.047, 0.094)], ["0.00", "0.00", "0.05", "0.09"])
+        self.assertEqual(
+            [cores(count) for count in (0.095, 0.14, 0.96, 4.88, 11.84)], ["0.1", "0.1", "1.0", "4.9", "11.8"]
+        )
+        monitor = self._monitor()
+        monitor.sampler.cores, monitor.sampler.memory_total = 24, int(30.3 * 1024**3)
+        monitor.readings, monitor.elapsed, monitor.started = 924, 1848.0, monitor.started - 1848.0
+        # The highest reading is the command starting up, over several cores for half a second.
+        monitor.peak_cpu, monitor.peak_memory = 4.88, 622 * 1024**2
+        self.assertEqual(
+            monitor.finish(cpu_seconds=86.4),
+            "Resources used: 30 min 48 s; processor time 1 min 26 s (0.05 of 24 cores on average, 4.9 at most); "
+            "memory 622 MB at most, of the machine's 30.3 GB.",
+        )
 
     def _counters(self, **interfaces):
         from types import SimpleNamespace
@@ -3386,6 +3436,208 @@ class ResourcesMonitorTests(TestCase):
         self.assertNotIn("received", readings["now"])
         self.assertNotIn("network", line)
 
+    # ── the disk: what the task reads and writes ─────────────────────────────────────────────────────────
+
+    def test_a_finished_helper_is_counted_once(self):
+        from runner.resources import DiskCounter
+
+        counter = DiskCounter((100, 1000))  # what the task's processes had read and written when watching began
+        self.assertEqual(counter.since((150, 1400)), (50, 400))
+        # A helper that had read 30 and written 300 has ended and waits to be collected: the system does not
+        # show its count, so the sum dips. Nothing was un-read.
+        self.assertEqual(counter.since((120, 1100)), (0, 0))
+        # Collected: its count is in its parent's now, with the 5 and 50 it did at the very end. Only those
+        # are new.
+        self.assertEqual(counter.since((155, 1450)), (5, 50))
+
+    def _disk_monitor(self, counts, **more):
+        """A monitor of this process on a system that counts disk activity, where the count takes the
+        values of ``counts`` one reading after the other (the first when watching begins)."""
+        import os
+
+        from runner import resources
+
+        counts = iter(counts)
+        patcher = patch.object(
+            resources, "storage_counters", lambda process: next(counts) if process.pid == os.getpid() else None
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return self._monitor(disk=True, **more)
+
+    def test_the_readings_with_the_disk(self):
+        from runner import resources
+        from runner.tasks import _classify_line
+
+        mb = 1024**2
+        monitor = self._disk_monitor([(2 * mb, 0), (6 * mb, 10 * mb), (6 * mb, 32 * mb)])
+        monitor.take()
+        monitor.take()
+        line = monitor.finish()
+        readings = resources.read_file(self.path)
+        # Only what is read and written after watching began is the run's.
+        self.assertEqual(readings["disk"], {"read": 4 * mb, "written": 32 * mb})
+        # The network's two columns are there as zeros: a column means the same in every file.
+        self.assertEqual([len(sample) for sample in readings["samples"]], [9, 9])
+        self.assertEqual([sample[5:7] for sample in readings["samples"]], [[0, 0], [0, 0]])
+        self.assertIsNone(readings["network"])
+        self.assertGreater(readings["samples"][0][7], 0)
+        self.assertEqual(readings["samples"][1][7], 0)
+        self.assertGreater(readings["samples"][1][8], 0)
+        self.assertEqual(set(readings["now"]) & {"read", "written"}, {"read", "written"})
+        self.assertGreater(readings["peak"]["written"], 0)
+        self.assertTrue(line.endswith("; disk: 4 MB read, 32 MB written."), line)
+        self.assertEqual(_classify_line(line, line), "")
+
+    def test_the_disk_comes_before_the_network_in_the_line_and_after_it_in_a_point(self):
+        from types import SimpleNamespace
+
+        from runner import resources
+
+        traffic = iter([(0, 0), (5000, 100), (9000, 200)])
+
+        def counters(pernic):
+            received, sent = next(traffic)
+            return {"eth0": SimpleNamespace(bytes_recv=received, bytes_sent=sent)}
+
+        with (
+            patch.object(resources.psutil, "net_io_counters", side_effect=counters),
+            patch.object(resources.NetworkCounter, "_loopback", staticmethod(lambda: {"lo"})),
+            patch.object(resources.NetworkCounter, "_is_physical", lambda self, name: True),
+        ):
+            monitor = self._disk_monitor([(0, 0), (1024**2, 0), (1024**2, 3 * 1024**2)], network=True)
+            monitor.take()
+            monitor.take()
+            line = monitor.finish()
+        point = resources.read_file(self.path)["samples"][-1]
+        self.assertEqual(len(point), 9)
+        self.assertGreater(point[5], 0)  # received
+        self.assertGreater(point[8], 0)  # written
+        self.assertRegex(line, r"; disk: 1 MB read, 3 MB written; network, whole machine: 9 KB received, 0 KB sent\.$")
+
+    def test_the_whole_run_is_counted_once_the_command_has_ended(self):
+        from runner import resources
+
+        monitor = self._disk_monitor([(0, 0), (1000, 40_000)])
+        monitor.take()
+        # (Totals are summed from rates over each reading's seconds: whole bytes only once rounded.)
+        self.assertEqual((round(monitor.disk_read), round(monitor.disk_written)), (1000, 40_000))
+        # The wrapper's own count: 10 and 100 at the last reading; then the command ended, and the system
+        # added all the command read and wrote (1,050 and 70,000) to it. What the command had done before
+        # watching began (50 and 2,000) is not the run's.
+        sampler = monitor.sampler
+        sampler._collects, sampler._watcher_disk, sampler._disk_start = True, (10, 100), (50, 2000)
+        with patch.object(resources, "storage_counters", lambda process: (10 + 1050, 100 + 70_000)):
+            self.assertEqual(sampler.disk_of_the_run(), (1000, 68_000))
+            monitor.finish()
+        # The last seconds' writing, which no reading saw, is in the total.
+        self.assertEqual((round(monitor.disk_read), round(monitor.disk_written)), (1000, 68_000))
+
+    def test_a_system_that_does_not_count_disk_activity_shows_none(self):
+        from runner import resources
+
+        monitor = self._monitor()  # as on macOS or Windows
+        monitor.take()
+        line = monitor.finish()
+        readings = resources.read_file(self.path)
+        self.assertIsNone(readings["disk"])
+        self.assertEqual(len(readings["samples"][0]), 5)
+        self.assertNotIn("read", readings["now"])
+        self.assertNotIn("disk", line)
+
+    # ── the disk: the room left ──────────────────────────────────────────────────────────────────────────
+
+    def _space(self, places, devices, usage):
+        """A DiskSpace over ``places`` where ``devices`` says which disk a folder is on and ``usage`` holds
+        each disk's ``[total, free]`` (changed by the test between two reads)."""
+        from types import SimpleNamespace
+
+        from runner import resources
+
+        def disk_usage(folder):
+            total, free = usage[devices[str(folder)]]
+            return SimpleNamespace(total=total, used=total - free, free=free)
+
+        for patcher in (
+            patch.object(resources, "existing_folder", lambda path: path if path in devices else None),
+            patch.object(resources, "device_of", lambda folder: devices[folder]),
+            patch.object(resources.shutil, "disk_usage", disk_usage),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return resources.DiskSpace(places)
+
+    def test_the_places_on_one_disk_are_one_disk(self):
+        gb = 1024**3
+        places = {"the media": "/media", "the database": "/db.sqlite3", "the exports": "/exports", "gone": "/nowhere"}
+        usage = {1: [2000 * gb, 512 * gb], 2: [60 * gb, 30 * gb]}
+        space = self._space(places, {"/media": 1, "/db.sqlite3": 2, "/exports": 2}, usage)
+        self.assertEqual([volume.names for volume in space.volumes], [["the media"], ["the database", "the exports"]])
+        self.assertEqual(space.told(), ["512.0 GB free for the media", "30.0 GB free for the database and the exports"])
+        usage[1][1] -= 12 * gb  # a crawl's downloads
+        usage[2][1] += 2 * gb  # an old export deleted meanwhile
+        space.read()
+        self.assertEqual(
+            space.told(),
+            [
+                "500.0 GB free for the media (12.0 GB less than before the run)",
+                "32.0 GB free for the database and the exports (2.0 GB more than before the run)",
+            ],
+        )
+        self.assertEqual(space.volumes[0].as_dict()["before"], 512 * gb)
+        self.assertEqual(space.nearly_full(), [])
+
+    def test_a_single_disk_is_not_named(self):
+        gb = 1024**3
+        usage = {1: [250 * gb, 40 * gb]}
+        space = self._space({"the media": "/media", "the exports": "/exports"}, {"/media": 1, "/exports": 1}, usage)
+        self.assertEqual(space.told(), ["40.0 GB free"])
+        usage[1][1] = int(4.2 * gb)
+        space.read()
+        self.assertEqual(space.nearly_full(), ["The disk is nearly full: 4.2 GB free."])
+        self.assertEqual(space.volumes[0].lowest, int(4.2 * gb))
+
+    def test_when_a_disk_is_nearly_full(self):
+        from runner.resources import Volume
+
+        gb = 1024**3
+        # Less than 10 GB on a large disk; on a small one, less than a tenth of it.
+        for total, free, low in ((3600, 11, False), (3600, 9, True), (20, 2.5, False), (20, 1.9, True)):
+            self.assertEqual(Volume("/", total * gb, int(free * gb)).low, low, (total, free))
+
+    def test_a_folder_not_made_yet_is_read_where_it_will_be(self):
+        from runner.resources import DiskSpace, existing_folder
+
+        folder = Path(self._td.name)
+        self.assertEqual(existing_folder(str(folder / "exports" / "study")), str(folder))
+        self.assertIsNone(existing_folder("exports"))  # not absolute: nowhere in particular
+        # The real thing: two folders of one temporary directory are one disk.
+        space = DiskSpace({"the exports": str(folder / "exports"), "the temporary files": str(folder), "x": "relative"})
+        self.assertEqual([volume.names for volume in space.volumes], [["the exports", "the temporary files"]])
+        self.assertGreater(space.volumes[0].total, 0)
+        space.read()
+
+    def test_the_closing_line_tells_the_room_left_and_warns_when_a_disk_is_nearly_full(self):
+        from runner.tasks import _classify_line
+
+        gb = 1024**3
+        usage = {1: [250 * gb, 40 * gb]}
+        self._space({"the media": "/media"}, {"/media": 1}, usage)  # patches what Monitor's own DiskSpace reads
+        monitor = self._disk_monitor([(0, 0), (0, 3 * gb)], places={"the media": "/media"})
+        usage[1][1] -= 3 * gb
+        monitor.take()
+        line = monitor.finish()
+        self.assertTrue(
+            line.endswith("; disk: 0 KB read, 3.0 GB written, 37.0 GB free (3.0 GB less than before the run).")
+        )
+        self.assertEqual(_classify_line(line, line), "")
+        self.assertEqual(json.loads(self.path.read_text())["space"][0]["names"], ["the media"])
+        usage[1][1] = 4 * gb
+        monitor.space.read()
+        short = monitor.report()
+        self.assertIn(" The disk is nearly full: 4.0 GB free.", short)
+        self.assertEqual(_classify_line(short, short), "line-warning")
+
     def test_a_file_that_is_not_readings_is_no_readings(self):
         from runner.resources import read_file
 
@@ -3401,7 +3653,10 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
 
     CHILD = "import time; print('working', flush=True); t = time.time()\nwhile time.time() - t < 1.2: sum(range(1000))"
 
-    def _run(self, watched: bool, network: bool = False) -> tuple[list[str], dict]:
+    #: The disk's part of the closing line: the task's own activity where the system counts it.
+    DISK = r"(; disk: \d+ (KB|MB) read, \d+ (KB|MB) written)?"
+
+    def _run(self, watched: bool, network: bool = False, places: dict | None = None) -> tuple[list[str], dict]:
         import os
         import subprocess
 
@@ -3410,12 +3665,14 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
 
         meta = self.tmp_dir / "runner_task.meta.json"
         meta.write_text(json.dumps({"start_time": "2026-01-01T00:00:00+00:00"}))
-        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV)
+        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV, resources.PLACES_ENV)
         env = {key: value for key, value in os.environ.items() if key not in ours}
         if watched:
             env[resources.MODULE_ENV] = resources.__file__
             env[resources.FILE_ENV] = str(self.tmp_dir / "runner_task.resources.json")
             env[resources.NETWORK_ENV] = "1" if network else "0"
+            if places:
+                env[resources.PLACES_ENV] = json.dumps(places)
         done = subprocess.run(
             [sys.executable, "-c", _WRAPPER_SCRIPT, str(meta), sys.executable, "-c", self.CHILD],
             capture_output=True,
@@ -3434,8 +3691,8 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
         self.assertEqual(lines[0], "working")
         self.assertRegex(
             lines[-1],
-            r"^Resources used: \d+ s; processor time \d+ s \(\d\.\d of \d+ cores on average, \d\.\d at most\); "
-            r"memory \d+ MB at most, of the machine's [\d.]+ (MB|GB)\.$",
+            r"^Resources used: \d+ s; processor time \d+ s \(\d\.\d\d? of \d+ cores on average, \d\.\d\d? at most\); "
+            r"memory \d+ MB at most, of the machine's [\d.]+ (MB|GB)" + self.DISK + r"\.$",
         )
         self.assertEqual(len(lines), 2)
         self.assertEqual(meta["exit_code"], 0)
@@ -3451,12 +3708,23 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
         lines, _meta = self._run(watched=True, network=True)
         self.assertRegex(
             lines[-1],
-            r"^Resources used: .+; memory \d+ MB at most, of the machine's [\d.]+ (MB|GB); "
+            r"^Resources used: .+; memory \d+ MB at most, of the machine's [\d.]+ (MB|GB)" + self.DISK + "; "
             r"network, whole machine: \d+ (KB|MB) received, \d+ (KB|MB) sent\.$",
         )
         readings = read_file(self.tmp_dir / "runner_task.resources.json")
         self.assertEqual(set(readings["network"]), {"received", "sent"})
-        self.assertEqual(len(readings["samples"][0]), 7)
+        self.assertEqual(len(readings["samples"][0]), 9 if readings["disk"] else 7)
+
+    @skipIf(__import__("runner.resources", fromlist=["psutil"]).psutil is None, "psutil is not installed")
+    def test_the_log_ends_with_the_room_left_on_the_disk_the_launch_names(self):
+        from runner.resources import read_file
+
+        lines, _meta = self._run(watched=True, places={"the temporary files": str(self.tmp_dir), "the exports": "x"})
+        # One disk: not named. A place that is nowhere in particular is left out.
+        self.assertRegex(lines[-1], r"; disk: (\d+ (KB|MB) read, \d+ (KB|MB) written, )?[\d.]+ (MB|GB|TB) free[^;]*\.$")
+        (volume,) = read_file(self.tmp_dir / "runner_task.resources.json")["space"]
+        self.assertEqual(volume["names"], ["the temporary files"])
+        self.assertGreater(volume["total"], volume["free"])
 
     def test_a_wrapper_told_nothing_watches_nothing(self):
         lines, meta = self._run(watched=False)

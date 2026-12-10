@@ -1,10 +1,10 @@
-"""What a task costs the machine while it runs: processor and memory, read by the task's wrapper.
+"""What a task costs the machine while it runs: processor, memory, disk and network, read by the task's wrapper.
 
 Every task the web interface launches runs under a small wrapper process (``runner.tasks._WRAPPER_SCRIPT``).
 The wrapper loads this module **by file path** — it is not a Django process — and watches the command it
 started: every :data:`READ_EVERY` seconds a :class:`Sampler` reads the command and every process under it
 (a calibration's workers, a download helper), adds them up, and reads the whole machine beside them. The
-readings go to ``tmp/runner_<task>.resources.json``, which the pages draw as two graphs under the log
+readings go to ``tmp/runner_<task>.resources.json``, which the pages draw as graphs under the log
 (``runner/static/runner/js/resources.js``), and when the command ends the wrapper prints
 :meth:`Monitor.finish`'s one line as the last line of the log.
 
@@ -12,8 +12,14 @@ Nothing here imports Django or the project: the wrapper must start whatever the 
 Without ``psutil`` there is no monitor, no graph and no line, and the task runs as before.
 
 For the tasks that talk to Telegram the launch also asks for the **network** (:data:`NETWORK_ENV`): what the
-machine receives and sends, as a third graph and in the closing line. The system counts traffic per interface,
+machine receives and sends, as one more graph and in the closing line. The system counts traffic per interface,
 not per process, so these are the whole machine's figures (:class:`NetworkCounter`).
+
+The **disk** is read twice over. What the task itself reads from and writes to storage, all its processes
+together, is one more graph and two figures of the closing line, where the system counts it per process
+(:data:`DISK_ACTIVITY`, :class:`DiskCounter`). And the room left on the disks the task writes to — the launch
+names the folders (:data:`PLACES_ENV`) — is told in the closing line, with a sentence more when a disk is
+nearly full (:class:`DiskSpace`).
 
 A run of any length is kept in at most :data:`MAX_POINTS` points (:class:`History`): past that, neighbouring
 points are merged two by two and each later point covers twice as many readings. A merged point keeps the
@@ -25,6 +31,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -43,12 +51,26 @@ FIRST_READ_AFTER = 0.5
 MAX_POINTS = 720
 #: Growth of the machine's swap during a run from which the closing line says the machine ran short of memory.
 SWAP_NOTE_BYTES = 256 * 1024**2
+#: Below this many cores a figure is written with two decimals (from 0.095 on, one decimal reads 0.1).
+SMALL_CORES = 0.095
 #: The environment variables through which ``runner.tasks.launch`` tells the wrapper where this module is and
 #: where the readings go. Without them (a wrapper started by hand, a test) nothing is watched.
 MODULE_ENV = "PULPIT_RESOURCES_MODULE"
 FILE_ENV = "PULPIT_RESOURCES_FILE"
 #: Set to ``1`` by the launch of a task whose network use is worth reading (``runner.tasks.NETWORK_TASKS``).
 NETWORK_ENV = "PULPIT_RESOURCES_NETWORK"
+#: Set by the launch to the folders a task writes in, as JSON ``{name: path}`` (``runner.tasks.written_places``):
+#: the disks whose free room is read. A name is written as it reads in a sentence ("the media").
+PLACES_ENV = "PULPIT_RESOURCES_PLACES"
+#: Whether the system counts, per process, the bytes that go to and come from storage. Linux does
+#: (``/proc/<pid>/io``). Windows counts every read and write of a process, a socket's and a pipe's too, and
+#: macOS counts nothing per process: there the task's disk activity is not read.
+DISK_ACTIVITY = sys.platform.startswith("linux")
+#: A disk is nearly full with less than this many bytes free, or less than this share of a smaller disk.
+LOW_SPACE_BYTES = 10 * 1024**3
+LOW_SPACE_SHARE = 0.1
+#: The free room of a disk is said to have changed over a run from this many bytes on.
+SPACE_CHANGE_BYTES = 1024**2
 #: Layout version of the file, for the page.
 VERSION = 1
 
@@ -56,8 +78,8 @@ VERSION = 1
 class Reading(NamedTuple):
     """One look at the task and at the machine. Processor figures are cores in use over the ``seconds`` since
     the reading before (1.0 = one core kept busy); memory figures are bytes at the moment of the reading;
-    ``received`` and ``sent`` are the machine's network traffic over those seconds, in bytes a second (zero
-    when the network is not read)."""
+    ``received`` and ``sent`` are the machine's network traffic over those seconds, ``read`` and ``written``
+    what the task took from and gave to storage, all four in bytes a second (zero when not read)."""
 
     seconds: float
     cpu: float
@@ -68,11 +90,13 @@ class Reading(NamedTuple):
     swap: int = 0
     received: float = 0.0
     sent: float = 0.0
+    read: float = 0.0
+    written: float = 0.0
 
 
 def merged(readings: list[Reading]) -> Reading:
-    """Several consecutive readings as one: the time they cover, the mean processor use and network traffic
-    over it (each reading weighing its own seconds) and the largest memory."""
+    """Several consecutive readings as one: the time they cover, the mean processor use, network traffic and
+    disk activity over it (each reading weighing its own seconds) and the largest memory."""
     seconds = sum(reading.seconds for reading in readings)
     weight = seconds or 1.0
 
@@ -89,6 +113,8 @@ def merged(readings: list[Reading]) -> Reading:
         swap=max(reading.swap for reading in readings),
         received=mean("received"),
         sent=mean("sent"),
+        read=mean("read"),
+        written=mean("written"),
     )
 
 
@@ -180,6 +206,149 @@ class NetworkCounter:
         return received, sent
 
 
+def storage_counters(process: Any) -> tuple[int, int] | None:
+    """Bytes a process has read from and written to storage since it started, or ``None`` where that cannot
+    be read: a system that does not count it, a process that has ended or waits to be collected."""
+    if not DISK_ACTIVITY:
+        return None
+    try:
+        counters = process.io_counters()
+    except Exception:  # gone, not ours to read, or a kernel built without the count
+        return None
+    return int(counters.read_bytes), int(counters.write_bytes)
+
+
+class DiskCounter:
+    """What a task reads from and writes to storage between two reads, all its processes together.
+
+    Linux keeps the count per process and, when a process ends and its parent collects it, adds what it read
+    and wrote to the parent's count. So the sum over the task's processes keeps a finished helper's share, and
+    adding up each process's own progress would count that share twice: the sum is what is followed. It dips
+    while a finished process waits to be collected (its count cannot be read then) and comes back with the
+    parent's, so only what goes past the highest sum seen so far is new.
+
+    The count is of storage, not of files: data the system already holds in memory is not read again, written
+    data counts when the task hands it over (before it reaches the disk), and a folder kept in memory counts
+    nothing.
+    """
+
+    def __init__(self, start: tuple[int, int]) -> None:
+        self._most = start
+
+    def since(self, total: tuple[int, int]) -> tuple[int, int]:
+        """Bytes read and written since the call before, given the sum over the task's processes now."""
+        read = max(0, total[0] - self._most[0])
+        written = max(0, total[1] - self._most[1])
+        self._most = (max(total[0], self._most[0]), max(total[1], self._most[1]))
+        return read, written
+
+
+def existing_folder(path: str) -> str | None:
+    """The path itself or, where it has not been made yet (an export folder before the first export), the
+    nearest folder above it that exists; ``None`` for a path that is not absolute."""
+    current = Path(path)
+    if not current.is_absolute():
+        return None
+    while not current.exists():
+        if current.parent == current:
+            return None
+        current = current.parent
+    return str(current)
+
+
+def device_of(folder: str) -> int:
+    """The disk a folder is on, as the system numbers it."""
+    return os.stat(folder).st_dev
+
+
+def listed(names: list[str]) -> str:
+    """``the media``, ``the media and the database``, ``the media, the exports and the database``."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+class Volume:
+    """One disk a task writes to: the places on it, its size, and its free room when watching began
+    (``before``), at the last reading (``free``) and at its lowest."""
+
+    def __init__(self, path: str, total: int, free: int) -> None:
+        self.names: list[str] = []
+        self.path = path
+        self.total = total
+        self.before = self.free = self.lowest = free
+
+    @property
+    def low(self) -> bool:
+        return self.free < min(LOW_SPACE_BYTES, self.total * LOW_SPACE_SHARE)
+
+    @property
+    def change(self) -> int:
+        """Bytes of free room gained (positive) or lost over the run, whoever wrote or deleted them."""
+        return self.free - self.before
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "names": self.names,
+            "total": self.total,
+            "free": self.free,
+            "before": self.before,
+            "lowest": self.lowest,
+            "low": self.low,
+        }
+
+
+class DiskSpace:
+    """The room left on the disks a task writes to. ``places`` names the folders (``{"the media": "/…"}``);
+    those on one disk make one :class:`Volume`, in the order given. It is the disk's room, whoever fills it:
+    the system has no count of it per process."""
+
+    def __init__(self, places: dict[str, str] | None = None) -> None:
+        self.volumes: list[Volume] = []
+        by_device: dict[int, Volume] = {}
+        for name, path in (places or {}).items():
+            folder = existing_folder(path)
+            if folder is None:
+                continue
+            try:
+                device = device_of(folder)
+                usage = shutil.disk_usage(folder)
+            except OSError:
+                continue
+            if device not in by_device:
+                by_device[device] = Volume(folder, int(usage.total), int(usage.free))
+                self.volumes.append(by_device[device])
+            by_device[device].names.append(name)
+
+    def read(self) -> None:
+        """Read the free room of every disk again; one that cannot be read keeps its last figure."""
+        for volume in self.volumes:
+            with contextlib.suppress(OSError):
+                volume.free = int(shutil.disk_usage(volume.path).free)
+                volume.lowest = min(volume.lowest, volume.free)
+
+    def told(self) -> list[str]:
+        """Each disk in words: ``1.98 TB free (3.1 GB less than before the run)``, and with several disks
+        ``512 GB free for the media``."""
+        several = len(self.volumes) > 1
+        words = []
+        for volume in self.volumes:
+            text = f"{size(volume.free)} free"
+            if several:
+                text += f" for {listed(volume.names)}"
+            if abs(volume.change) >= SPACE_CHANGE_BYTES:
+                text += f" ({size(abs(volume.change))} {'less' if volume.change < 0 else 'more'} than before the run)"
+            words.append(text)
+        return words
+
+    def nearly_full(self) -> list[str]:
+        """A sentence for each disk that is nearly full."""
+        several = len(self.volumes) > 1
+        return [
+            f"The disk{' of ' + listed(volume.names) if several else ''} is nearly full: {size(volume.free)} free."
+            for volume in self.volumes
+            if volume.low
+        ]
+
+
 class Sampler:
     """Reads a process and everything it started, and the machine around it (its network too, when asked)."""
 
@@ -189,15 +358,32 @@ class Sampler:
         self.cores = psutil.cpu_count() or 1
         self.memory_total = int(psutil.virtual_memory().total)
         # What each process had spent when watching began: only what is spent from here on is the run's.
-        self._spent: dict[tuple[int, float], float] = {key: spent for key, spent, _ in self._processes()}
+        found = self._processes()
+        self._spent: dict[tuple[int, float], float] = {key: spent for key, spent, _, _ in found}
         self._at = time.monotonic()
+        # The task's disk activity, where the system counts it: from what its processes had read and
+        # written when watching began.
+        self._disk_start = self._storage(found)
+        self.disk = DiskCounter(self._disk_start) if self._disk_start is not None else None
+        # The process this runs in, the wrapper: once the command has ended, the system adds the command's
+        # count to its own. Kept as of the last reading, to tell the two apart then (disk_of_the_run).
+        self._watcher = psutil.Process()
+        self._collects = self.disk is not None and self._is_child()
+        self._watcher_disk = storage_counters(self._watcher) if self._collects else None
         # Kept here and not left to psutil.cpu_percent, which measures per calling thread: its first answer
         # in the monitor's thread would be zero.
         self._machine = machine_times()
 
-    def _processes(self) -> list[tuple[tuple[int, float], float, int]]:
-        """The task's processes alive now: ``((pid, start), processor seconds spent, resident bytes)``. The
-        start time is part of the key because the system gives a pid again."""
+    def _is_child(self) -> bool:
+        try:
+            return self.root.ppid() == os.getpid()
+        except psutil.Error:
+            return False
+
+    def _processes(self) -> list[tuple[tuple[int, float], float, int, tuple[int, int] | None]]:
+        """The task's processes alive now, a parent before its children: ``((pid, start), processor seconds
+        spent, resident bytes, storage bytes (read, written) or None)``. The start time is part of the key
+        because the system gives a pid again."""
         try:
             processes = [self.root, *self.root.children(recursive=True)]
         except psutil.Error:
@@ -211,20 +397,49 @@ class Sampler:
                     key = (process.pid, process.create_time())
             except psutil.Error:
                 continue  # it ended between the listing and the reading
-            found.append((key, times.user + times.system, resident))
+            found.append((key, times.user + times.system, resident, storage_counters(process)))
         return found
+
+    @staticmethod
+    def _storage(found: list[tuple[Any, float, int, tuple[int, int] | None]]) -> tuple[int, int] | None:
+        """The sum of the processes' storage counts; ``None`` when none could be read."""
+        counts = [storage for _, _, _, storage in found if storage is not None]
+        if not counts:
+            return None
+        return sum(count[0] for count in counts), sum(count[1] for count in counts)
+
+    def note_watcher(self) -> None:
+        """Take the watcher's own storage count again: called after the monitor has written its file, so that
+        the file is not taken for the task's writing."""
+        if self._collects:
+            self._watcher_disk = storage_counters(self._watcher) or self._watcher_disk
+
+    def disk_of_the_run(self) -> tuple[int, int] | None:
+        """What the command and its processes read and wrote in all, once the command has ended and this
+        process has collected it: the system has then added the command's whole count to this process's,
+        the seconds after the last reading included. ``None`` where that is not how the run was started."""
+        now = storage_counters(self._watcher) if self._collects else None
+        if now is None or self._watcher_disk is None or self._disk_start is None:
+            return None
+        return (
+            max(0, now[0] - self._watcher_disk[0] - self._disk_start[0]),
+            max(0, now[1] - self._watcher_disk[1] - self._disk_start[1]),
+        )
 
     def read(self) -> Reading:
         now = time.monotonic()
         seconds = max(now - self._at, 1e-6)
         self._at = now
         memory, spent, alive = 0, 0.0, {}
-        for key, total, resident in self._processes():
+        found = self._processes()
+        for key, total, resident, _ in found:
             # A process first seen now started since the last reading: all it has spent counts.
             spent += max(0.0, total - self._spent.get(key, 0.0))
             memory += resident
             alive[key] = total
         self._spent = alive
+        storage = self._storage(found) if self.disk else None
+        read, written = self.disk.since(storage) if storage is not None else (0, 0)
         machine = psutil.virtual_memory()
         busy, total = machine_times()
         was_busy, was_total = self._machine
@@ -245,6 +460,8 @@ class Sampler:
             swap=swap,
             received=received / seconds,
             sent=sent / seconds,
+            read=read / seconds,
+            written=written / seconds,
         )
 
 
@@ -264,33 +481,46 @@ def duration(seconds: float) -> str:
 
 
 def size(count: float) -> str:
-    """Bytes as ``300 KB``, ``850 MB`` or ``6.2 GB`` (1 GB = 1024 MB, as the system's own tools count)."""
+    """Bytes as ``300 KB``, ``850 MB``, ``6.2 GB`` or ``1.98 TB`` (1 GB = 1024 MB, as the system's own tools
+    count)."""
     megabytes = count / 1024**2
     if megabytes < 1:
         return f"{count / 1024:.0f} KB"
     if megabytes < 1000:
         return f"{megabytes:.0f} MB"
-    return f"{megabytes / 1024:.1f} GB"
+    gigabytes = megabytes / 1024
+    return f"{gigabytes:.1f} GB" if gigabytes < 1000 else f"{gigabytes / 1024:.2f} TB"
 
 
 def cores(count: float) -> str:
-    """Cores in use, one decimal: ``0.9``, ``7.2``."""
-    return f"{count:.1f}"
+    """Cores in use, one decimal: ``0.9``, ``7.2`` — two under a tenth of a core, ``0.05``: a task that
+    mostly waits (a crawl) would otherwise read as ``0.0`` or ``0.1`` whatever it took."""
+    return f"{count:.2f}" if count < SMALL_CORES else f"{count:.1f}"
 
 
 class Monitor(threading.Thread):
     """Watches a task from its wrapper: a reading every ``every`` seconds, the file rewritten after each, and
     the closing line when the task has ended. A failed reading is skipped: a monitor never takes its task
-    down. ``network`` adds the machine's traffic to the readings, the file and the line."""
+    down. ``network`` adds the machine's traffic to the readings, the file and the line; ``places`` names the
+    folders whose disks' free room is read (``{name: path}``)."""
 
     def __init__(
-        self, pid: int, path: Path, every: float = READ_EVERY, limit: int = MAX_POINTS, network: bool = False
+        self,
+        pid: int,
+        path: Path,
+        every: float = READ_EVERY,
+        limit: int = MAX_POINTS,
+        network: bool = False,
+        places: dict[str, str] | None = None,
     ) -> None:
         super().__init__(name="pulpit-resources", daemon=True)
         self.path = Path(path)
         self.every = every
         self.network = network
         self.sampler = Sampler(pid, network=network)
+        #: Whether the task's own disk activity is read (where the system counts it per process).
+        self.disk = self.sampler.disk is not None
+        self.space = DiskSpace(places)
         self.history = History(limit)
         self.started = time.monotonic()
         self.elapsed = 0.0
@@ -307,6 +537,10 @@ class Monitor(threading.Thread):
         self.sent = 0.0
         self.peak_received = 0.0
         self.peak_sent = 0.0
+        self.disk_read = 0.0
+        self.disk_written = 0.0
+        self.peak_read = 0.0
+        self.peak_written = 0.0
         self.ended = False
         self._halt = threading.Event()
 
@@ -319,6 +553,7 @@ class Monitor(threading.Thread):
             with contextlib.suppress(Exception):  # nothing to tell: the next reading tries again
                 self.take()
                 self.write()
+                self.sampler.note_watcher()
 
     def take(self) -> Reading:
         reading = self.sampler.read()
@@ -338,6 +573,11 @@ class Monitor(threading.Thread):
         self.sent += reading.sent * reading.seconds
         self.peak_received = max(self.peak_received, reading.received)
         self.peak_sent = max(self.peak_sent, reading.sent)
+        self.disk_read += reading.read * reading.seconds
+        self.disk_written += reading.written * reading.seconds
+        self.peak_read = max(self.peak_read, reading.read)
+        self.peak_written = max(self.peak_written, reading.written)
+        self.space.read()
         return reading
 
     # ── what the pages read ──────────────────────────────────────────────────────────────────────────────
@@ -345,7 +585,10 @@ class Monitor(threading.Thread):
     def as_dict(self) -> dict[str, Any]:
         """The file: the machine's size, the last reading, the peaks, and the run as points
         ``[seconds since the start, task cores, task bytes, machine cores, machine bytes]`` — with the network,
-        two more: ``bytes a second received, sent``, and ``network`` holds the run's totals."""
+        two more: ``bytes a second received, sent``, and ``network`` holds the run's totals; with the task's
+        disk activity, two more after those (zeros stand for a network that is not read, so that a column
+        means the same in every file): ``bytes a second read, written``, and ``disk`` holds the totals.
+        ``space`` lists the disks the task writes to (:meth:`Volume.as_dict`)."""
         samples, at = [], 0.0
         for point in self.history.series():
             at += point.seconds
@@ -356,8 +599,10 @@ class Monitor(threading.Thread):
                 round(point.machine_cpu, 2),
                 point.machine_memory,
             ]
-            if self.network:
+            if self.network or self.disk:
                 sample += [round(point.received), round(point.sent)]
+            if self.disk:
+                sample += [round(point.read), round(point.written)]
             samples.append(sample)
         last = self.last
         now = last and {
@@ -378,6 +623,10 @@ class Monitor(threading.Thread):
             if now:
                 now.update(received=round(last.received), sent=round(last.sent))
             peak.update(received=round(self.peak_received), sent=round(self.peak_sent))
+        if self.disk:
+            if now:
+                now.update(read=round(last.read), written=round(last.written))
+            peak.update(read=round(self.peak_read), written=round(self.peak_written))
         return {
             "version": VERSION,
             "cores": self.sampler.cores,
@@ -391,6 +640,10 @@ class Monitor(threading.Thread):
             "swap_growth": self.swap_growth,
             # The whole machine's traffic over the run, in bytes; None when the network is not read.
             "network": {"received": round(self.received), "sent": round(self.sent)} if self.network else None,
+            # What the task itself read from and wrote to storage, in bytes; None where that is not counted.
+            "disk": {"read": round(self.disk_read), "written": round(self.disk_written)} if self.disk else None,
+            # The disks the task writes to, and the room on each.
+            "space": [volume.as_dict() for volume in self.space.volumes],
             "samples": samples,
         }
 
@@ -420,6 +673,12 @@ class Monitor(threading.Thread):
         self.ended = True
         if cpu_seconds:
             self.cpu_seconds = max(self.cpu_seconds, cpu_seconds)
+        # The same for the disk: the command's whole count, which the system has now added to the wrapper's.
+        whole = self.sampler.disk_of_the_run() if self.disk else None
+        if whole:
+            self.disk_read = max(self.disk_read, whole[0])
+            self.disk_written = max(self.disk_written, whole[1])
+        self.space.read()
         if not self.readings:
             return None
         self.write()
@@ -427,10 +686,12 @@ class Monitor(threading.Thread):
 
     def report(self) -> str:
         """``Resources used: 12 min 40 s; processor time 1 h 31 min (7.2 of 16 cores on average, 11.8 at most);
-        memory 6.2 GB at most, of the machine's 31.3 GB.`` — with the network, ``…; network, whole machine:
-        1.2 GB received, 40 MB sent.`` Worded so that the panel's keyword colouring
-        (``runner.tasks._classify_line``) leaves it plain; in yellow, with one more sentence, when the
-        machine's swap grew during the run."""
+        memory 6.2 GB at most, of the machine's 31.3 GB.`` — with the disk, ``…; disk: 210 MB read, 3.2 GB
+        written, 1.98 TB free (3.1 GB less than before the run)`` (the first two the task's own, the room the
+        disk's; each disk named when the task writes to several), and with the network ``…; network, whole
+        machine: 1.2 GB received, 40 MB sent.`` Worded so that the panel's keyword colouring
+        (``runner.tasks._classify_line``) leaves it plain; in yellow, with one more sentence each, when the
+        machine's swap grew during the run and when a disk is nearly full."""
         elapsed = max(self.elapsed, 1e-6)
         line = (
             f"Resources used: {duration(self.elapsed)}; "
@@ -439,21 +700,42 @@ class Monitor(threading.Thread):
             f"{cores(self.peak_cpu)} at most); "
             f"memory {size(self.peak_memory)} at most, of the machine's {size(self.sampler.memory_total)}"
         )
+        disk = [f"{size(self.disk_read)} read, {size(self.disk_written)} written"] if self.disk else []
+        disk += self.space.told()
+        if disk:
+            line += f"; disk: {', '.join(disk)}"
         if self.network:
             line += f"; network, whole machine: {size(self.received)} received, {size(self.sent)} sent"
         line += "."
+        notes = []
         if self.swap_growth >= SWAP_NOTE_BYTES:
-            line += f" The machine's swap grew by {size(self.swap_growth)} meanwhile: it ran short of memory."
-            return f"\x1b[33m{line}\x1b[0m"
+            notes.append(f"The machine's swap grew by {size(self.swap_growth)} meanwhile: it ran short of memory.")
+        notes += self.space.nearly_full()
+        if notes:
+            return f"\x1b[33m{line} {' '.join(notes)}\x1b[0m"
         return line
 
 
-def watch(pid: int, path: str | os.PathLike[str], network: bool = False) -> Monitor | None:
+def places_from(text: str | None) -> dict[str, str]:
+    """The folders a launch names (:data:`PLACES_ENV`, JSON ``{name: path}``); none for anything else."""
+    try:
+        places = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    if not isinstance(places, dict):
+        return {}
+    return {str(name): path for name, path in places.items() if isinstance(path, str)}
+
+
+def watch(
+    pid: int, path: str | os.PathLike[str], network: bool = False, places: dict[str, str] | None = None
+) -> Monitor | None:
     """Start watching the process ``pid`` and everything it starts, writing to ``path`` — the machine's
-    network too with ``network``; ``None`` without ``psutil``."""
+    network too with ``network``, and the free room of the disks holding ``places``; ``None`` without
+    ``psutil``."""
     if psutil is None:
         return None
-    monitor = Monitor(pid, Path(path), network=network)
+    monitor = Monitor(pid, Path(path), network=network, places=places)
     monitor.start()
     return monitor
 

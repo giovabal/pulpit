@@ -112,6 +112,19 @@ def _cleanup_note_path(task: str) -> Path:
     return _tmp(task, ".cleanup.json")
 
 
+def written_places() -> dict[str, str]:
+    """The folders a task writes in, each named as it reads in a sentence: the disks a run can fill, whose
+    free room the resource monitor reads (``runner.resources.DiskSpace``). The database only when it is a
+    file here: a database server keeps its data where this process cannot tell."""
+    places = {"the media": str(settings.MEDIA_ROOT)}
+    database = settings.DATABASES["default"]
+    if database.get("ENGINE", "").endswith("sqlite3") and Path(str(database.get("NAME", ""))).is_absolute():
+        places["the database"] = str(database["NAME"])
+    places["the exports"] = str(Path(settings.BASE_DIR) / "exports")
+    places["the temporary files"] = str(_TMP_DIR)
+    return places
+
+
 def _resources_path(task: str) -> Path:
     """The processor and memory readings of the run, written by its wrapper (``runner.resources``)."""
     return _tmp(task, ".resources.json")
@@ -348,7 +361,7 @@ def _handle(_sig, _frame):
 signal.signal(signal.SIGTERM, _handle)
 
 def _watch(pid):
-    # The processor and memory the command uses (runner.resources, loaded by its path: this is no Django
+    # What the command takes of the machine (runner.resources, loaded by its path: this is no Django
     # process). Only when the launch says where the readings go; None without psutil.
     module_path = os.environ.get("PULPIT_RESOURCES_MODULE")
     target = os.environ.get("PULPIT_RESOURCES_FILE")
@@ -359,7 +372,12 @@ def _watch(pid):
     module = importlib.util.module_from_spec(spec)
     sys.modules["pulpit_resources"] = module
     spec.loader.exec_module(module)
-    return module.watch(pid, target, network=os.environ.get("PULPIT_RESOURCES_NETWORK") == "1")
+    return module.watch(
+        pid,
+        target,
+        network=os.environ.get("PULPIT_RESOURCES_NETWORK") == "1",
+        places=module.places_from(os.environ.get("PULPIT_RESOURCES_PLACES")),
+    )
 
 
 _proc = subprocess.Popen(cmd)
@@ -467,10 +485,12 @@ def launch(task: str, args: list[str]) -> None:
             env[resources.FILE_ENV] = str(_resources_path(task))
             # Asked for by name, and withdrawn by name: the server's own environment must not decide.
             env[resources.NETWORK_ENV] = "1" if task in NETWORK_TASKS else "0"
+            # The folders whose disks' free room is read.
+            env[resources.PLACES_ENV] = json.dumps(written_places())
         else:
             # Switched off (RESOURCE_MONITOR in .env): the wrapper is told nothing, whatever the server's own
             # environment holds, so it watches nothing and adds no line to the log.
-            for name in (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV):
+            for name in (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV, resources.PLACES_ENV):
                 env.pop(name, None)
         # --force-color: stdout is a pipe, so Django would otherwise emit the
         # self.style.* markup as plain text and get_log_lines() could not
