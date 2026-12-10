@@ -84,9 +84,7 @@
   display: none;
 }
 
-/* Its width is what the layout of four graphs is decided on (below). */
 .res-body {
-  container: res-body / inline-size;
   padding: .5rem 1rem .5rem;
   border-top: 1px solid var(--border);
 }
@@ -103,18 +101,14 @@
   }
 }
 
+/* Two graphs in a row at most, however many there are and however wide the page: a graph asks for (just
+   under) half the width, so a third never fits beside two, and for 280px at least, so on a narrow page
+   they go one under the other. A third graph starts a new row at the width of the ones above it: the same
+   moment is at the same place across the rows. */
 .res-charts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(max(280px, calc(50% - .75rem - 1px)), 1fr));
   gap: .75rem 1.5rem;
-}
-
-/* Four graphs go four in a row, two by two or one by one, never three and one: where four do not fit, a
-   graph asks for more than a third of the width. */
-@container res-body (max-width: 1191px) {
-  .res-charts[data-graphs="4"] {
-    grid-template-columns: repeat(auto-fit, minmax(max(280px, 34%), 1fr));
-  }
 }
 
 /* A graph is its heading and its plot, on the rows of the graphs beside it: a legend that takes two lines

@@ -458,7 +458,6 @@
         var charts = el("div", "res-charts");
         this.charts.forEach(function(chart) { charts.appendChild(chart.figure); });
         this.body.appendChild(charts);
-        this.grid = charts;
 
         // The same readings as a table: for a screen reader, and for copying figures out.
         this.details = el("details", "res-table");
@@ -498,13 +497,9 @@
         if (!this.open) return; // folded away: nothing to draw until the handle is pressed
         var hover = this.hover;
         // Which graphs these readings have, before any is drawn: a graph measures the room it is given.
-        var shown = 0;
         this.charts.forEach(function(chart) {
             chart.figure.hidden = !!chart.spec.wanted && !chart.spec.wanted(data);
-            if (!chart.figure.hidden) shown += 1;
         });
-        // How many there are decides how they are laid out (resources.css).
-        this.grid.dataset.graphs = shown;
         this.charts.forEach(function(chart) {
             if (!chart.figure.hidden) chart.draw(data, hover);
         });
