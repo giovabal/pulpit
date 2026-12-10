@@ -122,28 +122,140 @@ def attack_curve(
     n0 = G.number_of_nodes()
     if n0 == 0:
         return [0.0]
-    w0 = G.size(weight="weight") if metric == "STRENGTH" else 0.0
+    if metric in ("WCC", "STRENGTH"):
+        wcc, strength = _component_curves(G, removal_order)
+        return wcc if metric == "WCC" else strength
+    scc, reach = _directed_curves(G, removal_order, reach_sample, rng, scc=metric == "SCC", reach=metric == "REACH")
+    return scc if metric == "SCC" else reach
 
-    if metric == "REACH" and rng is None:
+
+def attack_curves(
+    G: nx.DiGraph,
+    removal_order: list[Any],
+    *,
+    reach_sample: int | None = 500,
+    rng: np.random.Generator | None = None,
+) -> dict[str, list[float]]:
+    """The four residual-size curves of one removal order: ``{"WCC": …, "SCC": …, "REACH": …,
+    "STRENGTH": …}``, each what :func:`attack_curve` returns for that metric, in two passes over the removals
+    instead of four: the weak components give WCC and STRENGTH (:func:`_component_curves`), the strongly
+    connected ones SCC and REACH (:func:`_directed_curves`)."""
+    if G.number_of_nodes() == 0:
+        return {metric: [0.0] for metric in ("WCC", "SCC", "REACH", "STRENGTH")}
+    wcc, strength = _component_curves(G, removal_order)
+    scc, reach = _directed_curves(G, removal_order, reach_sample, rng)
+    return {"WCC": wcc, "SCC": scc, "REACH": reach, "STRENGTH": strength}
+
+
+def _component_curves(
+    G: nx.DiGraph, removal_order: list[Any], weight: str = "weight"
+) -> tuple[list[float], list[float]]:
+    """The WCC and STRENGTH curves of one removal order, from one pass over the weak components.
+
+    The graph is copied once into plain dictionaries of tie weights, and at every step the components are
+    walked there. A component's weight is added up as networkx adds it for ``G.subgraph(component).size(weight)``
+    — each channel's weights sent then received, in the order the graph holds them, the channels in the
+    graph's order, halved — so the figures are those of :func:`_strength_size`, at a tenth of the cost: what
+    was slow was building a view of every component at every step. (networkx walks a component smaller than
+    half the remaining graph in the order of a set, which changes from run to run; the graph's order is used
+    here throughout, and the last digit of such a sum may differ as it may between two runs.)
+    """
+    n0 = G.number_of_nodes()
+    if n0 == 0:
+        return [0.0], [0.0]
+    sent = {node: {other: data.get(weight, 1) for other, data in G._succ[node].items()} for node in G}
+    received = {node: {other: data.get(weight, 1) for other, data in G._pred[node].items()} for node in G}
+    position = {node: index for index, node in enumerate(G)}
+    w0 = G.size(weight=weight)
+    ties = G.number_of_edges()
+    wcc: list[float] = []
+    strength: list[float] = []
+
+    def step() -> None:
+        weigh = w0 > 0 and ties > 0
+        seen: set[Any] = set()
+        largest, heaviest = 0, 0.0
+        for start in sent:
+            if start in seen:
+                continue
+            seen.add(start)
+            members, stack = [start], [start]
+            while stack:
+                node = stack.pop()
+                for other in sent[node]:
+                    if other not in seen:
+                        seen.add(other)
+                        members.append(other)
+                        stack.append(other)
+                for other in received[node]:
+                    if other not in seen:
+                        seen.add(other)
+                        members.append(other)
+                        stack.append(other)
+            largest = max(largest, len(members))
+            if weigh:
+                members.sort(key=position.__getitem__)
+                total = sum(sum(sent[node].values()) + sum(received[node].values()) for node in members) / 2
+                if total > heaviest:
+                    heaviest = total
+        wcc.append(largest / n0)
+        strength.append(heaviest / w0 if weigh else 0.0)
+
+    step()
+    for nid in removal_order:
+        if nid in sent:
+            ties -= len(sent[nid]) + len(received[nid]) - (1 if nid in sent[nid] else 0)
+            for other in sent[nid]:
+                if other != nid:
+                    del received[other][nid]
+            for other in received[nid]:
+                if other != nid:
+                    del sent[other][nid]
+            del sent[nid], received[nid]
+        step()
+    return wcc, strength
+
+
+def _directed_curves(
+    G: nx.DiGraph,
+    removal_order: list[Any],
+    reach_sample: int | None,
+    rng: np.random.Generator | None,
+    *,
+    scc: bool = True,
+    reach: bool = True,
+) -> tuple[list[float], list[float]]:
+    """The SCC and REACH curves of one removal order (either left empty when not asked for). At every step
+    the strongly connected components are found once and read twice: their largest is the SCC figure, and
+    the reachable pairs are counted through them (:func:`_reach_counts`). Graphs past
+    :data:`REACH_COMPONENTS_MAX_NODES` take the two figures apart, as before."""
+    n0 = G.number_of_nodes()
+    if reach and rng is None:
         rng = np.random.default_rng()
-
     g = G.copy()
+    scc_curve: list[float] = []
+    reach_curve: list[float] = []
 
-    def _step() -> float:
-        if metric == "WCC":
-            return _wcc_size(g, n0)
-        if metric == "SCC":
-            return _scc_size(g, n0)
-        if metric == "STRENGTH":
-            return _strength_size(g, w0)
-        return _reach_size(g, n0, reach_sample, rng)
+    def step() -> None:
+        nq = g.number_of_nodes()
+        if nq == 0 or nq > REACH_COMPONENTS_MAX_NODES:
+            if scc:
+                scc_curve.append(_scc_size(g, n0))
+            if reach:
+                reach_curve.append(_reach_size(g, n0, reach_sample, rng))
+            return
+        condensed = nx.condensation(g)
+        if scc:
+            scc_curve.append(max(len(members) for _, members in condensed.nodes(data="members")) / n0)
+        if reach:
+            reach_curve.append(_reach_size(g, n0, reach_sample, rng, condensed=condensed))
 
-    curve: list[float] = [_step()]
+    step()
     for nid in removal_order:
         if g.has_node(nid):
             g.remove_node(nid)
-        curve.append(_step())
-    return curve
+        step()
+    return scc_curve, reach_curve
 
 
 def reach_draws(G: nx.DiGraph, removal_order: list[Any], reach_sample: int | None, rng: np.random.Generator) -> bool:
@@ -393,7 +505,10 @@ def _reach_size(
     n0: int,
     sample: int | None,
     rng: np.random.Generator,
+    condensed: "nx.DiGraph | None" = None,
 ) -> float:
+    """Share of the ordered pairs of the original graph still joined by a path. ``condensed`` is the graph's
+    condensation when the caller has it already (:func:`_directed_curves`)."""
     nq = g.number_of_nodes()
     if nq == 0 or n0 <= 1:
         return 0.0
@@ -406,7 +521,7 @@ def _reach_size(
         sources = [nodes[i] for i in indices]
         scale = nq / sample
     if nq <= REACH_COMPONENTS_MAX_NODES:
-        reached = _reach_counts(g)
+        reached = _reach_counts(g, condensed)
         pair_total = sum(reached[s] for s in sources)
     else:
         pair_total = sum(len(nx.descendants(g, s)) for s in sources)
@@ -419,7 +534,7 @@ def _reach_size(
 REACH_COMPONENTS_MAX_NODES = 20_000
 
 
-def _reach_counts(g: nx.DiGraph) -> dict[Any, int]:
+def _reach_counts(g: nx.DiGraph, condensed: "nx.DiGraph | None" = None) -> dict[Any, int]:
     """How many other nodes each node of ``g`` reaches: ``len(nx.descendants(g, node))`` for every node, in
     one pass instead of one search per node.
 
@@ -430,7 +545,8 @@ def _reach_counts(g: nx.DiGraph) -> dict[Any, int]:
     tenth of what the searches cost; the numbers are exact, hence identical.
     """
     position = {node: i for i, node in enumerate(g)}
-    condensed = nx.condensation(g)
+    if condensed is None:
+        condensed = nx.condensation(g)
     reach: dict[int, int] = {}
     for component in reversed(list(nx.topological_sort(condensed))):
         bits = 0

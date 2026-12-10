@@ -3468,6 +3468,14 @@ class Command(BaseCommand):
                 extra_tasks[3] = _extra_layout_tasks(self._workers, graph, opts.extra_layout_names_3d, 3)
         # The Kamada-Kawai seed of each map, kept: it is the KAMADA_KAWAI extra layout of the same graph.
         map_seeds: dict[int, dict] = {}
+        # The robustness battery begins here too. Its attack curves read the graph alone and are nearly all
+        # of its cost: handed out behind everything else, they take the workers the run does not need for
+        # anything sooner, and what the battery reads of the communities is computed where it is written.
+        robustness_battery: "robustness.Battery | None" = None
+        if self._workers.spread and opts.do_robustness:
+            robustness_battery = robustness.Battery(
+                graph, self._robustness_config(opts), pool=self._workers, behind=True
+            )
         # So does the activity over time: it reads the graph's channels and the database.
         activity_task: "workers.Task | None" = None
         if self._workers.spread and opts.do_activity:
@@ -4034,15 +4042,16 @@ class Command(BaseCommand):
                 self.stdout.write(f"  - {label} … ", ending="")
                 self.stdout.flush()
 
-            # The attack curves, nearly all of its cost, go to the worker processes; what is random is drawn
-            # here, in one stream (robustness.run_robustness).
-            global_rob_payload = robustness.run_robustness(
-                graph,
-                partitions=self._robustness_partitions(opts, strategy_results) or None,
-                config=self._robustness_config(opts),
-                progress=_rob_progress,
-                pool=self._workers,
-            )
+            # With worker processes the battery began when the graph was built (its attack curves, nearly
+            # all of its cost, are with the workers since) and is finished here; in one process it is all
+            # computed here. What is random is drawn in one stream either way (robustness.Battery).
+            partitions = self._robustness_partitions(opts, strategy_results) or None
+            if robustness_battery is not None:
+                global_rob_payload = robustness_battery.finish(partitions, _rob_progress)
+            else:
+                global_rob_payload = robustness.run_robustness(
+                    graph, partitions=partitions, config=self._robustness_config(opts), progress=_rob_progress
+                )
             # Close the last progress step's dangling "… " before the replay line.
             if not _rob_first[0]:
                 self.stdout.write("done")

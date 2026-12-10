@@ -26,6 +26,7 @@ result is asked for.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import io
 import logging
@@ -177,12 +178,23 @@ class Workers:
     handed out: the task computes in this process when its result is first asked for, so a run in one process
     does everything in the order it always did. ``function`` must be importable by name (a module-level
     function) and its arguments picklable; it receives a copy of them, as they are when it is handed out.
+
+    ``submit_behind`` hands a computation out *behind* everything else: it waits here, and goes to a worker
+    only when one would otherwise have nothing to do. It is for work that is long, needed late and ready
+    early (the attack curves of the robustness battery): handed out with ``submit`` it would be first in the
+    workers' queue, and everything the run needs sooner would wait behind it.
     """
 
     def __init__(self, jobs: int = 1, *, calibration_values: dict[str, int] | None = None) -> None:
         self.jobs = max(1, int(jobs))
         self._values = dict(calibration_values or {})
         self._pool: Any = None
+        # What the workers have been given and have not finished, and what waits behind it (submit_behind):
+        # both are touched here and in the thread that tells of a finished task.
+        self._lock = threading.Lock()
+        self._given = 0
+        self._closed = False
+        self._behind: collections.deque[tuple[Any, Callable[..., Any], tuple, dict[str, Any]]] = collections.deque()
 
     @property
     def spread(self) -> bool:
@@ -206,22 +218,79 @@ class Workers:
     def submit(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Task:
         if not self.spread:
             return Task(lambda: function(*args, **kwargs))
-        future = self._executor().submit(call, function, args, kwargs)
+        with self._lock:
+            self._given += 1
+        try:
+            future = self._executor().submit(call, function, args, kwargs)
+        except BaseException:
+            with self._lock:
+                self._given -= 1
+            raise
+        future.add_done_callback(self._one_less)
+        return Task(lambda: self._collect(future))
 
-        def collect() -> Any:
-            result, records, printed = future.result()
-            for name, level, message in records:
-                logging.getLogger(name).log(level, message)
-            if printed:
-                sys.stdout.write(printed)
-            return result
+    def submit_behind(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Task:
+        """Hand a computation out behind everything else (see the class). Its task is taken like any other."""
+        if not self.spread:
+            return Task(lambda: function(*args, **kwargs))
+        from concurrent.futures import Future
 
-        return Task(collect)
+        waiting: Future = Future()
+        with self._lock:
+            self._behind.append((waiting, function, args, kwargs))
+        self._give_what_waits()
+        return Task(lambda: self._collect(waiting))
+
+    @staticmethod
+    def _collect(future: Any) -> Any:
+        """What a computation returned, after saying again what it logged and printed in its worker."""
+        result, records, printed = future.result()
+        for name, level, message in records:
+            logging.getLogger(name).log(level, message)
+        if printed:
+            sys.stdout.write(printed)
+        return result
+
+    def _one_less(self, _future: Any) -> None:
+        with self._lock:
+            self._given -= 1
+        self._give_what_waits()
+
+    def _give_what_waits(self) -> None:
+        """Give the workers what waits behind, as long as one of them would have nothing to do. Called when
+        something is put behind and whenever a worker finishes (in the pool's own thread then)."""
+        while True:
+            with self._lock:
+                if self._closed or not self._behind or self._given >= self.jobs:
+                    return
+                waiting, function, args, kwargs = self._behind.popleft()
+                self._given += 1
+            try:
+                future = self._executor().submit(call, function, args, kwargs)
+            except Exception as error:  # the pool is closed or broken: whoever takes the task is told
+                with self._lock:
+                    self._given -= 1
+                waiting.set_exception(error)
+                continue
+            future.add_done_callback(lambda done, waiting=waiting: self._pass_on(done, waiting))
+
+    def _pass_on(self, done: Any, waiting: Any) -> None:
+        error = done.exception()
+        if error is not None:
+            waiting.set_exception(error)
+        else:
+            waiting.set_result(done.result())
+        self._one_less(done)
 
     def close(self, *, at_once: bool = False) -> None:
         """Stop the workers. At the end of a run they are let go: each ends by itself, as a process should
         (a library cleans up after itself then, and says so loudly when it could not). ``at_once`` stops
         them where they are, for a run that failed: what they were computing is dropped."""
+        with self._lock:
+            self._closed = True
+            dropped, self._behind = list(self._behind), collections.deque()
+        for waiting, *_ in dropped:  # never given to a worker, and nobody will take them now
+            waiting.cancel()
         if self._pool is None:
             return
         pool, self._pool = self._pool, None

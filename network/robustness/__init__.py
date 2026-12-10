@@ -38,6 +38,7 @@ from network.robustness.null_model import (
 from network.robustness.replay import FIXED_PARAMETERS as _REPLAY_FIXED, ban_replay_rows
 from network.robustness.runner import (
     FIXED_PARAMETERS as _RUNNER_FIXED,
+    Battery,
     RobustnessConfig,
     run_robustness,
 )
@@ -56,6 +57,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
 )
 
 __all__ = [
+    "Battery",
     "ALL_STRATEGIES",
     "DEFAULT_STRATEGIES",
     "DYNAMIC_STRATEGIES",

@@ -82,6 +82,61 @@ class TaskTests(SimpleTestCase):
             workers._leave_with_the_analysis(100)
 
 
+class BehindTests(SimpleTestCase):
+    """What is handed out behind everything else goes to a worker only when one has nothing to do."""
+
+    def setUp(self) -> None:
+        from concurrent.futures import Future
+
+        self.pool = workers.Workers(2)
+        self.given: list[tuple[str, Future]] = []
+
+        class Executor:
+            def submit(_self, _call, function, args, kwargs):
+                future: Future = Future()
+                self.given.append((args[0], future))
+                return future
+
+        self.pool._executor = lambda: Executor()  # the scheduling alone: nothing is computed
+
+    def _finish(self, name: str) -> None:
+        next(future for given, future in self.given if given == name).set_result((name.upper(), [], ""))
+
+    def test_only_as_many_as_there_are_workers_and_what_is_asked_plainly_does_not_wait(self) -> None:
+        behind = [self.pool.submit_behind(str, name) for name in ("a", "b", "c", "d")]
+        self.assertEqual([name for name, _ in self.given], ["a", "b"])  # two workers: two given, two wait
+        plain = self.pool.submit(str, "now")
+        # Asked plainly, it is with the workers at once, ahead of what waits behind.
+        self.assertEqual([name for name, _ in self.given], ["a", "b", "now"])
+        self._finish("a")
+        self.assertEqual([name for name, _ in self.given], ["a", "b", "now"])  # both workers are still taken
+        self._finish("now")
+        self.assertEqual(plain.result(), "NOW")
+        self.assertEqual([name for name, _ in self.given], ["a", "b", "now", "c"])
+        for name in ("b", "c"):
+            self._finish(name)
+        self._finish("d")
+        self.assertEqual([task.result() for task in behind], ["A", "B", "C", "D"])
+
+    def test_what_still_waits_when_the_run_ends_is_dropped(self) -> None:
+        from concurrent.futures import CancelledError
+
+        tasks = [self.pool.submit_behind(str, name) for name in ("a", "b", "c")]
+        self.pool._pool = None
+        self.pool.close()
+        with self.assertRaises(CancelledError):
+            tasks[2].result()
+        self._finish("a")  # a worker finishing after the end gives nothing more out
+        self.assertEqual([name for name, _ in self.given], ["a", "b"])
+
+    def test_one_process_hands_nothing_out(self) -> None:
+        done: list[str] = []
+        task = workers.Workers(1).submit_behind(done.append, "computed here")
+        self.assertEqual(done, [])
+        task.result()
+        self.assertEqual(done, ["computed here"])
+
+
 class RealWorkersTests(SimpleTestCase):
     """Two real worker processes. They are fresh interpreters: what they run is named, never sent."""
 
@@ -105,6 +160,12 @@ class RealWorkersTests(SimpleTestCase):
         # What a computation raises is raised where its result is taken.
         with self.assertRaisesMessage(ValueError, "no such thing"):
             self.pool.submit(_fail).result()
+        # Handed out behind, more than there are workers: all are computed, each answer where it is taken.
+        behind = [self.pool.submit_behind(pow, 3, exponent) for exponent in range(7)]
+        self.assertEqual(self.pool.submit(pow, 2, 10).result(), 1024)
+        self.assertEqual([task.result() for task in behind], [1, 3, 9, 27, 81, 243, 729])
+        with self.assertRaisesMessage(ValueError, "no such thing"):
+            self.pool.submit_behind(_fail).result()
 
 
 class AsIfApart(workers.Workers):
@@ -122,6 +183,8 @@ class AsIfApart(workers.Workers):
         function, args, kwargs = pickle.loads(pickle.dumps((function, args, kwargs)))
         value = pickle.loads(pickle.dumps(function(*args, **kwargs)))
         return workers.Task(lambda: value)
+
+    submit_behind = submit
 
 
 class DetectionApartTests(TestCase):
@@ -387,6 +450,45 @@ class RobustnessCurvesTests(SimpleTestCase):
                 )
             self.assertEqual(through_components, node_by_node, sample)
 
+    def test_the_curves_of_one_pass_are_the_curves_computed_one_by_one(self) -> None:
+        from network.robustness import metrics
+
+        import networkx as nx
+        import numpy as np
+
+        rng = np.random.default_rng(6)
+        for nodes, ties, quarters in ((1, 0, True), (9, 0, True), (25, 30, True), (40, 160, True), (40, 160, False)):
+            graph = nx.DiGraph()
+            graph.add_nodes_from(str(i) for i in range(nodes))
+            while graph.number_of_edges() < ties:
+                u, v = (str(int(x)) for x in rng.integers(nodes, size=2))  # self-loops included
+                # Quarters add up exactly in any order; any other weight is compared to the last digits.
+                weight = float(rng.integers(1, 9)) / 4 if quarters else float(rng.pareto(2.0) + 0.05)
+                graph.add_edge(u, v, weight=weight)
+            order = [str(int(x)) for x in rng.permutation(nodes)] + ["not a node"]
+            wcc, strength = metrics._component_curves(graph, order)
+            # Step by step, as the two figures were computed before: on a networkx copy, one view per component.
+            g, w0 = graph.copy(), graph.size(weight="weight")
+            old_wcc = [metrics._wcc_size(g, nodes)]
+            old_strength = [metrics._strength_size(g, w0)]
+            for node in order:
+                if g.has_node(node):
+                    g.remove_node(node)
+                old_wcc.append(metrics._wcc_size(g, nodes))
+                old_strength.append(metrics._strength_size(g, w0))
+            self.assertEqual(wcc, old_wcc, (nodes, ties))
+            if quarters:
+                self.assertEqual(strength, old_strength, (nodes, ties))
+            else:
+                np.testing.assert_allclose(strength, old_strength, rtol=1e-12, atol=0)
+            # The four curves at once are the four curves asked one by one.
+            together = metrics.attack_curves(graph, order, reach_sample=12, rng=np.random.default_rng(3))
+            for metric in ("WCC", "SCC", "STRENGTH", "REACH"):
+                alone = metrics.attack_curve(graph, order, metric, reach_sample=12, rng=np.random.default_rng(3))
+                self.assertEqual(together[metric], alone, (metric, nodes, ties))
+            with patch.object(metrics, "REACH_COMPONENTS_MAX_NODES", 0):
+                self.assertEqual(metrics.attack_curve(graph, order, "SCC"), together["SCC"], (nodes, ties))
+
     def test_the_battery_with_workers_gives_the_figures_of_one_process(self) -> None:
         from network.robustness import RobustnessConfig, run_robustness, runner
 
@@ -407,6 +509,13 @@ class RobustnessCurvesTests(SimpleTestCase):
             self.assertEqual(set(pool.handed), {"order_curves"})
             self.assertEqual(apart, alone)
             self.assertEqual(steps, alone_steps)
+            # Begun early, as an analysis begins it when its graph is built, and finished once the communities
+            # are known: the same figures and the same steps.
+            early_steps: list[str] = []
+            with patch.object(runner, "ORDERS_PER_TASK", 2):
+                battery = runner.Battery(graph, config, pool=AsIfApart(), behind=True)
+            self.assertEqual(battery.finish(partitions, early_steps.append), alone)
+            self.assertEqual(early_steps, alone_steps)
 
 
 class JobsOptionTests(SimpleTestCase):
