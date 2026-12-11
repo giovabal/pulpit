@@ -25,9 +25,10 @@ cells*. That decomposes into distinct axes:
 5. the **dependence** a node creates in others.
 
 The current battery covers recursive status (`PAGERANK`/`HITSHUB`/`HITSAUTH`), volume
-(strength, `AMPLIFICATION`), cross-community evenness (`MODULEROLE` participation), and
-adopter-side timing (`DIFFUSIONLAG`) — but none of (1), (3) origin-side, or (5), and
-(2)/(4) only partially.
+(strength, `AMPLIFICATION`), cross-community evenness (`MODULEROLE` participation),
+adopter-side timing (`DIFFUSIONLAG`) and, since the dominance analysis, dependence (5:
+satellites, two-sided dependence — docs/dominance.md) — but none of (1) or (3) origin-side,
+and (2)/(4) only partially.
 
 ## 2. Existing measures worth importing
 
@@ -57,12 +58,6 @@ direction-invariant. In-side external share = *post-organizational audience*; ou
 post-organizational curation. On a `LABELGROUP` basis this directly quantifies
 "post-organizational" behaviour per channel. Convention needed for unlabelled channels
 (own bucket). Same evidence class as `MODULEROLE`.
-
-### 2.4 Non-imports, checked
-
-- Kitsak et al. 2010's coreness-as-spreading-power is already served by the `KCORE`
-  strategy — no new measure needed.
-- The lobby index (Korn et al. 2009) is superseded by the h-degree proposal (§3.2).
 
 ## 3. New proposals (adversarially vetted)
 
@@ -122,7 +117,7 @@ channel instead of the forwarder.
 
 **Substantive fit.** Low = agenda-setter — the milieu metabolises your content fast. With
 `window=0` (disabled) the high tail identifies **archive/library nodes** — channels whose
-old content keeps circulating (the "Terrorgram librarian" phenomenon; conceptual kin of
+old content keeps circulating (the "librarian" role; conceptual kin of
 sleeping-beauty papers, Ke et al. 2015) — a real and analytically important far-right role
 that every burst-style metric misses.
 
@@ -134,21 +129,7 @@ convention wholesale. Forwards only (references carry no origin-message date), l
 export cutoff can only exhibit short lags, so the median should count only forwards of
 origins posted at least `window` before the analysis end.
 
-### 3.4 Satellite count (secondary)
-
-**Definition.** The number of amplifiers who devote a *majority* of their citation
-activity to v (share of their out-weight > 0.5, threshold as a parameter,
-e.g. `SATELLITES(share=0.5)`).
-
-**Substantive fit.** Dependence-based relevance — how many channels orbit you — with
-lineage in ecological dependence asymmetry (Bascompte, Jordano & Olesen 2006) and
-patron-client structure. One-degree: neighbours' row-normalised direct weights — the same
-information `PARTIAL_MESSAGES` already uses. Majority (not top-1) makes it tie-free.
-
-**Weakness.** Noisy for amplifiers with few citing messages; add a minimum-citations
-floor.
-
-### 3.5 Amplification burstiness (pilot only)
+### 3.4 Amplification burstiness (pilot only)
 
 Goh & Barabási 2008's B = (σ − μ)/(σ + μ) over inter-arrival times of *received*
 citations: steady infrastructural relevance vs event-driven/stochastic spikes — a
@@ -161,7 +142,6 @@ committing it to the battery.
 
 | Candidate | Reason for rejection |
 | :-- | :-- |
-| Bonacich β<0 power centrality (incl. the Everett & Schoch 2022 directed form) | Trialled in 2026-09 with β as a fraction of the spectral bound, which does fix the numerical instability — and then dropped on the evidence: on citation graphs the score is empirically redundant with in-strength (Spearman ≈ 1.00 under `PARTIAL_REFERENCES`, 0.99 unweighted), and at strong β the family's alternating higher-order terms *reward* being cited by promiscuous amplifiers. The power-dependence validation (Cook et al. 1983) holds for negatively connected exchange networks, where trading with one partner precludes another; forwards are non-rival, so the premise fails. Dominance is read from the dyads instead — David's score, two-sided dependence, steepness/linearity — see docs/dominance.md |
 | Simmelian-tie share (Krackhardt 1999) | Empirically ≈ f(clustering × reciprocity); redundant with two existing columns |
 | Local/multiscale assortativity (Peel et al. 2018) | Random-walk multiscale — violates one-degree; knn is its legitimate one-degree rung |
 | ECI / fitness-complexity on the channel×origin bipartite matrix | Measures curation *distinctiveness*, not relevance; leans on the opt-in coordination data |
@@ -171,10 +151,9 @@ committing it to the battery.
 ## 5. Fit with the battery
 
 All proposals slot into the existing token grammar: `UPTAKELAG(window=…)` repeatable like
-`DIFFUSIONLAG`; `AMPLIFIERBLOCS(links=…)` and `SATELLITES(share=…)` parameterised;
-h-degree parameter-free. Null conventions follow the Burt/reciprocity precedent (null when
-no amplifiers); h-degree is weight-strategy-invariant by design, blocs and satellites
-respect the strategy. Dead leaves score legitimately on all in-side measures (they are
+`DIFFUSIONLAG`; `AMPLIFIERBLOCS(links=…)` parameterised; h-degree parameter-free. Null conventions follow the Burt/reciprocity precedent (null when
+no amplifiers); h-degree is weight-strategy-invariant by design, blocs respect the
+strategy. Dead leaves score legitimately on all in-side measures (they are
 cited; their own citations stay out of scope, consistent with the `RECIPROCITY`
 convention). Each measure has an out-side dual, but relevance is audience-side — skip the
 duals for now.
@@ -186,7 +165,6 @@ pure graph-side, no new queries); `UPTAKELAG` second (touches the message-query 
 
 - Barrat, A., Barthélemy, M., Pastor-Satorras, R., & Vespignani, A. (2004). The architecture of complex weighted networks. *PNAS*.
 - Barthélemy, M., Barrat, A., Pastor-Satorras, R., & Vespignani, A. (2005). Characterization and modeling of weighted networks. *Physica A*.
-- Bascompte, J., Jordano, P., & Olesen, J. M. (2006). Asymmetric coevolutionary networks facilitate biodiversity maintenance. *Science*.
 - Beam, L. (1992). Leaderless resistance. *The Seditionist*.
 - Goh, K.-I., & Barabási, A.-L. (2008). Burstiness and memory in complex systems. *EPL*.
 - Griffin, R. (2003). From slime mould to rhizome: an introduction to the groupuscular right. *Patterns of Prejudice*.
@@ -194,8 +172,6 @@ pure graph-side, no new queries); `UPTAKELAG` second (touches the message-query 
 - Jost, L. (2006). Entropy and diversity. *Oikos*.
 - Ke, Q., Ferrara, E., Radicchi, F., & Flammini, A. (2015). Defining and identifying Sleeping Beauties in science. *PNAS*.
 - Kim, E.-K., & Jo, H.-H. (2016). Measuring burstiness for finite event sequences. *Physical Review E*.
-- Kitsak, M., et al. (2010). Identification of influential spreaders in complex networks. *Nature Physics*.
-- Korn, A., Schubert, A., & Telcs, A. (2009). Lobby index in networks. *Physica A*.
 - Krackhardt, D. (1999). The ties that torture: Simmelian tie analysis in organizations. *Research in the Sociology of Organizations*.
 - Krackhardt, D., & Stern, R. N. (1988). Informal networks and organizational crises: an experimental simulation. *Social Psychology Quarterly*.
 - Laakso, M., & Taagepera, R. (1979). "Effective" number of parties: a measure with application to West Europe. *Comparative Political Studies*.

@@ -86,14 +86,9 @@ word counts via `str.split()`.
 
 ## 3. Step 0 — isolate original text
 
-- [x] **Near-duplicate detection exists** (2026-10-03): `network/near_copies.py` — Broder
-      resemblance over word 3-shingles, exact prefix-filtering join (no MinHash), per-channel
-      boilerplate removal, earliest-match orientation; shipped as the `--near-copy-edges`
-      option of `structural_analysis` (copies read as forwards; audit list
-      `data/near_copies.csv`). Validated on tweets by Tao, Abel, Hauff & Houben (WWW 2013).
-- [ ] **Reuse it for the form layer**: run `find_near_copies` on authored text; the earliest
-      copy stays "authored", later copies become `copied` and are excluded from form stats
-      (the copy events themselves are identity/coordination evidence, see §7).
+- [ ] **Reuse `network/near_copies.py` for the form layer**: run `find_near_copies` on
+      authored text; the earliest copy stays "authored", later copies become `copied` and
+      are excluded from form stats (the copy events themselves are identity evidence, §7).
 - [ ] **Quote/mention stripping policy.** Decide how Telegram quote blocks, `@mentions`,
       URLs and hashtags are treated: keep as *form* tokens (`<URL>`, `<MENTION>`, `<TAG>`)
       rather than deleting them; their position and density are style features (Clarke &
@@ -239,8 +234,6 @@ message lengths.
 - **Vacancy analysis**: template identity as a sixth successor evidence (identity lineage,
   Niverthi et al. 2022 already cited there); the Impostors verdict as a column with its own
   q-value.
-- **Coordination layer**: cross-channel near-duplicates (§3) are "copy" ties that the
-  co-forwarding layer cannot see; consider a `copy` tie type alongside co-forward ties.
 - **Timeline**: per-year bins reuse `--timeline-step year`; drift series align with the
   year switcher.
 - **Label groups**: pooling unit for register profiles; a container group gives
@@ -272,13 +265,11 @@ message lengths.
 - Barbon S., Igawa R. A., Zarpelão B. B. (2017). Authorship verification applied to detection
   of compromised accounts on online social networks. *Multimedia Tools and Applications*.
 - Biber D. (1988). *Variation across Speech and Writing*. CUP.
-- Broder A. (1997). On the resemblance and containment of documents. *SEQUENCES*.
 - Brunato D., Cimino A., Dell'Orletta F., Venturi G., Montemagni S. (2020). Profiling-UD: a
   tool for linguistic profiling of texts. *LREC 2020*. https://aclanthology.org/2020.lrec-1.883/
 - Burrows J. (2002). 'Delta': a measure of stylistic difference. *LLC* 17(3).
 - Burrows J. (2007). All the way through: testing for authorship in different frequency
   strata. *LLC* 22(1). (Zeta)
-- Charikar M. (2002). Similarity estimation techniques from rounding algorithms. *STOC*.
 - Cilibrasi R., Vitányi P. (2005). Clustering by compression. *IEEE Trans. Inf. Theory*.
 - Clarke I., Grieve J. (2017). Dimensions of abusive language on Twitter. *ALW1*.
   https://aclanthology.org/W17-3001/
@@ -316,7 +307,6 @@ message lengths.
   *JASIST* 65(1): 178–187. doi:10.1002/asi.22954
 - Madler J. (2026). SlopShape: identifying AI-generated commercial web content.
   arXiv:2609.15369. https://arxiv.org/abs/2609.15369
-- Manku G. S., Jain A., Das Sarma A. (2007). Detecting near-duplicates for web crawling. *WWW*.
 - McCarthy P. M., Jarvis S. (2010). MTLD, vocd-D, and HD-D: a validation study of
   sophisticated approaches to lexical diversity assessment. *Behavior Research Methods* 42:
   381–392.
@@ -335,8 +325,6 @@ message lengths.
 - Stamatatos E. (2009). A survey of modern authorship attribution methods. *JASIST* 60(3).
 - Stamou C. (2008). Stylochronometry: stylistic development, sequence of composition, and
   relative dating. *LLC* 23(2).
-- Tao K., Abel F., Hauff C., Houben G.-J., Gadiraju U. (2013). Groundhog Day: near-duplicate
-  detection on Twitter. *WWW 2013*. https://dl.acm.org/doi/10.1145/2488388.2488499
 - Wegmann A., Schraagen M., Nguyen D. (2022). Same author or just same topic? Towards
   content-independent style representations. *RepL4NLP 2022*.
   https://aclanthology.org/2022.repl4nlp-1.26/

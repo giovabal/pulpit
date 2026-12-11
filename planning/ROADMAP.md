@@ -1,5 +1,4 @@
 # Roadmap for Pulpit: Activities for Next Versions
-## [0.26]
 
 ## [1.0]
 - An installer, or a package
@@ -20,9 +19,5 @@
 
 ## [2.0]
 New graphs:
-- coordination index, as a new measure
 - co-citation network
 - bibliographic coupling
-
-
-https://github.com/textgain/grasp
