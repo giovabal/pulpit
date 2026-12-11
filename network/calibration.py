@@ -1915,7 +1915,8 @@ def timeline_table(payload: dict[str, Any]) -> dict[str, Any] | None:
         "key": "timeline",
         "title": "Network by network",
         "note": f"What each parameter needs on the whole range and on every period ({timeline_label(**payload['timeline'])}). "
-        "A value is too low when it is too low on any of them.",
+        "An analysis with this timeline reads one set of values on all of them: a value is too low when it is too "
+        "low on any of them, and the value suggested is the largest any of them suggests.",
         "headers": headers,
         "rows": [[None if cell is None else str(cell) for cell in row] for row in rows],
         "verdicts": verdicts,

@@ -23,6 +23,9 @@
       value, whether it holds here. A set of values can then be saved under a name and chosen for an
       analysis, in the <em>Calibration</em> box of Operations → Structural Analysis. Until one is chosen,
       analyses use Pulpit's own values.
+      An analysis with a timeline computes on the whole range <strong>and</strong> on every period: a
+      calibration with that timeline checks all of those networks, and the one set of values it leads to
+      is read on all of them.
       {% if REPOSITORY_URL %}
       <a href="{{ REPOSITORY_URL }}/blob/main/docs/calibration.md" target="_blank" rel="noopener">How it works</a>.
       {% endif %}
@@ -44,7 +47,7 @@
             <th scope="col">Parameter</th>
             <th class="bo-th--num" scope="col">Value</th>
             <th scope="col">What it does</th>
-            <th scope="col">On this network</th>
+            <th scope="col" id="bo-calib-here-heading">On this network</th>
           </tr>
         </thead>
         <tbody id="bo-calib-parameters">
@@ -86,12 +89,12 @@
       <label class="bo-calib-option" for="bo-calib-step">
         <span class="bo-calib-option-label">Timeline</span>
         <select id="bo-calib-step" class="form-select form-select-sm">
-          <option value="none">None</option>
-          <option value="year">Year</option>
-          <option value="quarter">Quarter</option>
-          <option value="month">Month</option>
+          <option value="none">None: the whole range only</option>
+          <option value="year">Year: the whole range and every year</option>
+          <option value="quarter">Quarter: the whole range and every quarter</option>
+          <option value="month">Month: the whole range and every month</option>
         </select>
-        <span class="bo-maint-hint">As in Structural Analysis: with a timeline, the network of every period is checked as well as the whole range.</span>
+        <span class="bo-maint-hint" id="bo-calib-step-hint"></span>
       </label>
       <label class="bo-calib-option" for="bo-calib-window">
         <span class="bo-calib-option-label">Window (months)</span>
@@ -168,7 +171,10 @@
       A calibration is a set of values for the parameters above, saved under a name. Choose it in
       <a href="{% url 'operations' %}">Operations → Structural Analysis</a>, in the <em>Calibration</em> box,
       to run an analysis with it in place of Pulpit's own values: the export records its name and its
-      values. To check a saved calibration on the network, choose it under <em>Values checked</em> above.
+      values. It is one set of values: an analysis with a timeline reads them on the whole range and on
+      every period alike, with no separate values for either. So a calibration is saved for a timeline,
+      the one whose networks its values were checked on, the whole range always among them.
+      To check a saved calibration on the network, choose it under <em>Values checked</em> above.
     </p>
     <div class="bo-calib-scroll">
       <table class="bo-table">
@@ -205,12 +211,12 @@
         <label class="bo-calib-option" for="bo-calib-save-step">
           <span class="bo-calib-option-label">Timeline it is for</span>
           <select id="bo-calib-save-step" class="form-select form-select-sm">
-            <option value="none">None</option>
-            <option value="year">Year</option>
-            <option value="quarter">Quarter</option>
-            <option value="month">Month</option>
+            <option value="none">None: the whole range only</option>
+            <option value="year">Year: the whole range and every year</option>
+            <option value="quarter">Quarter: the whole range and every quarter</option>
+            <option value="month">Month: the whole range and every month</option>
           </select>
-          <span class="bo-maint-hint">The timeline whose networks the values were checked on. An analysis with another one asks before using it.</span>
+          <span class="bo-maint-hint" id="bo-calib-save-step-hint"></span>
         </label>
         <label class="bo-calib-option" for="bo-calib-save-window">
           <span class="bo-calib-option-label">Window (months)</span>

@@ -12,12 +12,14 @@
 
     var $parameters = document.getElementById("bo-calib-parameters");
     var $parametersOf = document.getElementById("bo-calib-parameters-of");
+    var $hereHeading = document.getElementById("bo-calib-here-heading");
     var $checks = document.getElementById("bo-calib-checks");
     var $effort = document.getElementById("bo-calib-effort");
     var $effortHint = document.getElementById("bo-calib-effort-hint");
     var $export = document.getElementById("bo-calib-export");
     var $exportHint = document.getElementById("bo-calib-export-hint");
     var $step = document.getElementById("bo-calib-step");
+    var $stepHint = document.getElementById("bo-calib-step-hint");
     var $window = document.getElementById("bo-calib-window");
     var $values = document.getElementById("bo-calib-values");
     var $valuesHint = document.getElementById("bo-calib-values-hint");
@@ -47,6 +49,7 @@
     var $saveName = document.getElementById("bo-calib-name");
     var $saveDescription = document.getElementById("bo-calib-description");
     var $saveStep = document.getElementById("bo-calib-save-step");
+    var $saveStepHint = document.getElementById("bo-calib-save-step-hint");
     var $saveWindow = document.getElementById("bo-calib-save-window");
     var $saveValues = document.getElementById("bo-calib-save-values");
     var $saveButton = document.getElementById("bo-calib-save-button");
@@ -130,6 +133,44 @@
         return found ? found.title : key;
     }
 
+    // ── A timeline's networks ───────────────────────────────────────────────
+
+    // The networks a timeline stands for, in words. An analysis with a timeline computes on the whole range and
+    // on every period, so a calibration with it checks them all and its one set of values is read on all of
+    // them: a timeline adds its periods to the whole range, it never stands in for it.
+    function networksOf(step, months) {
+        if (!step || step === "none") return "the whole range only";
+        return "the whole range and every " + (Number(months) > 0 ? months + "-month window (one per " + step + ")" : step);
+    }
+
+    // The window of a form's timeline, in months: none without a step.
+    function monthsOf($stepChoice, $months) {
+        return $stepChoice.value !== "none" && Number($months.value) > 0 ? Number($months.value) : null;
+    }
+
+    function capitalised(text) {
+        return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+    }
+
+    // Under the Timeline of a run: which networks it will check.
+    function showStep() {
+        $stepHint.textContent = $step.value === "none" ?
+            "Checks the whole range only, the one network an analysis without a timeline computes on. " +
+            "An analysis with a timeline also computes on every period: choose its timeline to check those too." :
+            "As in Structural Analysis. This one run checks " + networksOf($step.value, monthsOf($step, $window)) +
+            ", each as a network of its own: a value is too low when it is too low on any of them.";
+    }
+
+    // Under the Timeline a calibration is saved for: where its values are read.
+    function showSaveStep() {
+        $saveStepHint.textContent = $saveStep.value === "none" ?
+            "For an analysis without a timeline, which computes on the whole range only. An analysis with a " +
+            "timeline asks before using it: its periods are networks these values were not checked on." :
+            "For an analysis with this timeline: it reads these same values on " +
+            networksOf($saveStep.value, monthsOf($saveStep, $saveWindow)) + ", the networks they were checked on. " +
+            "An analysis with another timeline asks before using it.";
+    }
+
     // ── Parameters ──────────────────────────────────────────────────────────
 
     function renderParameters(run) {
@@ -167,9 +208,12 @@
             tr.appendChild(here);
             $parameters.appendChild(tr);
         });
+        var timeline = !!run && run.timeline_step !== "none";
+        $hereHeading.textContent = timeline ? "On these networks" : "On this network";
         $parametersOf.textContent = run ?
             "What each value does, why its right size depends on the network, and what the calibration of " +
-            fmtWhen(run.started) + " found." :
+            fmtWhen(run.started) + " found on " + networksOf(run.timeline_step, run.timeline_window) +
+            (timeline ? ", taken together: a value is too low when it is too low on any of them." : ".") :
             "What each value does and why its right size depends on the network. No calibration has checked them yet.";
     }
 
@@ -274,6 +318,7 @@
                 showValuesChoice();
             }
         }
+        showStep();
         showExport();
     }
 
@@ -314,7 +359,7 @@
             body.like_export = $export.value;
         }
         body.timeline_step = $step.value;
-        body.timeline_window = $step.value !== "none" && Number($window.value) > 0 ? Number($window.value) : null;
+        body.timeline_window = monthsOf($step, $window);
         if ($jobs.value) body.jobs = Number($jobs.value);
         if ($classes.value.trim()) body.weight_classes = $classes.value.trim();
         if ($louvain.checked) body.optimisers = Object.keys(info.optimisers);
@@ -503,7 +548,7 @@
         var parts = [];
         if (run.network) parts.push(run.network);
         parts.push("effort " + run.effort);
-        if (run.timeline_step && run.timeline_step !== "none") parts.push(run.timeline);
+        parts.push(run.timeline + " (" + networksOf(run.timeline_step, run.timeline_window) + ")");
         if (run.options && run.options.like_export) parts.push("network as in the export " + run.options.like_export);
         if (run.options && run.options.calibration) parts.push("values of the calibration " + run.options.calibration);
         if (run.seconds) parts.push(fmtDuration(run.seconds));
@@ -569,7 +614,8 @@
             tr.appendChild(el("td", "bo-calib-parameter-title", saved.name));
             tr.appendChild(el("td", "bo-calib-description", saved.description || "–"));
             tr.appendChild(el("td", null, saved.summary));
-            tr.appendChild(el("td", null, saved.timeline));
+            tr.appendChild(el("td", null,
+                capitalised(saved.timeline) + ": " + networksOf(saved.timeline_step, saved.timeline_window)));
             tr.appendChild(el("td", null, saved.run_started ? "the run of " + fmtWhen(saved.run_started) : "–"));
             var actions = el("td", "bo-calib-actions");
             var edit = el("button", "bo-btn bo-btn--sm", "Edit");
@@ -639,6 +685,7 @@
     function setSaveTimeline(step, months) {
         $saveStep.value = step || "none";
         $saveWindow.value = months || "";
+        showSaveStep();
     }
 
     function formValues() {
@@ -742,6 +789,10 @@
 
     $effort.addEventListener("change", showEffort);
     $export.addEventListener("change", takeNetwork);
+    $step.addEventListener("change", showStep);
+    $window.addEventListener("input", showStep);
+    $saveStep.addEventListener("change", showSaveStep);
+    $saveWindow.addEventListener("input", showSaveStep);
     $values.addEventListener("change", showValuesChoice);
     $network.addEventListener("change", showNetwork);
 
@@ -751,7 +802,8 @@
         renderSaveValues(shown.proposed);
         setSaveTimeline(shown.timeline_step, shown.timeline_window);
         $saveState.textContent = "Values and timeline of the result of " + fmtWhen(shown.started) +
-            ": the suggested value where one was too low.";
+            ": the suggested value where one was too low" +
+            (shown.timeline_step !== "none" ? ", the largest that the whole range or any period suggests." : ".");
     });
 
     $saveCancel.addEventListener("click", function() {
@@ -763,7 +815,7 @@
         event.preventDefault();
         var body = { name: $saveName.value, description: $saveDescription.value, values: formValues(), run: valuesFrom };
         body.timeline_step = $saveStep.value;
-        body.timeline_window = $saveStep.value !== "none" && Number($saveWindow.value) > 0 ? Number($saveWindow.value) : null;
+        body.timeline_window = monthsOf($saveStep, $saveWindow);
         $saveButton.disabled = true;
         try {
             var kept = editing === null ?

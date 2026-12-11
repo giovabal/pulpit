@@ -1,6 +1,9 @@
 # Changelog
 ## [0.32] - To be announced
 
+### Improvements
+- **The Calibration page says which networks a timeline covers.** A calibration with a timeline checks the whole range and every period, and the one set of values it leads to is read on all of them by an analysis with that timeline. The page left room to read it as one or the other. Each Timeline choice now names its networks (*Year: the whole range and every year*), and so do the result, the list of saved calibrations and the notes of both forms. See [Calibration](docs/calibration.md#saved-calibrations).
+
 ## [0.31] - 2026-12-11
 *History of channels subscriptions and more. Algorithms calibration. Monitoring hardware resources. Parallel computing and performance improvements*
 
