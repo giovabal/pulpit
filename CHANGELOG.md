@@ -1,4 +1,6 @@
 # Changelog
+## [0.32] - To be announced
+
 ## [0.31] - 2026-12-11
 *History of channels subscriptions and more. Algorithms calibration. Monitoring hardware resources. Parallel computing and performance improvements*
 
