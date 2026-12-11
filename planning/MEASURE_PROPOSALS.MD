@@ -5,11 +5,10 @@ measure must be a function of observed citation dyads incident to the node, its 
 attributes, and dyad timestamps — no path or walk aggregation beyond one step, with
 Burt-constraint-style ego locality (ties among a node's own neighbours) as the outer limit.
 
-**TL;DR recommendation.** Build three things — **Effective amplifier blocs** (original
-composite, the flagship: strength-weighted effective number of structurally independent
-amplifier clusters), **in-h-degree** (an obscure existing measure that fits the construct
-almost perfectly), and **Uptake lag** (the origin-side mirror of `DIFFUSIONLAG`) — plus two
-cheap imports and one pilot-grade idea. Rejections and reasons at the end.
+**TL;DR recommendation.** Build **Uptake lag** (the origin-side mirror of `DIFFUSIONLAG`),
+plus two cheap imports and one pilot-grade idea. Rejections and reasons at the end. The
+independent amplifiers and the h-degree proposed here shipped in 0.32 (`INDEPENDENTAMPLIFIERS`,
+`HDEGREE`; docs/network-measures.md).
 
 ## 1. What "relevance" means when nobody leads
 
@@ -26,21 +25,13 @@ cells*. That decomposes into distinct axes:
 
 The current battery covers recursive status (`PAGERANK`/`HITSHUB`/`HITSAUTH`), volume
 (strength, `AMPLIFICATION`), cross-community evenness (`MODULEROLE` participation),
-adopter-side timing (`DIFFUSIONLAG`) and, since the dominance analysis, dependence (5:
-satellites, two-sided dependence — docs/dominance.md) — but none of (1) or (3) origin-side,
-and (2)/(4) only partially.
+adopter-side timing (`DIFFUSIONLAG`), dependence (5: satellites, two-sided dependence —
+docs/dominance.md), independent breadth (1: `INDEPENDENTAMPLIFIERS`) and sustained uptake
+(2: `HDEGREE`) — but not (3) origin-side, and (4) only partially.
 
 ## 2. Existing measures worth importing
 
-### 2.1 Effective number of amplifiers
-
-Inverse disparity (Barthélemy et al. 2005 — the same Y(v) already in `disparity_filter`;
-Hill numbers, Jost 2006): `1 / Σ_u (w_uv / s_in)²` over in-edges — how many amplifiers
-*effectively* sustain this channel. In-strength 10 from one superfan → 1; spread over ten
-channels → 10. Distinguishes milieu relevance from patronage dependence. Cheap, weighted,
-one-degree trivially. Presented mainly as the baseline the flagship (§3.1) generalises.
-
-### 2.2 Weighted average amplifier strength (knn^w)
+### 2.1 Weighted average amplifier strength (knn^w)
 
 Pastor-Satorras et al. 2001; Barrat et al. 2004 — restricted to in-neighbours: are you
 amplified by hubs (elite consecration) or by the small periphery (grassroots uptake)? This
@@ -49,7 +40,7 @@ already accepts. The *low* end is the interesting pole for leaderless milieus: r
 from below. Adversarial note: correlates with PageRank at the high end, so its marginal
 value is asymmetric — worth having, not worth headlining.
 
-### 2.3 Directional E-I / external-uptake share
+### 2.2 Directional E-I / external-uptake share
 
 Krackhardt & Stern 1988, rescaled to [0, 1]: the fraction of in-strength arriving from
 channels whose representative label in a chosen basis group differs from yours — with the
@@ -61,55 +52,7 @@ post-organizational curation. On a `LABELGROUP` basis this directly quantifies
 
 ## 3. New proposals (adversarially vetted)
 
-### 3.1 Effective amplifier blocs — "cell-reach" (flagship, original composite)
-
-**Definition.** Take v's amplifiers (in-neighbours; necessarily in-target, since dead
-leaves have no out-edges), form the induced subgraph on them with symmetrised edges, find
-connected components, let p_c = the share of v's in-strength contributed by component c,
-and report `1 / Σ_c p_c²` — the effective number of *mutually unconnected amplifier
-blocs*, in [1, |A|], null when no amplifiers.
-
-**Lineage.** Composes Ugander et al. 2012's structural diversity (PNAS — contagion tracks
-the number of independent components in the audience, not its size) with effective-number
-weighting (Laakso & Taagepera 1979's effective number of parties — a fitting lineage for a
-political measure).
-
-**Substantive punch.** It separates organizational amplification from milieu amplification
-without needing labels: an org's ten interlinked regional channels collapse to ~1 bloc,
-while ten genuinely independent cells count as 10. That is the leaderless-relevance
-construct stated as arithmetic — and unlike the participation coefficient it is
-partition-free, so immune to community-detection instability.
-
-**One-degree compliance.** Uses only observed dyads — edges into v and edges among v's
-neighbours, the exact evidence class of `BURTCONSTRAINT` and `LOCALCLUSTERING`.
-
-**Weaknesses probed.**
-- Correlated with in-degree, but saturates under concentration — report beside `in_deg`;
-  the effective-number form is what tames it.
-- "Independence" means *citation-observable* independence — two amplifiers may coordinate
-  invisibly. An optional `links=` parameter could add coordination-layer co-forwarding
-  ties as linking evidence among amplifiers.
-- Sockpuppet inflation is possible but no worse than for any in-side measure, and costs
-  the attacker many channels.
-- Cost: O(Σ deg²)-ish, negligible at Pulpit scale.
-
-### 3.2 Amplification h-degree
-
-**Definition.** Largest h such that ≥ h distinct in-target amplifiers each cited the
-channel ≥ h times — the in-side h-degree (Zhao, Rousseau & Ye 2011, *Journal of
-Informetrics*; lineage Hirsch 2005), computed on raw citation counts regardless of
-`--edge-weight-strategy` (same invariance convention as `INDEGCENTRALITY`).
-
-**Substantive fit.** Measures **sustained breadth × depth jointly**: robust to one
-superfan (unlike in-strength) and to drive-by mentions (unlike in-degree), and expensive
-to game — an attacker needs many channels *each* citing many times. For leaderless milieus
-this is the "repeated uptake by many independents" signal.
-
-**Weaknesses.** Integer-coarse at the low end (many ties among small channels — fine, it
-is a top-of-distribution measure); grows with observation-window length (uniform within an
-export; per-year exports handle time). Trivial to compute.
-
-### 3.3 Uptake lag — `UPTAKELAG(window=…)`
+### 3.1 Uptake lag — `UPTAKELAG(window=…)`
 
 **Definition.** The origin-side mirror of `DIFFUSIONLAG`: median hours from a channel's
 original post to in-target forwards of it, attributing each forward event to the *origin*
@@ -129,7 +72,7 @@ convention wholesale. Forwards only (references carry no origin-message date), l
 export cutoff can only exhibit short lags, so the median should count only forwards of
 origins posted at least `window` before the analysis end.
 
-### 3.4 Amplification burstiness (pilot only)
+### 3.2 Amplification burstiness (pilot only)
 
 Goh & Barabási 2008's B = (σ − μ)/(σ + μ) over inter-arrival times of *received*
 citations: steady infrastructural relevance vs event-driven/stochastic spikes — a
@@ -151,32 +94,25 @@ committing it to the battery.
 ## 5. Fit with the battery
 
 All proposals slot into the existing token grammar: `UPTAKELAG(window=…)` repeatable like
-`DIFFUSIONLAG`; `AMPLIFIERBLOCS(links=…)` parameterised; h-degree parameter-free. Null conventions follow the Burt/reciprocity precedent (null when
-no amplifiers); h-degree is weight-strategy-invariant by design, blocs respect the
-strategy. Dead leaves score legitimately on all in-side measures (they are
-cited; their own citations stay out of scope, consistent with the `RECIPROCITY`
-convention). Each measure has an out-side dual, but relevance is audience-side — skip the
-duals for now.
+`DIFFUSIONLAG`, the imports parameter-free (the external-uptake share takes a `basis` like
+`MODULEROLE`). Null conventions follow the Burt/reciprocity precedent (null when no
+amplifiers). Dead leaves score legitimately on all in-side measures (they are cited; their
+own citations stay out of scope, consistent with the `RECIPROCITY` convention). Each measure
+has an out-side dual, but relevance is audience-side — skip the duals for now.
 
-**Suggested build order.** Effective amplifier blocs + h-degree first (one PR — both are
-pure graph-side, no new queries); `UPTAKELAG` second (touches the message-query layer).
+**Suggested build order.** `UPTAKELAG` first (touches the message-query layer); the two
+imports after it.
 
 ## References
 
 - Barrat, A., Barthélemy, M., Pastor-Satorras, R., & Vespignani, A. (2004). The architecture of complex weighted networks. *PNAS*.
-- Barthélemy, M., Barrat, A., Pastor-Satorras, R., & Vespignani, A. (2005). Characterization and modeling of weighted networks. *Physica A*.
 - Beam, L. (1992). Leaderless resistance. *The Seditionist*.
 - Goh, K.-I., & Barabási, A.-L. (2008). Burstiness and memory in complex systems. *EPL*.
 - Griffin, R. (2003). From slime mould to rhizome: an introduction to the groupuscular right. *Patterns of Prejudice*.
-- Hirsch, J. E. (2005). An index to quantify an individual's scientific research output. *PNAS*.
-- Jost, L. (2006). Entropy and diversity. *Oikos*.
 - Ke, Q., Ferrara, E., Radicchi, F., & Flammini, A. (2015). Defining and identifying Sleeping Beauties in science. *PNAS*.
 - Kim, E.-K., & Jo, H.-H. (2016). Measuring burstiness for finite event sequences. *Physical Review E*.
 - Krackhardt, D. (1999). The ties that torture: Simmelian tie analysis in organizations. *Research in the Sociology of Organizations*.
 - Krackhardt, D., & Stern, R. N. (1988). Informal networks and organizational crises: an experimental simulation. *Social Psychology Quarterly*.
-- Laakso, M., & Taagepera, R. (1979). "Effective" number of parties: a measure with application to West Europe. *Comparative Political Studies*.
 - Pastor-Satorras, R., Vázquez, A., & Vespignani, A. (2001). Dynamical and correlation properties of the Internet. *Physical Review Letters*.
 - Peel, L., Delvenne, J.-C., & Lambiotte, R. (2018). Multiscale mixing patterns in networks. *PNAS*.
-- Ugander, J., Backstrom, L., Marlow, C., & Kleinberg, J. (2012). Structural diversity in social contagion. *PNAS*.
 - Urman, A., & Katz, S. (2022). What they do in the shadows: examining the far-right networks on Telegram. *Information, Communication & Society*.
-- Zhao, S. X., Rousseau, R., & Ye, F. Y. (2011). h-Degree as a basic measure in weighted networks. *Journal of Informetrics*.

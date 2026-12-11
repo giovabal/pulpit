@@ -1,9 +1,13 @@
 # TODO — Text-form layer: channel style over time and across channels
 
-Research pass of 2026-10-03. Nothing implemented yet. Goal: a layer that describes **how** a
-channel writes (form, register, template), independent of **what** it writes about, so that
-one can (a) follow a channel's evolution over time, (b) compare channels with each other, and
-(c) do both on **original text only** — never on forwards or copied text.
+Research pass of 2026-10-03. One slice shipped in 0.32: writing style as evidence of the same
+operator, the vacancy analysis' *Writing style* score (`network/stylometry.py`,
+docs/vacancy-analysis.md § Score S). The rest is not implemented.
+
+Goal: a layer that describes **how** a channel writes (form, register, template), independent
+of **what** it writes about, so that one can (a) follow a channel's evolution over time,
+(b) compare channels with each other, and (c) do both on **original text only** — never on
+forwards or copied text.
 
 Trigger was the SlopShape paper (Madler 2026, arXiv 2609.15369, "Identifying AI-Generated
 Commercial Web Content"). Its detector does not transfer (see §0), but two ideas do: a fixed
@@ -89,14 +93,16 @@ word counts via `str.split()`.
 - [ ] **Reuse `network/near_copies.py` for the form layer**: run `find_near_copies` on
       authored text; the earliest copy stays "authored", later copies become `copied` and
       are excluded from form stats (the copy events themselves are identity evidence, §7).
-- [ ] **Quote/mention stripping policy.** Decide how Telegram quote blocks, `@mentions`,
-      URLs and hashtags are treated: keep as *form* tokens (`<URL>`, `<MENTION>`, `<TAG>`)
-      rather than deleting them; their position and density are style features (Clarke &
-      Grieve 2017).
+      `vacancy_analysis._style_texts` already does this for the Writing style score: lift it.
+- [ ] **Quote/mention stripping policy.** Decide how Telegram quote blocks and hashtags are
+      treated: keep as *form* tokens (`<TAG>`) rather than deleting them; their position and
+      density are style features (Clarke & Grieve 2017). Links and handles are settled:
+      `stylometry.normalise` replaces each by one mark.
 - [ ] **Topic masking variant.** POSNoise (Halvani & Graner 2021): replace content words by
       POS tags, keep function words, punctuation, emoji, numerals. Produces the content-free
       text used by families 2 and 3. Needs a POS tagger (spaCy `en_core_web_*`; add `it` /
-      multilingual models as needed — corpus is ≈ 80% English, see §1).
+      multilingual models as needed — corpus is ≈ 80% English, see §1). The tagger-free
+      alternative is shipped: `stylometry.distort` (Stamatatos 2017, DV-MA).
 - [ ] **Language tagging per message** (fastText `lid.176` or `langdetect`), so per-language
       models/stopword lists are used and mixed-language channels are flagged.
 
@@ -132,16 +138,13 @@ message lengths.
 
 ### 4.2 Stylometric distance and authorship verification ("same hand?")
 
-- **Character 3-/4-gram profiles** are the most robust representation for micro-messages
-  (Rocha, Scheirer, Forstall, Cavalcante, Theophilo & Shen, IEEE TIFS 2017; Sapkota et al.
-  2015, *Not all character n-grams are created equal*; Stamatatos 2009 survey; Schwartz, Tsur,
-  Rappoport & Koppel, EMNLP 2013 for tweets). Aggregate many posts per channel before scoring.
-- **Cosine Delta** (Burrows 2002 Delta; Evert, Proisl, Jannidis et al. 2017 show vector
-  normalisation is the decisive ingredient) as the distance; **bootstrap consensus** (Eder
-  2013) for stability; `faststylometry` / `pydelta` / R `stylo`.
-- **Impostors method** (Koppel & Winter 2014, JASIST) for the pairwise question "channels A
-  and B, same author?" with a background set of impostor channels; designed for short
-  documents; shipped in `stylo::perform.impostors`.
+- **Shipped in 0.32** for one question, "does this candidate write like the vacancy?"
+  (`network/stylometry.py`; method and references in docs/vacancy-analysis.md § Score S):
+  character 3-grams of topic-masked text, Cosine Delta, a p-value from the candidate's rank
+  among the period's channels. Left for the form layer: the same distance between channel
+  pools (§5.5), **bootstrap consensus** (Eder 2013) for stability, and the full **impostors
+  method** (Koppel & Winter 2014, JASIST; randomised feature subsets against a background
+  set, `stylo::perform.impostors`) for a chosen pair.
 - **Compression-based verification** (Halvani, Winter & Graner 2017, COAV; PPM/NCD):
   compressor + dissimilarity + threshold only, language-independent, competitive on short
   texts → the fallback for channels under the word floor.
@@ -197,9 +200,9 @@ message lengths.
       (dimension scatter, per-channel timeline, similarity heatmap).
 - [ ] **5.4 Pooling by label group**: organisation/region pools to clear Eder's floor;
       per-pool register profile and per-pool drift.
-- [ ] **5.5 Stylometric distances** (§4.2): char-4-gram cosine Delta + compression NCD/COAV
-      between channel pools above the floor; Impostors test for *specific* pairs
-      (vacancy → candidate successors). Hard floors with `insufficient` flags.
+- [ ] **5.5 Stylometric distances** (§4.2): `stylometry.style_similarities` + compression
+      NCD/COAV between channel pools above the floor; Impostors test for chosen pairs. Hard
+      floors with `insufficient` flags.
 - [ ] **5.6 Drift measures** (§4.3): bias-corrected JSD year-over-year per channel; cross-
       entropy vs the yearly community LM; keyness/Zeta tables for the top contrasts.
 - [ ] **5.7 Change points** (§4.4): PELT on §5.3 series; style-change score on ordered posts.
@@ -215,9 +218,9 @@ message lengths.
 ## 6. Validation
 
 - [ ] **Known successors as ground truth.** `ChannelVacancy.successor` labels give
-      same-operator pairs. Report hits@1/3/5 + MRR of each similarity (MCA distance, cosine
-      Delta, NCD, Impostors) at recovering the labelled successor among candidates — the same
-      scheme the vacancy analysis already uses for its scorers (docs/vacancy-analysis.md).
+      same-operator pairs, and the vacancy analysis' validation block (hits@1/3/5 + MRR)
+      already scores Writing style on them. No vacancy is recorded yet: read it once there
+      are, and add each further similarity (MCA distance, NCD, Impostors) to the same block.
 - [ ] **Null for similarity**: shuffle messages across channels within the same year to get
       the distribution of distances expected under "no channel-specific style"; report z/p.
 - [ ] **Stability**: bootstrap over messages (Eder 2013) for every channel-level number;
@@ -231,9 +234,8 @@ message lengths.
 
 ## 7. Integration points in Pulpit
 
-- **Vacancy analysis**: template identity as a sixth successor evidence (identity lineage,
-  Niverthi et al. 2022 already cited there); the Impostors verdict as a column with its own
-  q-value.
+- **Vacancy analysis**: Writing style shipped in 0.32; template identity (§4.1 register
+  profile) could join it as further successor evidence, with its own q-value.
 - **Timeline**: per-year bins reuse `--timeline-step year`; drift series align with the
   year switcher.
 - **Label groups**: pooling unit for register profiles; a container group gives
@@ -267,7 +269,6 @@ message lengths.
 - Biber D. (1988). *Variation across Speech and Writing*. CUP.
 - Brunato D., Cimino A., Dell'Orletta F., Venturi G., Montemagni S. (2020). Profiling-UD: a
   tool for linguistic profiling of texts. *LREC 2020*. https://aclanthology.org/2020.lrec-1.883/
-- Burrows J. (2002). 'Delta': a measure of stylistic difference. *LLC* 17(3).
 - Burrows J. (2007). All the way through: testing for authorship in different frequency
   strata. *LLC* 22(1). (Zeta)
 - Cilibrasi R., Vitányi P. (2005). Clustering by compression. *IEEE Trans. Inf. Theory*.
@@ -288,9 +289,6 @@ message lengths.
   consensus trees. *LLC*.
 - Eder M. (2015). Does size matter? Authorship attribution, small samples, big problem.
   *DSH* 30(2): 167–182. doi:10.1093/llc/fqt066
-- Evert S., Proisl T., Jannidis F., Reger I., Pielström S., Schöch C., Vitt T. (2017).
-  Understanding and explaining Delta measures for authorship attribution. *DSH* 32(suppl 2).
-  doi:10.1093/llc/fqx023
 - Gabrielatos C. (2018). Keyness analysis: nature, metrics and techniques. In *Corpus
   Approaches to Discourse*. Routledge.
 - Gerlach M., Font-Clos F., Altmann E. G. (2016). Similarity of symbol frequency
@@ -313,16 +311,9 @@ message lengths.
 - Rivera-Soto R. A., Miano O. E., Ordonez J., Chen B. Y., Khan A., Bishop M., Andrews N.
   (2021). Learning universal authorship representations. *EMNLP 2021*.
   https://aclanthology.org/2021.emnlp-main.70/
-- Rocha A., Scheirer W. J., Forstall C. W., Cavalcante T., Theophilo A., Shen B., Carvalho
-  A. R. B., Stamatatos E. (2017). Authorship attribution for social media forensics. *IEEE
-  TIFS* 12(1).
-- Sapkota U., Bethard S., Montes-y-Gómez M., Solorio T. (2015). Not all character n-grams are
-  created equal: a study in authorship attribution. *NAACL 2015*.
 - Schöch C., Schlör D., Zehe A., Gebhard H., Becker M., Hotho A. (2018). Burrows' Zeta:
   exploring and evaluating variants and parameters. *DH 2018*.
-- Schwartz R., Tsur O., Rappoport A., Koppel M. (2013). Authorship attribution of
-  micro-messages. *EMNLP 2013*.
-- Stamatatos E. (2009). A survey of modern authorship attribution methods. *JASIST* 60(3).
+- Stamatatos E. (2017). Authorship attribution using text distortion. *EACL 2017*.
 - Stamou C. (2008). Stylochronometry: stylistic development, sequence of composition, and
   relative dating. *LLC* 23(2).
 - Wegmann A., Schraagen M., Nguyen D. (2022). Same author or just same topic? Towards
