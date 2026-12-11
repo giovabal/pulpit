@@ -60,6 +60,8 @@ One nuance keeps the boundary honest in the other direction. A few *network-leve
 | Burt's constraint | `BURTCONSTRAINT` | Which channels bridge structural holes between otherwise separate groups? |
 | Local clustering | `LOCALCLUSTERING` | Do this channel's contacts also cite each other — is its immediate neighbourhood closed in on itself? |
 | Reciprocity | `RECIPROCITY` | What share of this channel's citation partners cite it back — two-way alliances or one-way audience? |
+| Independent amplifiers | `INDEPENDENTAMPLIFIERS` | Is this channel carried by one milieu of channels that read each other, or taken up by many that do not? Emits the independent and the effective number of amplifiers |
+| h-degree | `HDEGREE` | Is this channel cited again and again by many channels, or by one heavy fan or many one-off mentions? |
 | Within-module role | `MODULEROLE` | Is this channel a within-community hub or a cross-community connector? Emits within-module z, the participation coefficient and the role label, with the share of the channel's neighbours inside its own community and how firm the role is |
 | Amplification factor | `AMPLIFICATION` | Whose content spreads furthest relative to its output volume? |
 | Content originality | `CONTENTORIGINALITY` | Which channels produce original content vs. redistribute others'? |
@@ -221,6 +223,52 @@ Node-level reciprocity is the fraction of a channel's citation partners that are
 
 ---
 
+## Independent amplifiers
+
+*How many channels effectively carry this one — and how many of them are independent of each other? Ten regional channels of one organisation that cite it and each other are one source of uptake; ten channels that never read each other are ten.*
+
+The measure writes two columns. Each channel citing v (its *amplifiers*, self-citations aside) has a share `p_u` of v's in-strength. The **effective amplifiers** column is the inverse Simpson concentration of those shares, `1 / Σ p_u²` — the Hill number of order 2 (Hill 1973), the inverse of the disparity of Barthélemy *et al.* (2005): ten amplifiers citing alike count ten, one amplifier carrying nearly all the weight counts about one. The **independent amplifiers** column discounts the amplifiers that read each other, as the similarity-sensitive diversity of Leinster & Cobbold (2012) at order 2:
+
+`independent(v) = 1 / Σ_u Σ_w p_u Z_uw p_w`, with `Z_uw` = 1 when u = w or u and w are tied (either direction), 0 otherwise.
+
+Both lie between 1 and the number of amplifiers, and the independent number is never above the effective one: equal when no amplifier cites another, 1 when every amplifier cites every other. Their ratio is the share of the uptake that is independent. `null` for a channel nobody cites; defined on dead leaves (they are cited, and the ties between their amplifiers — monitored channels — are observed). The shares follow `--edge-weight-strategy`; under `NONE` the effective number is the in-degree.
+
+Only a **direct** tie joins two amplifiers — the evidence Burt's constraint and local clustering read, inside the [one-degree model](#what-this-catalogue-covers). The first idea was the structural diversity of Ugander *et al.* (2012): the connected components of the amplifiers, each component one bloc. On a real corpus (388 channels, 7,734 ties) it said nothing: a few ties chain every amplifier of a much-cited channel together, and 99% of the channels with ten or more amplifiers came out at exactly one bloc (requiring mutual ties, or edges inside triangles — Ugander's k-brace —, left 67% to 94% of them there). Counting direct ties keeps the gradient: on the same corpus the independent number of those channels ran from 1.1 to 2.8 (10th to 90th percentile), the independent share of their uptake from 13% to 66%.
+
+**Against random networks.** On graphs rewired with the same degrees, reciprocity and tie weights (the modularity test's random graphs, 50 of them), the same channels had about twice as many independent amplifiers: the observed number was 0.53 of the rewired mean at the median (0.40–0.78 from the 10th to the 90th percentile), lower for 98% of the channels. That is the milieu's clustering — channels citing the same sources also cite each other —, not a property of any one channel. Read the column **between channels of one export**, not against a structure-free level: a channel whose uptake is more independent than its peers' is reached by more separate circles.
+
+**References:**
+- Leinster, T. & Cobbold, C.A. (2012) "Measuring diversity: the importance of species similarity." *Ecology* 93(3), 477–489. [doi:10.1890/10-2402.1](https://doi.org/10.1890/10-2402.1) — diversity counting similar species as partly the same; order 2 with a 0/1 similarity is what this column computes.
+- Hill, M.O. (1973) "Diversity and evenness: a unifying notation and its consequences." *Ecology* 54(2), 427–432. [doi:10.2307/1934352](https://doi.org/10.2307/1934352) — effective numbers; order 2 is the inverse Simpson concentration.
+- Barthélemy, M., Barrat, A., Pastor-Satorras, R. & Vespignani, A. (2005) "Characterization and modeling of weighted networks." *Physica A* 346, 34–43. [doi:10.1016/j.physa.2004.08.047](https://doi.org/10.1016/j.physa.2004.08.047) — the disparity of a node's weights, whose inverse is the effective number.
+- Ugander, J., Backstrom, L., Marlow, C. & Kleinberg, J. (2012) "Structural diversity in social contagion." *PNAS* 109(16), 5962–5966. [doi:10.1073/pnas.1116502109](https://doi.org/10.1073/pnas.1116502109) — uptake follows the number of separate circles among one's contacts, not their number; the idea this column keeps, without the components.
+
+**In practice:** the column for relevance without a leader. Prestige columns rank a channel by how much it is cited; this one asks by how many *separate* circles. A channel carried mostly by one organisation's interlinked channels has many amplifiers and few independent ones; a channel cited by channels that otherwise ignore each other is relevant across the milieu, not inside one corner of it. Read it with the effective number beside it: a low ratio means the uptake comes from channels that read each other.
+
+**Example.** Two channels each have twelve amplifiers with an effective number near 8. One is cited by a party's regional channels, which forward each other daily: 1.4 independent amplifiers. The other is cited by commentary channels, two ideological camps and a regional aggregator that hardly cite one another: 4.9. Their in-degree, in-strength and PageRank are close; only this column tells the party organ from the channel the whole milieu reads.
+
+**Caveats:** *(1)* Independence is what the citations show: two amplifiers run by the same people but never citing each other count as two. *(2)* A tie joins two amplifiers whatever its weight — one forward between them is enough. *(3)* The number grows with the number of amplifiers, though more slowly than the effective number (rank correlation with the in-degree 0.67 on the corpus above, 0.74 for the effective number): compare channels of similar uptake, or read the ratio.
+
+---
+
+## h-degree
+
+*How many channels cite this one again and again? One heavy fan, or a crowd of one-off mentions, both give little; many channels each citing it many times give a lot.*
+
+The largest h such that h distinct channels each cited v at least h times (the in-side h-degree of Zhao, Rousseau & Ye 2011, after Hirsch's 2005 h-index), on the raw counts of each tie — forwards plus mentions, plus near-copies and image copies when those edges are on —, self-citations aside. 0 for a channel nobody cites; defined on dead leaves. Invariant to `--edge-weight-strategy`, like the degree centralities.
+
+It reads breadth and depth together: in-degree counts the channels and ignores how often each cites, in-strength adds the citations up and lets one heavy fan dominate. A high h-degree needs both — sustained uptake by many channels —, and is expensive to fake: it takes many channels each citing many times.
+
+**References:**
+- Zhao, S.X., Rousseau, R. & Ye, F.Y. (2011) "h-Degree as a basic measure in weighted networks." *Journal of Informetrics* 5(4), 668–677. [doi:10.1016/j.joi.2011.06.005](https://doi.org/10.1016/j.joi.2011.06.005) — the h-index of a node's tie weights.
+- Hirsch, J.E. (2005) "An index to quantify an individual's scientific research output." *PNAS* 102(46), 16569–16572. [doi:10.1073/pnas.0507655102](https://doi.org/10.1073/pnas.0507655102) — the h-index.
+
+**In practice:** a top-of-the-list column. On a real corpus it ran from 0 to 28 and followed the in-degree closely (rank correlation 0.90; 0.84 with the in-strength): across the whole table it says little the in-degree does not. Its use is among the most-cited channels, where it tells a channel many channels keep returning to from one that many cited once, or one that a single aggregator cites by the hundred.
+
+**Caveats:** *(1)* Integer and coarse: many channels share each low value. *(2)* It grows with the length of the window, like every count: compare channels within one export or one timeline period.
+
+---
+
 ## Within-module role
 
 *Is this channel a hub inside its own community, a bridge between communities, or a peripheral member? The within-module role names the position directly, on top of any community partition.*
@@ -339,7 +387,7 @@ Visual originality is `1 − posts copying another channel's earlier image / pic
 
 The prestige columns — in-degree, in-strength, PageRank, HITS authority, amplification factor — all draw on the same underlying fact (*being cited*) and will usually correlate strongly. That is expected, not redundant: each refines the fact differently (breadth, intensity, endorser quality, distributor quality, per-post rate), and the **disagreements** between them are where a reading starts — broadly cited but not prestigious, prestigious but narrow, amplified beyond its size. Taken together the battery spans roughly five distinct dimensions:
 
-1. **Conferred prestige** — in-degree, in-strength, PageRank, HITS authority, amplification factor
+1. **Conferred prestige** — in-degree, in-strength, h-degree, PageRank, HITS authority, amplification factor, and how independent the amplifiers are (independent and effective amplifiers)
 2. **Curatorial activity** — out-degree, out-strength, HITS hub, (low) content originality
 3. **Tie structure** — Burt's constraint, local clustering, reciprocity
 4. **Community role** — within-module z, participation coefficient, inside share, module role
@@ -358,6 +406,8 @@ Treat the columns as five questions, not as one verdict per column. The measure-
 | Burt's constraint | Yes | Proportional investments *p* come from weights |
 | Local clustering | No | Unweighted triangle census |
 | Reciprocity | No | Unweighted mutual-partner share |
+| Independent and effective amplifiers | Yes | The amplifiers' shares of the in-strength come from the weights (under `NONE` the effective number is the in-degree) |
+| h-degree | No | Raw citation counts per tie |
 | Within-module z | No | Counts distinct same-module neighbours |
 | Participation coefficient | No | Counts distinct neighbours per community |
 | Weighted participation | Yes | Community attachments are summed edge weights |
@@ -367,7 +417,7 @@ Treat the columns as five questions, not as one verdict per column. The measure-
 
 ### Self-citations and dead leaves
 
-Two boundary rules apply across the catalogue. **Self-citations** (kept in the graph by `--self-references`) never enter PageRank, HITS, the degree centralities or Burt's constraint: a channel forwarding itself casts no vote of prestige and is not its own contact. Local clustering and reciprocity already ignore them. **Dead leaves** — out-of-target channels drawn only because a monitored channel cited them — have no score in the measures that need a channel's *own* citations: out-degree centrality, HITS hub, Burt's constraint, local clustering, reciprocity, the within-module role and amplification. Their own messages are never read, so those values are unknown, not 0. Their *received* citations are fully observed, so in-degree, in-strength, PageRank and HITS authority keep their values.
+Two boundary rules apply across the catalogue. **Self-citations** (kept in the graph by `--self-references`) never enter PageRank, HITS, the degree centralities, Burt's constraint, the amplifier numbers or the h-degree: a channel forwarding itself casts no vote of prestige and is not its own contact. Local clustering and reciprocity already ignore them. **Dead leaves** — out-of-target channels drawn only because a monitored channel cited them — have no score in the measures that need a channel's *own* citations: out-degree centrality, HITS hub, Burt's constraint, local clustering, reciprocity, the within-module role and amplification. Their own messages are never read, so those values are unknown, not 0. Their *received* citations are fully observed, so in-degree, in-strength, PageRank and HITS authority keep their values.
 
 ### Coverage is a floor, not a census
 

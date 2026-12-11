@@ -13,13 +13,15 @@ from django.db.models import Count, F, Max, Min, Q
 from django.utils import timezone
 
 from network.coordination import ORIGIN_IDENTITY_FIELDS
+from network.near_copies import find_near_copies, original_text_q
 from network.parameters import FixedParameter
+from network.stylometry import STYLE_MIN_WORDS, normalise, style_similarities, word_count
 from network.utils import channel_cutoff_q
 from webapp.models import Channel, ChannelLabel, ChannelVacancy, LabelGroup, Message
 from webapp.utils.dates import fmt_day_month_year
 
 VALID_VACANCY_MEASURES: frozenset[str] = frozenset(
-    {"AMPLIFIER_JACCARD", "NEW_ADOPTERS", "STRUCTURAL_EQUIV", "BROKERAGE", "ORIGIN_OVERLAP", "TEMPORAL"}
+    {"AMPLIFIER_JACCARD", "NEW_ADOPTERS", "STRUCTURAL_EQUIV", "BROKERAGE", "ORIGIN_OVERLAP", "STYLE", "TEMPORAL"}
 )
 
 ALL_VACANCY_MEASURES: list[str] = [
@@ -28,6 +30,7 @@ ALL_VACANCY_MEASURES: list[str] = [
     "STRUCTURAL_EQUIV",
     "BROKERAGE",
     "ORIGIN_OVERLAP",
+    "STYLE",
     "TEMPORAL",
 ]
 
@@ -37,6 +40,7 @@ MEASURE_LABELS: dict[str, str] = {
     "STRUCTURAL_EQUIV": "Neighbour-set Equivalence",
     "BROKERAGE": "Brokerage overlap",
     "ORIGIN_OVERLAP": "Content Continuity",
+    "STYLE": "Writing Style",
     "TEMPORAL": "Temporal Adoption",
 }
 
@@ -60,6 +64,9 @@ TEMPORAL_DISCOUNT_DAYS = 30.0
 # Neighbour-set Equivalence.
 NEIGHBOUR_SET_IN_WEIGHT = 0.5
 NEIGHBOUR_SET_OUT_WEIGHT = 0.5
+# Fewest channels with enough words of their own in the after-window the Writing style score is computed against:
+# the z-scores of the profiles are taken over them, and the score's p-value is its rank among them.
+STYLE_MIN_COMPARED = 10
 # Decimal places every candidate score is rounded to — before ranking, so candidates equal at this
 # precision tie (the known successor's competition rank and hits@k count them as ties).
 SCORE_DECIMALS = 3
@@ -111,6 +118,15 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Every candidate score is rounded to this many decimals before ranking, so candidates equal at "
         "this precision tie in the known successor's rank and in hits@k.",
         source=f"{_SOURCE}: SCORE_DECIMALS",
+    ),
+    FixedParameter(
+        name="Writing style: fewest channels compared",
+        value=STYLE_MIN_COMPARED,
+        scope="vacancy",
+        affects="STYLE needs at least this many channels with enough words of their own after the closure: the "
+        "profiles are z-scored over them, and a candidate's p-value is the share of them that write at least as "
+        "much like the vacancy (so it cannot go below one over this number).",
+        source=f"{_SOURCE}: STYLE_MIN_COMPARED",
     ),
     FixedParameter(
         name="Content Continuity: origin-message identity",
@@ -824,6 +840,114 @@ def _scores_temporal(
     return scores
 
 
+def _style_texts(
+    vacancy_pk: int,
+    before_start: datetime.datetime,
+    closure_dt: datetime.datetime,
+    after_end: datetime.datetime,
+) -> tuple[str, dict[int, str], dict[int, int]]:
+    """The texts the Writing style score compares, and each channel's re-uploads of the vacancy's posts.
+
+    A channel's own writing: its alive posts with no forward header (``near_copies.original_text_q``), inside its
+    in-target periods (``channel_cutoff_q``), less every post that near-copies an earlier post of *another*
+    channel (``near_copies.find_near_copies`` at its default settings, origins over the whole history up to
+    ``after_end``) — pasted text is somebody else's writing. Returns the vacancy's before-window text, every other
+    channel's after-window text (``[closure_dt, after_end]``), and per channel the after-window posts whose
+    earliest match is a post of the vacancy: re-uploads of its archive, which carry no forward header and so stay
+    invisible to Content Continuity.
+    """
+    rows = list(
+        Message.objects.alive()
+        .filter(channel_cutoff_q(), original_text_q(), date__lte=after_end)
+        .order_by("date", "id")
+        .values_list("id", "channel_id", "date", "message")
+    )
+    links = find_near_copies(rows)
+    pasted = {link.copy_id for link in links if link.copy_channel_id != link.origin_channel_id}
+    reuploads: dict[int, int] = defaultdict(int)
+    for link in links:
+        if link.origin_channel_id == vacancy_pk != link.copy_channel_id and link.copy_date >= closure_dt:
+            reuploads[link.copy_channel_id] += 1
+    vacancy_parts: list[str] = []
+    parts: dict[int, list[str]] = defaultdict(list)
+    for message_id, channel_id, date, text in rows:
+        if message_id in pasted:
+            continue
+        if channel_id == vacancy_pk:
+            if before_start <= date < closure_dt:
+                vacancy_parts.append(text)
+        elif date >= closure_dt:
+            parts[channel_id].append(text)
+    return (
+        normalise("\n".join(vacancy_parts)),
+        {channel_id: normalise("\n".join(texts)) for channel_id, texts in parts.items()},
+        dict(reuploads),
+    )
+
+
+def _scores_style(
+    vacancy_pk: int,
+    candidate_pks: list[int],
+    before_start: datetime.datetime,
+    closure_dt: datetime.datetime,
+    after_end: datetime.datetime,
+) -> tuple[dict[int, dict[str, Any]], dict[str, int]]:
+    """Score S (Writing Style): does the candidate write like the vacancy did?
+
+    Cosine Delta of topic-masked character 3-gram profiles (:mod:`network.stylometry`) of the vacancy's own
+    writing in the before-window and the candidate's in the after-window (:func:`_style_texts`), from −1 to 1.
+    The structural scores and Content Continuity read what a channel's neighbours do and what it forwards; this
+    is the one score read off the candidate's own words — evidence about who writes, not about the position it
+    took (the authorship-verification tradition: Koppel & Winter 2014; Stamatatos 2017).
+
+    The profiles are z-scored over every channel with at least ``STYLE_MIN_WORDS`` words of its own in the
+    after-window — the candidates and the rest of the milieu —, and each candidate's p-value is its rank among
+    them: the share of the other channels whose writing is at least as close to the vacancy's (add-one, so never
+    below one over their number), BH-adjusted across the scored candidates. It asks whether the candidate writes
+    more like the vacancy than the channels of the same period do, the way the impostors method asks it (Koppel &
+    Winter 2014), not whether the same person writes both.
+
+    ``None`` for a candidate with fewer than ``STYLE_MIN_WORDS`` words of its own, and for every candidate when
+    the vacancy has fewer, or fewer than :data:`STYLE_MIN_COMPARED` channels have enough. Also returns the
+    vacancy's words, the number of channels compared and the two floors, for the pages to say why a column is
+    empty.
+    """
+    vacancy_text, texts, reuploads = _style_texts(vacancy_pk, before_start, closure_dt, after_end)
+    vacancy_words = word_count(vacancy_text)
+    words = {channel_id: word_count(text) for channel_id, text in texts.items()}
+    compared = {channel_id: text for channel_id, text in texts.items() if words[channel_id] >= STYLE_MIN_WORDS}
+    similarities: dict[int, float] = {}
+    if vacancy_words >= STYLE_MIN_WORDS and len(compared) >= STYLE_MIN_COMPARED:
+        similarities = style_similarities(vacancy_text, compared)
+
+    scored = [cid for cid in candidate_pks if cid in similarities]
+    style_p = {
+        cid: (1 + sum(1 for other, value in similarities.items() if other != cid and value >= similarities[cid]))
+        / len(similarities)
+        for cid in scored
+    }
+    significance = {
+        cid: {"p": _round_p(style_p[cid]), "q": _round_p(q)}
+        for cid, q in zip(scored, _bh_adjust([style_p[c] for c in scored]), strict=True)
+    }
+    result = {
+        cid: {
+            "score": round(similarities[cid], SCORE_DECIMALS) if cid in similarities else None,
+            "words": words.get(cid, 0),
+            "reupload_count": reuploads.get(cid, 0),
+            "significance": significance.get(cid),
+        }
+        for cid in candidate_pks
+    }
+    info = {
+        "words": vacancy_words,
+        "compared": len(similarities),
+        "min_words": STYLE_MIN_WORDS,
+        "min_compared": STYLE_MIN_COMPARED,
+    }
+    return result, info
+
+
 def _successor_ranks(candidates: list[dict[str, Any]], successor_pk: int, measures: set[str]) -> dict[str, int | None]:
     """Competition rank (1-based, ties share the best rank) of the known successor
     on each measure; ``None`` when the successor is unscored on that measure."""
@@ -888,6 +1012,13 @@ def _analyze_vacancy(
         for cid, o in origin_map.items():
             score_map[cid]["ORIGIN_OVERLAP"] = o["score"]
 
+    style_map: dict[int, dict[str, Any]] = {}
+    style_info: dict[str, int] | None = None
+    if "STYLE" in selected_measures:
+        style_map, style_info = _scores_style(ch.pk, cand_pks, before_start, closure_dt, after_end)
+        for cid, st in style_map.items():
+            score_map[cid]["STYLE"] = st["score"]
+
     if "TEMPORAL" in selected_measures:
         for cid, s in _scores_temporal(orphaned_pks, cand_pks, closure_dt, after_end).items():
             score_map[cid]["TEMPORAL"] = s
@@ -901,8 +1032,10 @@ def _analyze_vacancy(
         fm = c.first_msg
         extras = score_map[cid].get(EXTRAS_KEY) or {}
         origin = origin_map.get(cid) or {}
+        style = style_map.get(cid) or {}
         significance = extras.get("significance") or {"amplifiers": None, "sources": None}
         significance["origins"] = origin.get("significance")
+        significance["style"] = style.get("significance")
         rec: dict[str, Any] = {
             "pk": c.pk,
             "title": c.title,
@@ -916,6 +1049,8 @@ def _analyze_vacancy(
             "scores": {m: score_map[cid].get(m) for m in sorted(selected_measures)},
             "new_adopter_count": extras.get("new_adopter_count"),
             "archive_forward_count": origin.get("archive_forward_count"),
+            "reupload_count": style.get("reupload_count"),
+            "style_words": style.get("words"),
             "significance": significance,
         }
         if vac.successor_id and cid == vac.successor_id:
@@ -940,6 +1075,7 @@ def _analyze_vacancy(
         "closure_date": closure_date.isoformat(),
         "note": vac.note or "",
         "orphaned_count": len(orphaned_pks),
+        "style": style_info,
         "candidates": candidates,
         "successor": successor,
     }

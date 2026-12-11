@@ -5,7 +5,7 @@ import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed
 
 // ── Column definitions ─────────────────────────────────────────────────────────
 var BASE_KEYS = ["fans", "messages_count", "in_deg", "out_deg"];
-var INFLUENCE_KEYS = { "pagerank": 1, "hits_hub": 1, "hits_authority": 1, "in_degree_centrality": 1, "out_degree_centrality": 1 };
+var INFLUENCE_KEYS = { "pagerank": 1, "hits_hub": 1, "hits_authority": 1, "in_degree_centrality": 1, "out_degree_centrality": 1, "independent_amplifiers": 1, "effective_amplifiers": 1, "h_degree": 1 };
 var STRUCTURAL_KEYS = { "burt_constraint": 1, "within_module_z": 1, "participation": 1, "participation_weighted": 1, "inside_share": 1, "inside_share_expected": 1, "inside_share_q": 1, "role_stability": 1, "role_leave_one_out": 1, "reciprocity": 1, "david_score": 1 };
 var CONTENT_KEYS = { "content_originality": 1, "visual_originality": 1, "amplification_factor": 1, "diffusion_lag": 1 };
 var LINK_KEYS = { "link_share": 1, "distinct_sites": 1, "platform_diversity": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1 };
@@ -25,6 +25,9 @@ var COL_TOOLTIPS = {
     "hits_authority": "HITS authority score: propensity to be cited by hub channels; high → important source",
     "in_degree_centrality": "Normalised in-degree centrality: the number of channels citing it, divided by n − 1",
     "out_degree_centrality": "Normalised out-degree centrality: the number of channels it cites, divided by n − 1",
+    "independent_amplifiers": "Independent amplifiers: effective number of the channels citing it, counting as one any two that cite each other (Leinster & Cobbold 2012); from 1 → one milieu that reads itself, up to the effective amplifiers → nobody citing it reads another; no value for a channel nobody cites",
+    "effective_amplifiers": "Effective amplifiers: effective number of the channels citing it, by their shares of its in-strength (inverse Simpson); one channel carrying nearly all the weight → about 1, ten citing alike → 10; no value for a channel nobody cites",
+    "h_degree": "h-degree: largest h such that h channels each cited it at least h times (Zhao, Rousseau & Ye 2011); one heavy fan or many one-off mentions both give little",
     "burt_constraint": "Burt’s constraint (0–1): 0 → structural-hole broker, 1 → embedded in a closed clique",
     "within_module_z": "Within-module degree z-score (Guimerà & Amaral 2005): how much of a hub the channel is inside its own community; read it with the Module role column",
     "participation": "Participation coefficient (0–1, Guimerà & Amaral 2005): how evenly the channel's neighbours spread across communities, each neighbour counted once; 0 → all inside one community, → 1 → a cross-community bridge. The continuous score behind the connector roles of the Module role column",

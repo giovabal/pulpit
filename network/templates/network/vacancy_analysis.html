@@ -7,11 +7,13 @@
   are left without a source: the page looks for the channels those <em>orphaned amplifiers</em> turned to
   afterwards, and scores each one as a possible replacement.</p>
   <p>The candidates are the channels the orphaned amplifiers forwarded in the months after the closure. Each score
-  runs from 0 to 1 and weighs a different kind of evidence: whether the same channels now amplify the candidate,
-  whether they took it up only after the closure, whether it cites and is cited by the same channels as the
-  vacancy, whether it sits between the same groups, and whether it republishes what the vacancy published.</p>
+  weighs a different kind of evidence: whether the same channels now amplify the candidate, whether they took it up
+  only after the closure, whether it cites and is cited by the same channels as the vacancy, whether it sits between
+  the same groups, whether it republishes what the vacancy published, and whether its own posts are written like
+  the vacancy's. The scores run from 0 to 1; Writing style, a similarity of writing profiles, from −1 to 1.</p>
   <p>A <em>q</em> column says whether an overlap is larger than chance gives for channels this active
-  (hypergeometric test, corrected for the number of candidates with Benjamini–Hochberg); the stars follow q.</p>
+  (hypergeometric test, corrected for the number of candidates with Benjamini–Hochberg); for Writing style, whether
+  the candidate writes more like the vacancy than the other channels of the period do. The stars follow q.</p>
   <p>Where the analyst recorded the known successor of a vacancy, its row is marked, and the first table reports how
   often each score ranked that successor first, in the top three or in the top five.</p>
   <p>A high score shows that a channel took the position the vacancy left. It does not show that the same people
@@ -164,6 +166,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
         '<div class="accordion-body">' +
           (vac.note ? '<p class="text-muted small mb-3">' + esc(vac.note) + "</p>" : "") +
           successorLine(vac, measures, labels) +
+          (styleGap(vac.style) ? '<p class="text-muted small mb-3">' + esc(styleGap(vac.style)) + "</p>" : "") +
           buildTable(candidates, vac, measures, labels) +
         "</div>" +
       "</div>";
@@ -202,6 +205,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
     var hasAmpQ = candidates.some(function (c) { return c.significance && c.significance.amplifiers; });
     var hasSrcQ = candidates.some(function (c) { return c.significance && c.significance.sources; });
     var hasOriginQ = candidates.some(function (c) { return c.significance && c.significance.origins; });
+    var hasStyleQ = candidates.some(function (c) { return c.significance && c.significance.style; });
 
     // The q-value with the significance stars of every export page (format.js qHtml); the p-value as a tooltip.
     function qCell(sig) {
@@ -219,6 +223,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
       (hasAmpQ ? '<th class="number" scope="col" title="BH-adjusted hypergeometric tail probability of the amplifier-set overlap under a random-draw null">Amplifier q</th>' : "") +
       (hasSrcQ ? '<th class="number" scope="col" title="BH-adjusted hypergeometric tail probability of the source-set overlap under a random-draw null">Source q</th>' : "") +
       (hasOriginQ ? '<th class="number" scope="col" title="BH-adjusted hypergeometric tail probability of the shared pre-closure-origin overlap under a random-draw null">Origin q</th>' : "") +
+      (hasStyleQ ? '<th class="number" scope="col" title="BH-adjusted share of the channels with enough text after the closure whose writing is at least as close to the vacancy\'s">Style q</th>' : "") +
       '<th class="number" scope="col">Amplifiers</th>' +
       '<th class="date" scope="col">Last forwarded</th>' +
       "</tr></thead>";
@@ -243,6 +248,8 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
             extra = ' title="' + cand.new_adopter_count + ' newly adopting orphan' + (cand.new_adopter_count !== 1 ? "s" : "") + '"';
           } else if (m === "ORIGIN_OVERLAP" && cand.archive_forward_count != null) {
             extra = ' title="' + cand.archive_forward_count + ' forward' + (cand.archive_forward_count !== 1 ? "s" : "") + ' of posts authored by the vacancy"';
+          } else if (m === "STYLE" && cand.style_words != null) {
+            extra = ' title="' + esc(styleTitle(cand, vac.style)) + '"';
           }
           return '<td class="number"' + extra +
             (bg ? ' style="' + esc(bg) + '"' : "") +
@@ -258,6 +265,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
           (hasAmpQ ? qCell(sig.amplifiers) : "") +
           (hasSrcQ ? qCell(sig.sources) : "") +
           (hasOriginQ ? qCell(sig.origins) : "") +
+          (hasStyleQ ? qCell(sig.style) : "") +
           '<td class="number" data-sort-value="' + esc(cand.amplifier_count == null ? "" : String(cand.amplifier_count)) + '">' + fmtInt(cand.amplifier_count) + "</td>" +
           '<td data-sort-value="' + esc(cand.last_forwarded_iso || "") + '">' + esc(cand.last_forwarded || MISSING) + "</td>" +
           "</tr>";
@@ -269,7 +277,32 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
         '<caption class="sr-only">Replacement candidates for ' + esc(vac.title) +
         ', closed ' + esc(vac.closure_date) + '.</caption>' +
         head + body + "</table>" +
-      "</div>" + (hasAmpQ || hasSrcQ || hasOriginQ ? '<p class="text-muted small">' + esc(sigLegend("q")) + "</p>" : "");
+      "</div>" + (hasAmpQ || hasSrcQ || hasOriginQ || hasStyleQ ? '<p class="text-muted small">' + esc(sigLegend("q")) + "</p>" : "");
+  }
+
+  // What a Writing style cell rests on: the candidate's own words, and its posts pasting the vacancy's.
+  function styleTitle(cand, style) {
+    var bits = [];
+    if (style && cand.style_words < style.min_words) {
+      bits.push("only " + fmtInt(cand.style_words) + " words of its own after the closure (" + fmtInt(style.min_words) + " needed)");
+    } else {
+      bits.push(fmtInt(cand.style_words) + " words of its own after the closure");
+    }
+    if (cand.reupload_count) {
+      bits.push(fmtInt(cand.reupload_count) + " post" + (cand.reupload_count !== 1 ? "s" : "") + " pasting a post of the vacancy");
+    }
+    return bits.join(" — ");
+  }
+
+  // Why the Writing style column is empty for a whole vacancy, when it is.
+  function styleGap(style) {
+    if (!style || style.compared) return "";
+    if (style.words < style.min_words) {
+      return "Writing style: the vacancy has " + fmtInt(style.words) + " word" + (style.words !== 1 ? "s" : "") +
+        " of its own in the months before the closure, fewer than the " + fmtInt(style.min_words) + " a profile needs.";
+    }
+    return "Writing style: fewer than " + fmtInt(style.min_compared) + " channels have " + fmtInt(style.min_words) +
+      " words of their own after the closure, too few to compare the candidates with.";
   }
 
 })();

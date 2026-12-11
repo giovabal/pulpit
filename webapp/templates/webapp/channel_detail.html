@@ -259,6 +259,7 @@
 
   var _data = [];
   var _note = '';
+  var _style = null;
   var _sortCol = 'first_activity_iso';
   var _sortDir = 1;
 
@@ -270,6 +271,7 @@
     {key: 'score_b',             label: 'Neighbour-set equiv.', cls: 'text-end', numeric: true,  dir: -1},
     {key: 'score_c',             label: 'Brokerage overlap', cls: 'text-end',   numeric: true,  dir: -1},
     {key: 'score_o',             label: 'Content continuity', cls: 'text-end',  numeric: true,  dir: -1},
+    {key: 'score_s',             label: 'Writing style',     cls: 'text-end',   numeric: true,  dir: -1},
     {key: 'amplifier_count',     label: 'Amplifiers',        cls: 'text-end',   numeric: true,  dir: -1},
     {key: 'last_forwarded_iso',  label: 'Last forwarded',    cls: '',           numeric: false, dir: -1},
   ];
@@ -358,6 +360,19 @@
         oTitleBits.push('origin-overlap significance vs a random-draw null: q = ' + c.q_origin + ' (BH-adjusted hypergeometric)');
       }
       tr.appendChild(cell(fmtScore(c.score_o) + sigStars(c.q_origin), 'text-end', oTitleBits.join(' — ')));
+      var sTitleBits = [];
+      if (c.score_s == null && _style && c.style_words != null && c.style_words < _style.min_words) {
+        sTitleBits.push('only ' + c.style_words + ' word' + (c.style_words !== 1 ? 's' : '') + ' of its own after the closure (' + _style.min_words + ' needed)');
+      } else if (c.style_words != null) {
+        sTitleBits.push(c.style_words + ' words of its own after the closure');
+      }
+      if (c.reupload_count) {
+        sTitleBits.push(c.reupload_count + ' post' + (c.reupload_count !== 1 ? 's' : '') + ' pasting a post of the vacancy');
+      }
+      if (c.q_style != null) {
+        sTitleBits.push('rank among the ' + _style.compared + ' channels with enough text: q = ' + c.q_style + ' (BH-adjusted)');
+      }
+      tr.appendChild(cell(fmtScore(c.score_s) + sigStars(c.q_style), 'text-end', sTitleBits.join(' — ')));
       tr.appendChild(cell(c.amplifier_count, 'text-end'));
       tr.appendChild(cell(c.last_forwarded || '—'));
       tbodyEl.appendChild(tr);
@@ -386,10 +401,29 @@
     p.textContent = _note;
     results.appendChild(p);
     results.appendChild(tableEl);
+    var styleNote = styleGap(_style);
+    if (styleNote) {
+      var sp = document.createElement('p');
+      sp.className = 'vacancy-meta';
+      sp.textContent = styleNote;
+      results.appendChild(sp);
+    }
+  }
+
+  // Why the Writing style column is empty for every candidate, when it is.
+  function styleGap(style) {
+    if (!style || style.compared) return '';
+    if (style.words < style.min_words) {
+      return 'Writing style: the vacancy has ' + style.words + ' word' + (style.words !== 1 ? 's' : '') +
+        ' of its own in the months before the closure, fewer than the ' + style.min_words + ' a profile needs.';
+    }
+    return 'Writing style: fewer than ' + style.min_compared + ' channels have ' + style.min_words +
+      ' words of their own after the closure, too few to compare the candidates with.';
   }
 
   function render(data) {
     _data = data.candidates || [];
+    _style = data.style || null;
     _note = 'Based on ' + data.orphaned_count + ' amplifier' + (data.orphaned_count !== 1 ? 's' : '') +
             ' active in the ' + data.months_before + ' months before and ' +
             data.months_after + ' months after the closure date.';

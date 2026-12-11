@@ -59,8 +59,10 @@ from network.measures import (
     apply_burt_constraint,
     apply_content_originality,
     apply_diffusion_lag,
+    apply_h_degree,
     apply_hits,
     apply_in_degree_centrality,
+    apply_independent_amplifiers,
     apply_local_clustering,
     apply_module_role,
     apply_out_degree_centrality,
@@ -4411,6 +4413,105 @@ class ApplyReciprocityTests(TestCase):
         # The dead-leaf shape: cited by others, never citing (out-edges out of scope).
         values, _ = self._apply([("a", "leaf"), ("b", "leaf")])
         self.assertEqual(values["leaf"], 0.0)
+
+
+class ApplyIndependentAmplifiersTests(TestCase):
+    """The independent and effective number of a channel's amplifiers (Leinster & Cobbold 2012, order 2)."""
+
+    def _apply(self, edges, nodes=None):
+        graph = nx.DiGraph()
+        graph.add_nodes_from(nodes or [])
+        for source, target, *weight in edges:
+            graph.add_edge(source, target, weight_raw=weight[0] if weight else 1.0)
+        graph_data: dict = {"nodes": [{"id": n} for n in graph.nodes()], "edges": []}
+        labels = apply_independent_amplifiers(graph_data, graph)
+        nodes_by_id = {n["id"]: n for n in graph_data["nodes"]}
+        return {
+            n: (data["independent_amplifiers"], data["effective_amplifiers"]) for n, data in nodes_by_id.items()
+        }, labels
+
+    def test_unconnected_amplifiers_are_all_independent(self) -> None:
+        values, labels = self._apply([("a", "x"), ("b", "x"), ("c", "x")])
+        self.assertEqual(
+            labels,
+            [("independent_amplifiers", "Independent amplifiers"), ("effective_amplifiers", "Effective amplifiers")],
+        )
+        self.assertEqual(values["x"], (3.0, 3.0))
+
+    def test_amplifiers_citing_each_other_count_as_one(self) -> None:
+        # a, b, c all cite x and each other: one milieu reading itself.
+        edges = [("a", "x"), ("b", "x"), ("c", "x"), ("a", "b"), ("b", "c"), ("c", "a")]
+        values, _ = self._apply(edges)
+        self.assertEqual(values["x"], (1.0, 3.0))
+
+    def test_only_a_direct_tie_joins_two_amplifiers(self) -> None:
+        # a→b and b→c chain the three amplifiers, but a and c share no tie: p = 1/3 each,
+        # pᵀZp = 3/9 + 4/9 (the pairs a-b and b-c, both ways) = 7/9.
+        values, _ = self._apply([("a", "x"), ("b", "x"), ("c", "x"), ("a", "b"), ("b", "c")])
+        self.assertEqual(values["x"], (round(9 / 7, 4), 3.0))
+
+    def test_shares_follow_the_tie_weights(self) -> None:
+        # Shares 0.8 / 0.2: effective = 1 / (0.64 + 0.04); a tie between them makes one amplifier.
+        values, _ = self._apply([("a", "x", 4.0), ("b", "x", 1.0)])
+        self.assertEqual(values["x"], (round(1 / 0.68, 4), round(1 / 0.68, 4)))
+        values, _ = self._apply([("a", "x", 4.0), ("b", "x", 1.0), ("b", "a", 1.0)])
+        self.assertEqual(values["x"][0], 1.0)
+
+    def test_uncited_channel_and_self_citation(self) -> None:
+        values, _ = self._apply([("x", "x", 5.0), ("a", "x")], nodes=["loner"])
+        self.assertEqual(values["loner"], (None, None))
+        self.assertEqual(values["a"], (None, None))
+        # The self-citation is neither an amplifier nor part of the shares.
+        self.assertEqual(values["x"], (1.0, 1.0))
+
+    def test_independent_never_exceeds_effective(self) -> None:
+        rng = np.random.default_rng(3)
+        graph = nx.gnp_random_graph(30, 0.15, seed=3, directed=True)
+        edges = [(str(u), str(v), float(rng.integers(1, 9))) for u, v in graph.edges()]
+        values, _ = self._apply(edges)
+        for node, pair in values.items():
+            if pair[0] is not None:
+                with self.subTest(node=node):
+                    self.assertLessEqual(pair[0], pair[1])
+                    self.assertGreaterEqual(pair[0], 1.0)
+
+
+class ApplyHDegreeTests(TestCase):
+    """In-side h-degree on raw citation counts (Zhao, Rousseau & Ye 2011)."""
+
+    def _apply(self, edges, nodes=None):
+        graph = nx.DiGraph()
+        graph.add_nodes_from(nodes or [])
+        for source, target, forwards, *mentions in edges:
+            # A weight that disagrees with the counts: h-degree must read the counts.
+            graph.add_edge(
+                source,
+                target,
+                weight=0.01,
+                weight_raw=0.01,
+                weight_forwards=forwards,
+                weight_mentions=mentions[0] if mentions else 0,
+            )
+        graph_data: dict = {"nodes": [{"id": n} for n in graph.nodes()], "edges": []}
+        labels = apply_h_degree(graph_data, graph)
+        return {n["id"]: n["h_degree"] for n in graph_data["nodes"]}, labels
+
+    def test_breadth_and_depth_at_once(self) -> None:
+        # Citations 5, 4, 3, 1 → three channels cited it at least three times each.
+        values, labels = self._apply([("a", "x", 5), ("b", "x", 2, 2), ("c", "x", 3), ("d", "x", 1)])
+        self.assertEqual(labels, [("h_degree", "h-degree")])
+        self.assertEqual(values["x"], 3)
+
+    def test_one_heavy_fan_or_many_single_mentions_give_one(self) -> None:
+        values, _ = self._apply([("a", "x", 100)])
+        self.assertEqual(values["x"], 1)
+        values, _ = self._apply([(name, "y", 1) for name in "abcdefgh"])
+        self.assertEqual(values["y"], 1)
+
+    def test_uncited_and_self_citation(self) -> None:
+        values, _ = self._apply([("x", "x", 50), ("a", "x", 1)], nodes=["loner"])
+        self.assertEqual(values["loner"], 0)
+        self.assertEqual(values["x"], 1)
 
 
 # ---------------------------------------------------------------------------
@@ -9134,6 +9235,10 @@ class DeadLeafAndSelfLoopMeasureTests(TestCase):
                 self.assertIsNotNone(nodes["a"][key])
         # The in-tie side of a dead leaf is observed.
         self.assertGreater(nodes["dead"]["in_degree_centrality"], 0.0)
+        for apply in (apply_independent_amplifiers, apply_h_degree):
+            apply(graph_data, graph)
+        self.assertEqual(nodes["dead"]["independent_amplifiers"], 1.0)
+        self.assertEqual(nodes["dead"]["h_degree"], 0)
         self.assertIsNotNone(nodes["dead"]["hits_authority"])
 
     def test_self_loops_do_not_enter_structural_measures(self) -> None:

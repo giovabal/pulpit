@@ -529,7 +529,7 @@ class FullExportTests(TestCase):
                 "--community-strategies",
                 "LEIDEN",
                 "--measures",
-                "PAGERANK,AMPLIFICATION",
+                "PAGERANK,AMPLIFICATION,INDEPENDENTAMPLIFIERS,HDEGREE",
                 "--timeline-step",
                 "year",
                 name="site",
@@ -556,7 +556,11 @@ class FullExportTests(TestCase):
         wb = openpyxl.load_workbook(os.path.join(root, "channel_table.xlsx"))
         self.assertEqual(wb.sheetnames[0], "About")
         with open(os.path.join(root, "nodes.csv"), encoding="utf-8") as f:
-            self.assertTrue(f.readline().startswith("channel_id,channel,url,label,"))
+            header = f.readline()
+            self.assertTrue(header.startswith("channel_id,channel,url,label,"))
+            self.assertTrue(
+                {"independent_amplifiers", "effective_amplifiers", "h_degree"} <= set(header.strip().split(","))
+            )
         # Every channel carries its environment depth (0 in target): the column is never left empty.
         with open(os.path.join(root, "nodes.csv"), encoding="utf-8", newline="") as f:
             self.assertEqual({row["environment_depth"] for row in csv.DictReader(f)}, {"0"})

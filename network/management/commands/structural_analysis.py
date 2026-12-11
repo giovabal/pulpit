@@ -179,6 +179,8 @@ _MEASURE_PROGRESS: dict[str, str] = {
     "BURTCONSTRAINT": "Burt's constraint",
     "LOCALCLUSTERING": "local clustering",
     "RECIPROCITY": "reciprocity",
+    "INDEPENDENTAMPLIFIERS": "independent amplifiers",
+    "HDEGREE": "h-degree",
     "AMPLIFICATION": "amplification factor",
     "CONTENTORIGINALITY": "content originality",
     "VISUALORIGINALITY": "visual originality",
@@ -886,6 +888,8 @@ class Command(BaseCommand):
                 "Comma-separated list of centrality measures to compute. "
                 "Available: PAGERANK, HITSHUB, HITSAUTH, INDEGCENTRALITY, OUTDEGCENTRALITY, "
                 "BURTCONSTRAINT, LOCALCLUSTERING, RECIPROCITY, "
+                "INDEPENDENTAMPLIFIERS (independent and effective number of the channels citing it), "
+                "HDEGREE (h channels citing it at least h times each), "
                 "MODULEROLE (Guimerà-Amaral role; needs a community strategy; emits within-module z "
                 "and the participation coefficient plus the categorical role label), "
                 "AMPLIFICATION, CONTENTORIGINALITY, DIFFUSIONLAG, ALL. "
@@ -1371,7 +1375,8 @@ class Command(BaseCommand):
             metavar="MEASURES",
             help=(
                 "Comma-separated list of vacancy succession algorithms to compute. "
-                "Available: AMPLIFIER_JACCARD, STRUCTURAL_EQUIV, BROKERAGE, TEMPORAL, ALL. "
+                "Available: AMPLIFIER_JACCARD, NEW_ADOPTERS, STRUCTURAL_EQUIV, BROKERAGE, ORIGIN_OVERLAP, "
+                "STYLE (writing style of the candidate's own posts vs the vacancy's), TEMPORAL, ALL. "
                 "When at least one is selected, data/vacancy_analysis.json and "
                 "vacancy_analysis.html are written for all vacancies in the database. "
                 "Default: none (vacancy analysis disabled)."

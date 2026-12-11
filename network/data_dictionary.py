@@ -1365,6 +1365,15 @@ COLUMNS: dict[str, str] = {
     "burt_s_constraint": "Burt's constraint: low for a broker spanning structural holes, high inside a closed group (Burt 1992).",
     "local_clustering": "Directed local clustering coefficient: how far the channel's neighbours cite each other (Fagiolo 2007).",
     "reciprocity": "Share of the channel's citation partners that are mutual: it cites them and they cite it.",
+    "independent_amplifiers": (
+        "Effective number of the channels citing this one, counting as one any two that cite each other (Leinster "
+        "& Cobbold 2012, order 2); between 1 and the effective amplifiers, empty when nobody cites it."
+    ),
+    "effective_amplifiers": (
+        "Effective number of the channels citing this one: the inverse Simpson concentration of their shares of "
+        "its in-strength (Hill 1973); empty when nobody cites it."
+    ),
+    "h_degree": "Largest h such that h channels each cited this one at least h times (Zhao, Rousseau & Ye 2011).",
     "amplification_factor": "Forwards the channel received from in-target channels, per message it posted.",
     "content_originality": "Share of the channel's messages that are not forwards.",
     "visual_originality": "Share of the channel's picture posts that do not re-post another channel's earlier image.",

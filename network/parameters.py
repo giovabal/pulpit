@@ -149,6 +149,7 @@ PARAMETER_MODULES: tuple[str, ...] = (
     "network.dominance",
     "network.coordination",
     "network.vacancy_analysis",
+    "network.stylometry",
     "network.interest_structural",
     "webapp.audience",
     "network.activity_layer",
@@ -628,6 +629,9 @@ _MEASURE_DESCRIPTIONS: dict[str, str] = {
     "BURTCONSTRAINT": "Burt's constraint: how redundant a channel's ties are (low = structural-hole broker).",
     "LOCALCLUSTERING": "Directed local clustering coefficient (Fagiolo 2007).",
     "RECIPROCITY": "Share of a channel's citation partners that cite it back.",
+    "INDEPENDENTAMPLIFIERS": "Effective number of the channels citing a channel, and that number counting as one "
+    "any two of them that cite each other.",
+    "HDEGREE": "Largest h such that h channels each cited the channel at least h times.",
     "MODULEROLE": "Guimerà–Amaral within-module degree z, participation coefficient and role, read against the "
     "basis partition, with the share of the channel's neighbours inside its own group and how firm the role is.",
     "AMPLIFICATION": "Forwards received from channels in scope per own message.",

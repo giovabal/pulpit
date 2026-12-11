@@ -21,6 +21,8 @@ VALID_MEASURES: frozenset[str] = frozenset(
         "OUTDEGCENTRALITY",
         "BURTCONSTRAINT",
         "RECIPROCITY",
+        "INDEPENDENTAMPLIFIERS",
+        "HDEGREE",
         "AMPLIFICATION",
         "CONTENTORIGINALITY",
         "VISUALORIGINALITY",
@@ -112,6 +114,8 @@ MEASURE_STEPS: list[tuple[str, str, str]] = [
     ("BURTCONSTRAINT", "Burt's constraint", "apply_burt_constraint"),
     ("LOCALCLUSTERING", "local clustering", "apply_local_clustering"),
     ("RECIPROCITY", "reciprocity", "apply_reciprocity"),
+    ("INDEPENDENTAMPLIFIERS", "independent amplifiers", "apply_independent_amplifiers"),
+    ("HDEGREE", "h-degree", "apply_h_degree"),
 ]
 
 

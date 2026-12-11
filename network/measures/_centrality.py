@@ -7,7 +7,15 @@ from typing import Any
 
 from network.measures._base import PARTICIPATION_WEIGHT, apply_measure, compute_neighbour_community_participation
 from network.parameters import FixedParameter
-from network.utils import GraphData, dead_leaf_ids, fit_partitions, without_self_loops
+from network.utils import (
+    RAW_WEIGHT_KEY,
+    GraphData,
+    citation_count,
+    dead_leaf_ids,
+    fit_partitions,
+    tie_weight_key,
+    without_self_loops,
+)
 
 import networkx as nx
 import numpy as np
@@ -46,6 +54,21 @@ BURT_CONSTRAINT_DECIMALS = 6
 LOCAL_CLUSTERING_WEIGHT = None
 #: Decimal places node reciprocity is reported to.
 RECIPROCITY_DECIMALS = 4
+#: Edge attribute an amplifier's share of a channel's in-strength is read from (INDEPENDENTAMPLIFIERS): the
+#: un-rescaled tie weight, so the shares follow --edge-weight-strategy (``weight`` on a hand-built graph without it).
+AMPLIFIER_SHARE_WEIGHT = RAW_WEIGHT_KEY
+#: When two amplifiers of a channel count as one (INDEPENDENTAMPLIFIERS).
+AMPLIFIER_TIE_RULE = (
+    "two amplifiers count as one where either cites the other: their similarity is 1, else 0 (Leinster & "
+    "Cobbold 2012, order 2); a tie through the channel itself or a longer chain never joins them"
+)
+#: Decimal places the independent and effective numbers of amplifiers are reported to.
+AMPLIFIERS_DECIMALS = 4
+#: What h-degree counts on a tie (HDEGREE).
+H_DEGREE_COUNT_RULE = (
+    "the raw citation events of the tie (forwards + mentions, + near-copies and image copies when those edges are "
+    "on), whatever --edge-weight-strategy"
+)
 # Guimerà & Amaral (2005) within-module-degree-z / participation-coefficient role thresholds.
 #: Within-module z-score at or above which a node is a hub.
 GA_Z_HUB = 2.5
@@ -411,6 +434,82 @@ def apply_reciprocity(graph_data: GraphData, graph: nx.DiGraph) -> list[tuple[st
         total = len(pred) + len(succ)
         values[node] = round(2 * len(pred & succ) / total, RECIPROCITY_DECIMALS) if total else None
     return apply_measure(graph_data, _censor_dead_leaves(graph, values), "reciprocity", "Reciprocity", default=None)
+
+
+def amplifier_numbers(graph: nx.DiGraph) -> dict[Any, tuple[float, float] | None]:
+    """``(independent, effective)`` number of amplifiers of every node; ``None`` for a node nobody cites.
+
+    A node's amplifiers are the channels citing it (self-citations aside), each with its share ``p_u`` of the
+    node's in-strength (:data:`AMPLIFIER_SHARE_WEIGHT`). The **effective number** is the inverse Simpson
+    concentration of those shares, ``1 / Σ p_u²`` (Hill 1973, order 2; the inverse of the disparity Y of
+    Barthélemy et al. 2005): ten amplifiers citing equally count ten, one amplifier carrying nearly all the
+    weight counts about one. The **independent number** discounts amplifiers that cite one another, as the
+    similarity-sensitive diversity of Leinster & Cobbold (2012) at order 2: ``1 / Σ_u Σ_w p_u Z_uw p_w`` with
+    ``Z_uw`` = 1 for ``u = w`` or a tie between them in either direction, 0 otherwise. Both lie in
+    ``[1, number of amplifiers]``, the independent one never above the effective one; they are equal when no
+    amplifier cites another, and the independent number is 1 when every amplifier cites every other.
+
+    Only direct ties between two amplifiers join them (:data:`AMPLIFIER_TIE_RULE`) — the evidence Burt's
+    constraint and local clustering read, inside the one-degree model; connected components, the first idea
+    (Ugander et al. 2012's structural diversity), put nearly every much-cited channel at one bloc on a real
+    corpus, where a few ties chain all its amplifiers together.
+    """
+    weight = AMPLIFIER_SHARE_WEIGHT if tie_weight_key(graph) == RAW_WEIGHT_KEY else "weight"
+    neighbours = {node: (set(graph.predecessors(node)) | set(graph.successors(node))) - {node} for node in graph}
+    numbers: dict[Any, tuple[float, float] | None] = {}
+    for node in graph.nodes():
+        amplifiers = [u for u in graph.predecessors(node) if u != node]
+        shares = {u: float(graph.edges[u, node].get(weight, 1.0)) for u in amplifiers}
+        total = sum(shares.values())
+        if not amplifiers or total <= 0:
+            numbers[node] = None
+            continue
+        p = {u: share / total for u, share in shares.items()}
+        concentration = sum(x * x for x in p.values())
+        overlap = concentration + sum(p[u] * sum(p[w] for w in neighbours[u] if w in p) for u in amplifiers)
+        numbers[node] = (round(1.0 / overlap, AMPLIFIERS_DECIMALS), round(1.0 / concentration, AMPLIFIERS_DECIMALS))
+    return numbers
+
+
+def apply_independent_amplifiers(graph_data: GraphData, graph: nx.DiGraph) -> list[tuple[str, str]]:
+    """Add the independent and the effective number of amplifiers to each node (:func:`amplifier_numbers`).
+
+    The pair separates a channel carried by one milieu of channels that read each other from one taken up by
+    many that do not: a party's ten regional channels citing it *and* each other count about one independent
+    amplifier, ten unconnected channels count ten. Their ratio is the share of the amplification that is
+    independent. Defined on dead leaves (they are cited; the ties between their amplifiers are observed), ``None``
+    for a channel nobody cites. Follows ``--edge-weight-strategy`` through the shares; unweighted (``NONE``) the
+    effective number is the in-degree.
+    """
+    numbers = amplifier_numbers(graph)
+    for node in graph_data["nodes"]:
+        pair = numbers.get(node["id"])
+        node["independent_amplifiers"], node["effective_amplifiers"] = pair if pair else (None, None)
+    return [("independent_amplifiers", "Independent amplifiers"), ("effective_amplifiers", "Effective amplifiers")]
+
+
+def h_degrees(graph: nx.DiGraph) -> dict[Any, int]:
+    """In-side h-degree of every node: the largest h such that h distinct channels each cited it at least h times
+    (Zhao, Rousseau & Ye 2011, after Hirsch 2005), on raw citation counts (:data:`H_DEGREE_COUNT_RULE`) and
+    self-citations aside; 0 for a node nobody cites."""
+    values: dict[Any, int] = {}
+    for node in graph.nodes():
+        counts = sorted(
+            (citation_count(graph.edges[u, node]) for u in graph.predecessors(node) if u != node), reverse=True
+        )
+        values[node] = sum(1 for rank, count in enumerate(counts, start=1) if count >= rank)
+    return values
+
+
+def apply_h_degree(graph_data: GraphData, graph: nx.DiGraph) -> list[tuple[str, str]]:
+    """Add the in-side h-degree to each node (:func:`h_degrees`).
+
+    Breadth and depth of uptake at once: one channel citing a node a hundred times gives it 1, a hundred
+    channels citing it once give it 1, ten channels citing it ten times each give it 10. It is the reading of
+    sustained uptake by many channels, and it costs a would-be gamer many channels each citing many times.
+    Invariant to ``--edge-weight-strategy``, like the degree centralities; defined on dead leaves.
+    """
+    return apply_measure(graph_data, h_degrees(graph), "h_degree", "h-degree", default=None)
 
 
 def _ga_role(z: float, participation: float) -> str:
@@ -834,7 +933,16 @@ def _hits_parameters() -> tuple[FixedParameter, ...]:
 SELF_LOOP_RULE = "self-citations (--self-references) are removed before the measure is computed"
 #: Rule of the measures left undefined on dead leaves (``_censor_dead_leaves``).
 DEAD_LEAF_RULE = "None on dead leaves (their own outgoing citations are outside the analysis)"
-_SELF_LOOP_FREE_MEASURES = ("PAGERANK", "HITSHUB", "HITSAUTH", "INDEGCENTRALITY", "OUTDEGCENTRALITY", "BURTCONSTRAINT")
+_SELF_LOOP_FREE_MEASURES = (
+    "PAGERANK",
+    "HITSHUB",
+    "HITSAUTH",
+    "INDEGCENTRALITY",
+    "OUTDEGCENTRALITY",
+    "BURTCONSTRAINT",
+    "INDEPENDENTAMPLIFIERS",
+    "HDEGREE",
+)
 _DEAD_LEAF_CENSORED_MEASURES = (
     "OUTDEGCENTRALITY",
     "HITSHUB",
@@ -960,6 +1068,42 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="measure:RECIPROCITY",
         affects="Decimal places node reciprocity is reported to; channels equal at this precision tie.",
         source=f"{_SOURCE}: RECIPROCITY_DECIMALS",
+    ),
+    FixedParameter(
+        name="Amplifier share edge weight",
+        value=AMPLIFIER_SHARE_WEIGHT,
+        scope="measure:INDEPENDENTAMPLIFIERS",
+        affects="Each amplifier's share of the channel's in-strength is read from this edge attribute, the "
+        "un-rescaled tie weight, so both numbers follow --edge-weight-strategy; under NONE the effective number "
+        "is the in-degree.",
+        source=f"{_SOURCE}: AMPLIFIER_SHARE_WEIGHT",
+        note="Hill 1973 (order 2); Barthélemy et al. 2005 (disparity).",
+    ),
+    FixedParameter(
+        name="Amplifiers counted as one",
+        value=AMPLIFIER_TIE_RULE,
+        scope="measure:INDEPENDENTAMPLIFIERS",
+        affects="Decides how far amplifiers that read each other are discounted: a direct tie only, so a chain "
+        "of ties does not merge whole groups of amplifiers (on a real corpus the connected components of the "
+        "amplifiers left nearly every much-cited channel at one).",
+        source=f"{_SOURCE}: AMPLIFIER_TIE_RULE",
+        note="Leinster & Cobbold 2012, similarity-sensitive diversity.",
+    ),
+    FixedParameter(
+        name="Amplifier numbers decimals",
+        value=AMPLIFIERS_DECIMALS,
+        scope="measure:INDEPENDENTAMPLIFIERS",
+        affects="Decimal places the independent and effective numbers of amplifiers are reported to.",
+        source=f"{_SOURCE}: AMPLIFIERS_DECIMALS",
+    ),
+    FixedParameter(
+        name="h-degree citation count",
+        value=H_DEGREE_COUNT_RULE,
+        scope="measure:HDEGREE",
+        affects="h-degree reads each tie's raw count of citations, so it does not change with "
+        "--edge-weight-strategy; turning near-copy or image-copy edges on adds their copies to the counts.",
+        source=f"{_SOURCE}: H_DEGREE_COUNT_RULE",
+        note="Zhao, Rousseau & Ye 2011, h-degree; Hirsch 2005.",
     ),
     FixedParameter(
         name="Hub threshold (within-module z)",

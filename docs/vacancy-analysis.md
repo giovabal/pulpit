@@ -55,7 +55,7 @@ The analysis proceeds in two steps:
 
 ## Scoring
 
-Each replacement candidate is scored on up to six complementary metrics ranging from 0 to 1. Scores A, N, B, C and O appear in both the interactive per-channel card and the batch export; Score D is batch-only, enabled via `--vacancy-measures`. The set-overlap scores are additionally calibrated against a null model — see [Statistical calibration](#statistical-calibration) below.
+Each replacement candidate is scored on up to seven complementary metrics, ranging from 0 to 1 except Score S (−1 to 1). Scores A, N, B, C, O and S appear in both the interactive per-channel card and the batch export; Score D is batch-only, enabled via `--vacancy-measures`. The set-overlap scores are additionally calibrated against a null model — see [Statistical calibration](#statistical-calibration) below.
 
 ---
 
@@ -176,11 +176,53 @@ Authored posts enter the universe both from the crawl and from observed forwards
 - Niverthi, M., Verma, G. & Kumar, S. (2022) "Characterizing, Detecting, and Predicting Online Ban Evasion." *Proceedings of the ACM Web Conference 2022 (WWW '22)*:2614–2623. [doi:10.1145/3485447.3512133](https://doi.org/10.1145/3485447.3512133) — linking accounts across a ban by behavioural and content similarity: the identity question Score O operationalises with Telegram's native origin attribution.
 - Giglietto, F., Righetti, N., Rossi, L. & Marino, G. (2020) "It takes a village to manipulate the media: coordinated link sharing behavior during 2018 and 2019 Italian elections." *Information, Communication & Society* 23(6):867–891. [doi:10.1080/1369118X.2020.1739732](https://doi.org/10.1080/1369118X.2020.1739732) — shared-content identity as the tie that reveals actors operating in concert; Score O applies the same origin-identity logic across a closure instead of within a time window.
 
-**A known blind spot.** Origin identity only survives a true *forward*. A successor that **re-uploads** the old channel's material — fresh posts containing the same media — gets fresh authorship from Telegram and is invisible to this score. Score O's positive signal is strong (shared origins are hard to accumulate accidentally); its zero is weak (a rebrand that re-uploads rather than re-forwards scores 0). Media-fingerprint matching would close that gap; it is out of scope for the forward-based scorer.
+**A known blind spot.** Origin identity only survives a true *forward*. A successor that **re-uploads** the old channel's material — fresh posts containing the same text or media — gets fresh authorship from Telegram and is invisible to this score. Score O's positive signal is strong (shared origins are hard to accumulate accidentally); its zero is weak (a rebrand that re-uploads rather than re-forwards scores 0). Re-uploaded *text* is counted by [Score S](#score-s--writing-style) (its re-upload count); re-uploaded media is not.
 
 **In practice:** Read O as the identity column. Scores A–D say the candidate *fills the hole*; O says the stream flowing through it is *the vacancy's stream*. A high O with any structural pattern deserves immediate qualitative review — check the archive-forward count in the tooltip first, since forwards of the vacancy's own posts are the strongest single tell. A low O with high A/B/C reads as role succession without content identity: a different operation absorbing the audience. Because the score only sees origin-datable forwards, judge it together with the Origin q column — a significant q on even a modest overlap means the candidate's old-content circulation targets the vacancy's stream, not what a random channel would produce.
 
 **Example.** The pro-Kremlin aggregator goes silent in October. Candidate X — the structural heir on Scores A–C — forwards, in its first two months, fourteen origin messages that predate the closure: nine are posts the vacancy itself had forwarded from its war-correspondent sources, and three are the vacancy's *own* posts, re-seeded from its archive. Twelve of fourteen land in the vacancy's universe, three of them archive forwards — a Content Continuity near 0.8 with a highly significant q. X is not merely occupying the position; it is continuing the stream. Candidate Y, with identical Amplifier Coverage, also posts heavily after the closure — but almost none of its old-origin forwards belong to the vacancy's universe, and none are the vacancy's own posts. Y absorbed the audience; X continued the channel.
+
+---
+
+### Score S — Writing style
+
+*Whether the candidate's own posts after the closure are written like the vacancy's own posts before it.*
+
+Every other score is read off what surrounds the candidate — who forwards it, what it forwards, which origins it circulates. A different operation can take all of that over. Score S is the one score read off the candidate's **own words**: the authorship-verification question (Koppel & Winter 2014) asked of the two channels — does the same hand write both?
+
+The text compared is each channel's own writing: its posts with no forward header, inside its in-target periods, less every post that pastes an earlier post of another channel (the [near-copy detection](configuration.md#near-copies-as-edges) at its default settings, origins over the whole history) — pasted text is somebody else's writing. The vacancy's text is its before-window writing, each candidate's its after-window writing. Then:
+
+1. Links and handles become one mark each (a successor's footer names a new handle, and a handle names the channel, not its writing).
+2. **Text distortion** (Stamatatos 2017, DV-MA): every word outside the 300 most frequent ones is masked letter by letter, digits become `#`. What remains is how the channel writes — function words, punctuation, emoji, word lengths, capitals of the kept words, line layout — and not what about: channels of one milieu write about the same things, and the same topic is not the same hand.
+3. **Character 3-grams** of the distorted text, the most robust representation of short texts for authorship (Stamatatos 2009; Sapkota *et al.* 2015; Rocha *et al.* 2017).
+4. **Cosine Delta** (Smith & Aldridge 2011; Evert *et al.* 2017): relative frequencies of the 5,000 most frequent 3-grams, z-scored over every channel with enough text in the after-window (the candidates and the rest of the milieu), then the cosine of the vacancy's and the candidate's z-vectors. From −1 to 1.
+
+A channel needs **200 words of its own** in its window; below that the cell is empty (the tooltip says how many it had), and when the vacancy itself has fewer, or fewer than ten channels have enough after the closure, the whole column is (a note under the table says which). The **Style q** column is the score's rank among those channels: the share of them whose writing is at least as close to the vacancy's (add-one, so never below one over their number), Benjamini–Hochberg-adjusted across the candidates — whether the candidate writes more like the vacancy than the other channels of the period do, the question the impostors method asks (Koppel & Winter 2014). The cell's tooltip also carries the **re-upload count**: the candidate's after-window posts whose earliest near-identical text is a post of the vacancy — the text counterpart of Score O's archive forwards, invisible to it because pasted posts carry no forward header.
+
+**How well it finds a channel's own hand.** Labelled successors are the real test (see [Known successors and validation](#known-successors-and-validation)); before there are any, the score can be checked the standard way of authorship verification. On a real corpus each channel's own posts were split in time into an earlier and a later half, and the earlier half compared with every channel's later half.
+
+| Words in each half | Channels | Own later half ranked first among 31 | … among all 249 |
+| ---: | ---: | ---: | ---: |
+| 100–200 | 38 | 73% | 47% |
+| 200–300 | 30 | 83% | 67% |
+| 300–500 | 33 | 72% | 39% |
+| 500–1,000 | 49 | 86% | 63% |
+| 1,000 and more | 77 | 93% | 78% |
+
+Chance is 3% among 31. Character 4-grams, and profiles without the distortion, did as well within the noise of these few channels; the distortion was kept because it protects against topic at little cost. Through the scorer itself, on 22 simulated vacancies (a channel "closed" at the middle of its history, its own later posts hidden among a median of 148 channels writing after the closure), the hidden successor ranked first 17 times, in the top three 20 times, in the top five 21 times (MRR 0.86). It takes about five seconds per vacancy on that corpus (up to ten): finding what was pasted means reading every channel's posts.
+
+**References:**
+- Koppel, M. & Winter, Y. (2014) "Determining if two documents are written by the same author." *Journal of the Association for Information Science and Technology* 65(1):178–187. [doi:10.1002/asi.22954](https://doi.org/10.1002/asi.22954) — the impostors method: same author when the two texts are closer than the texts of others are; the Style q asks it against the channels of the period.
+- Stamatatos, E. (2017) "Authorship attribution using text distortion." *Proceedings of EACL 2017*:1138–1149. [doi:10.18653/v1/E17-1107](https://doi.org/10.18653/v1/E17-1107) — masking the infrequent words to keep style and lose topic.
+- Stamatatos, E. (2009) "A survey of modern authorship attribution methods." *JASIST* 60(3):538–556. [doi:10.1002/asi.21001](https://doi.org/10.1002/asi.21001) — character n-grams.
+- Sapkota, U., Bethard, S., Montes-y-Gómez, M. & Solorio, T. (2015) "Not all character n-grams are created equal: a study in authorship attribution." *Proceedings of NAACL 2015*:93–102. [doi:10.3115/v1/N15-1010](https://doi.org/10.3115/v1/N15-1010).
+- Rocha, A. *et al.* (2017) "Authorship attribution for social media forensics." *IEEE Transactions on Information Forensics and Security* 12(1):5–33. [doi:10.1109/TIFS.2016.2603960](https://doi.org/10.1109/TIFS.2016.2603960) — short social-media texts.
+- Smith, P.W.H. & Aldridge, W. (2011) "Improving authorship attribution: optimizing Burrows' Delta method." *Journal of Quantitative Linguistics* 18(1):63–88. [doi:10.1080/09296174.2011.533591](https://doi.org/10.1080/09296174.2011.533591) — Cosine Delta.
+- Evert, S. *et al.* (2017) "Understanding and explaining Delta measures for authorship attribution." *Digital Scholarship in the Humanities* 32(suppl. 2):ii4–ii16. [doi:10.1093/llc/fqx023](https://doi.org/10.1093/llc/fqx023) — why the vector normalisation is what makes Delta work.
+
+**In practice:** read S with O. O says the candidate continues the vacancy's *stream*; S says it is written by the same *hand*. A high S with a significant q, on a candidate the structural scores also put first, is the strongest case this page can make short of a declared rebrand — and a re-upload count above zero next to it is close to a confession. A high A/B/C with a low S is a different operation taking the position over.
+
+**Caveats:** *(1)* Channels of one organisation can share a press office, a template or a translator: they write alike without being one channel continued. S says *same hand*, not *same channel*. *(2)* A successor can change its templates, and an imitator can copy them; a deliberate change of voice defeats the score. *(3)* The check above is a channel recognising itself — an upper bound for a successor found among strangers. *(4)* The comparison channels are those of the after-window: the score of a candidate depends on who else wrote in that period, like every Delta.
 
 ---
 
@@ -215,6 +257,7 @@ The overlap scores are descriptive: a large, indiscriminately amplified candidat
 - **Amplifier overlap** (the numerator of Coverage and of `cos_in`): the probability that a candidate whose amplifier set was drawn *uniformly at random* from the active amplifier universe — the in-target channels that made at least one forward in the after-window — would overlap the orphan set at least as much as observed. Exact one-tailed **hypergeometric** tail probability.
 - **Source overlap** (the numerator of `cos_out`): same test for the candidate's source set against the vacancy's, over the universe of channels forwarded from by any in-target channel *or by the vacancy itself* across the combined before + after span. The vacancy is included explicitly because a closed vacancy is usually marked lost — out of the in-target set — while its messages remain: every source counted on the vacancy's side must belong to the universe, or the test is mis-calibrated towards p = 1. Candidates with no sources are not tested — absence of data is not evidence of independence.
 - **Origin overlap** (the numerator of Content Continuity): same test for the candidate's set of re-circulated pre-closure origins against the vacancy's content universe, over the pool of pre-closure-dated origins any in-target channel still circulated in the after-window. Candidates circulating no old content are not tested.
+- **Writing style** is not a set overlap: its p-value is the candidate's rank among every channel with enough text after the closure (see [Score S](#score-s--writing-style)). Candidates below the word floor are not tested.
 
 Because up to `--vacancy-max-candidates` candidates are tested per vacancy, the p-values are **Benjamini-Hochberg adjusted** across the candidate list. The q-values therefore **depend on the candidate cap**: it sets the family size, so the same candidate gets a different q under a different cap. The interactive card always uses the configured default (`[vacancy].max_candidates` in `.operations-structural`, 30 unless changed — the value the Operations panel pre-fills), so card and export q-values agree only when the export runs with that same cap. The tables show the adjusted values (q) with the usual star convention (\* q < 0.05, \*\* q < 0.01, \*\*\* q < 0.001), and each q cell's tooltip carries the raw p. Read them as a filter, not a verdict: a high Coverage with a non-significant q means the overlap is what a random popular channel would produce; a modest Coverage with q < 0.01 is a targeted re-attachment worth reading the other scores on. With very few orphans nothing will reach significance — that is the test working, not failing: small orphan sets genuinely cannot distinguish succession from chance.
 
@@ -275,6 +318,7 @@ The HTML page is linked from `index.html` under a **Vacancy Analysis** section t
 | `STRUCTURAL_EQUIV` | Cosine of shared amplifiers + shared sources | Cheap (DB query) |
 | `BROKERAGE` | Jaccard of (source-org × amplifier-org) pairs | Cheap (DB query) |
 | `ORIGIN_OVERLAP` | Ochiai of shared pre-closure origin messages, with the archive-forward count | Cheap (DB query) |
+| `STYLE` | Cosine Delta of topic-masked character 3-gram profiles of the candidate's own posts vs the vacancy's, with the re-upload count | A few seconds per vacancy (reads every channel's own posts) |
 | `TEMPORAL` | Coverage hyperbolically discounted by mean days-to-adoption (halved at 30 days) | Cheap (DB query) |
 | `ALL` | All of the above | — |
 
@@ -301,6 +345,7 @@ The six scores are complementary, not redundant. Scores A, N, B and C characteri
 | High on all | Strong structural replacement across all dimensions — topological *and* adopted quickly |
 | High A, low N | The coverage is inherited habit: the orphans always forwarded this candidate. An absorber of attention, not a successor |
 | High O, any structural pattern | The candidate circulates the vacancy's specific content; archive forwards of the vacancy's own posts are the strongest single rebrand tell — escalate to qualitative review |
+| High S, significant Style q | The candidate's own posts are written like the vacancy's: the same hand, or the same press office. With a re-upload count above zero and a high O, the case for a rebrand is as strong as this page can make it |
 | High A/B/C, low O | Role succession without content identity: a different operation absorbing the audience (or a rebrand that re-uploads instead of forwarding — Score O cannot see those) |
 | High A/B/C, low D | The candidate occupies the same structural slot but was adopted slowly or partially — the network eventually settled on it rather than turning to it immediately |
 | Low A/B/C, high D | A fast-but-narrow pickup: a sub-niche of orphans adopted the candidate quickly without making it the dominant heir |

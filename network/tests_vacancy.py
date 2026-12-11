@@ -8,17 +8,20 @@ agreement contract.
 """
 
 import datetime
+import random
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from network.stylometry import STYLE_MIN_WORDS, distort, frequent_words, normalise, style_similarities, word_count
 from network.vacancy_analysis import (
     ALL_VACANCY_MEASURES,
     DEFAULT_MAX_CANDIDATES,
     _bh_adjust,
     _hypergeom_sf,
     _scores_origin,
+    _scores_style,
     _shift_months,
     _successor_ranks,
     compute_vacancy_analysis,
@@ -251,15 +254,15 @@ class ComputeVacancyAnalysisTests(VacancyScorerFixture):
         succ = self.vac["successor"]
         self.assertEqual(succ["pk"], self.c1.pk)
         self.assertTrue(succ["in_candidates"])
-        self.assertEqual(
-            succ["ranks"],
-            dict.fromkeys(ALL_VACANCY_MEASURES, 1),
-        )
+        # Writing style has no text to read in this fixture: the successor is unscored there, a miss.
+        self.assertEqual(succ["ranks"], {**dict.fromkeys(ALL_VACANCY_MEASURES, 1), "STYLE": None})
         validation = self.payload["validation"]
         self.assertEqual(validation["n_labelled"], 1)
-        for m in ALL_VACANCY_MEASURES:
+        for m in set(ALL_VACANCY_MEASURES) - {"STYLE"}:
             self.assertEqual(validation["per_measure"][m]["hits_at_1"], 1)
             self.assertEqual(validation["per_measure"][m]["mrr"], 1.0)
+        self.assertEqual(validation["per_measure"]["STYLE"]["hits_at_5"], 0)
+        self.assertEqual(self.vac["style"]["words"], 0)
 
     def test_no_successor_yields_null_validation(self) -> None:
         self.vacancy.successor = None
@@ -298,6 +301,11 @@ class VacancyAnalysisCardTests(VacancyScorerFixture):
             self.assertEqual(card["q_amp"], amp_sig["q"] if amp_sig else None)
             origin_sig = export_by_pk[pk]["significance"]["origins"]
             self.assertEqual(card["q_origin"], origin_sig["q"] if origin_sig else None)
+            self.assertEqual(card["score_s"], export_by_pk[pk]["scores"]["STYLE"])
+            style_sig = export_by_pk[pk]["significance"]["style"]
+            self.assertEqual(card["q_style"], style_sig["q"] if style_sig else None)
+            self.assertEqual(card["reupload_count"], export_by_pk[pk]["reupload_count"])
+        self.assertEqual(data["style"], export["vacancies"][0]["style"])
 
     def test_only_after_filters_display_not_scores(self) -> None:
         unfiltered = self._get(only_after_vacancy="0")
@@ -307,7 +315,18 @@ class VacancyAnalysisCardTests(VacancyScorerFixture):
         self.assertEqual({c["pk"] for c in filtered["candidates"]}, {self.c1.pk})
         c1_unfiltered = next(c for c in unfiltered["candidates"] if c["pk"] == self.c1.pk)
         c1_filtered = filtered["candidates"][0]
-        keys = ("score_a", "score_new", "score_b", "score_c", "score_o", "q_amp", "q_origin", "new_adopter_count")
+        keys = (
+            "score_a",
+            "score_new",
+            "score_b",
+            "score_c",
+            "score_o",
+            "score_s",
+            "q_amp",
+            "q_origin",
+            "q_style",
+            "new_adopter_count",
+        )
         for key in keys:
             self.assertEqual(c1_filtered[key], c1_unfiltered[key])
 
@@ -603,3 +622,135 @@ class ScoresOriginTests(TestCase):
         # post-closure origin date): nothing to continue → None score, no test.
         result = _scores_origin(self.c.pk, [self.x.pk], self.BEFORE_START, self.CLOSURE, self.AFTER_END)
         self.assertEqual(result[self.x.pk], {"score": None, "archive_forward_count": 0, "significance": None})
+
+
+class StylometryTests(TestCase):
+    """The text side of the Writing style score (network.stylometry)."""
+
+    def test_links_and_handles_become_marks(self) -> None:
+        text = normalise("Join https://example.org/x and t.me/somewhere write @someone or a@b.org")
+        self.assertEqual(text, "Join § and § write @ or @")
+        self.assertEqual(word_count(text), 4)
+
+    def test_distortion_keeps_frequent_words_and_masks_the_rest(self) -> None:
+        kept = frozenset({"the", "and"})
+        self.assertEqual(distort("The cats and 12 dogs!", kept), "The **** and ## ****!")
+        # A kept word with a digit in it is masked like any number.
+        self.assertEqual(distort("and2", frozenset({"and2"})), "***#")
+
+    def test_frequent_words_break_ties_by_the_word(self) -> None:
+        self.assertEqual(frequent_words(["b a", "a b c"], k=2), frozenset({"a", "b"}))
+        self.assertEqual(frequent_words(["c b", "b c a"], k=2), frozenset({"b", "c"}))
+
+    def test_closer_writing_scores_higher(self) -> None:
+        rng = random.Random(1)
+        query = _styled("loud", rng, posts=20)
+        documents = {"same": _styled("loud", rng, posts=20), "other": _styled("plain", rng, posts=20)}
+        documents.update({f"d{i}": _styled(STYLES[i % 3], rng, posts=20) for i in range(6)})
+        similarities = style_similarities(query, documents)
+        self.assertEqual(max(similarities, key=similarities.get), "same")
+        self.assertGreater(similarities["same"], similarities["other"])
+        self.assertTrue(all(-1.0 <= v <= 1.0 for v in similarities.values()))
+        self.assertEqual(style_similarities(query, {}), {})
+
+
+# A word bank and four ways of writing it: what the profiles must tell apart once the words are masked.
+WORDS = (
+    "the of and to in that is for it with as was on be at by this had not are but from or have an they which one "
+    "you were her all she there would their we him been has when who will more no if out so said what up its about"
+).split()
+STYLES = ("plain", "asking", "tagged")
+
+
+def _styled(style: str, rng: random.Random, posts: int) -> str:
+    return "\n".join(_posts(style, rng, posts))
+
+
+def _posts(style: str, rng: random.Random, posts: int) -> list[str]:
+    out = []
+    for _ in range(posts):
+        words = [rng.choice(WORDS) for _ in range(12)]
+        if style == "loud":
+            out.append(" ".join(w.upper() for w in words[:4]) + " " + " ".join(words[4:]) + " !!! 🔥🔥\n➡️ ok")
+        elif style == "plain":
+            out.append(" ".join(words[:6]).capitalize() + ", " + " ".join(words[6:]) + ".")
+        elif style == "asking":
+            out.append(" ".join(words) + "? ... " + rng.choice(WORDS) + "?")
+        else:
+            out.append(" ".join(words) + " #" + rng.choice(WORDS) + " #" + rng.choice(WORDS))
+    return out
+
+
+class ScoresStyleTests(TestCase):
+    """Writing style on a vacancy whose successor writes like it: c1 ``loud`` like the vacancy (and pasting one of
+    its posts), c2 ``plain``, c3 with too few words, and ten other channels writing after the closure."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        label = make_label(name="Org")
+        rng = random.Random(7)
+        cls.vacancy_ch = make_channel(telegram_id=1, label=label, title="Vacancy")
+        cls.c1 = make_channel(telegram_id=2, label=label, title="Writes alike")
+        cls.c2 = make_channel(telegram_id=3, label=label, title="Writes otherwise")
+        cls.c3 = make_channel(telegram_id=4, label=label, title="Says little")
+        cls.others = [make_channel(telegram_id=10 + i, label=label, title=f"Other {i}") for i in range(10)]
+        before = datetime.datetime(2023, 6, 1, tzinfo=UTC)
+        after = datetime.datetime(2024, 3, 1, tzinfo=UTC)
+
+        def post(channel, tid, when, text) -> None:
+            Message.objects.create(telegram_id=tid, channel=channel, date=when, message=text)
+
+        cls.vacancy_posts = _posts("loud", rng, posts=24)
+        for i, text in enumerate(cls.vacancy_posts):
+            post(cls.vacancy_ch, i + 1, before + datetime.timedelta(days=i), text)
+        for channel, style in [(cls.c1, "loud"), (cls.c2, "plain")] + [
+            (other, STYLES[i % 3]) for i, other in enumerate(cls.others)
+        ]:
+            for i, text in enumerate(_posts(style, rng, posts=24)):
+                post(channel, i + 1, after + datetime.timedelta(days=i), text)
+        # c1 pastes one of the vacancy's posts: a re-upload, not its own writing.
+        post(cls.c1, 100, after + datetime.timedelta(days=40), cls.vacancy_posts[0])
+        post(cls.c3, 1, after, "just a few words here")
+        cls.closure = datetime.datetime(2024, 1, 1, tzinfo=UTC)
+        cls.window = (
+            datetime.datetime(2023, 1, 1, tzinfo=UTC),
+            cls.closure,
+            datetime.datetime(2025, 12, 31, tzinfo=UTC),
+        )
+
+    def _scores(self, vacancy=None):
+        return _scores_style((vacancy or self.vacancy_ch).pk, [self.c1.pk, self.c2.pk, self.c3.pk], *self.window)
+
+    def test_the_candidate_writing_like_the_vacancy_ranks_first(self) -> None:
+        scores, info = self._scores()
+        self.assertGreater(scores[self.c1.pk]["score"], scores[self.c2.pk]["score"])
+        # c1, c2 and the ten others are compared; c1 is the closest of all: p = 1/12.
+        self.assertEqual(info["compared"], 12)
+        self.assertGreaterEqual(info["words"], STYLE_MIN_WORDS)
+        self.assertAlmostEqual(scores[self.c1.pk]["significance"]["p"], 1 / 12, places=4)
+        self.assertGreater(scores[self.c2.pk]["significance"]["p"], scores[self.c1.pk]["significance"]["p"])
+
+    def test_too_few_words_gives_no_score(self) -> None:
+        scores, _ = self._scores()
+        self.assertIsNone(scores[self.c3.pk]["score"])
+        self.assertIsNone(scores[self.c3.pk]["significance"])
+        self.assertEqual(scores[self.c3.pk]["words"], 5)
+        # A vacancy with too little text of its own leaves the whole column empty.
+        scores, info = self._scores(vacancy=self.c3)
+        self.assertTrue(all(s["score"] is None for s in scores.values()))
+        self.assertEqual(info["compared"], 0)
+
+    def test_a_pasted_post_of_the_vacancy_is_a_reupload_not_writing(self) -> None:
+        scores, _ = self._scores()
+        self.assertEqual(scores[self.c1.pk]["reupload_count"], 1)
+        self.assertEqual(scores[self.c2.pk]["reupload_count"], 0)
+        # Its own 24 posts are its writing; the pasted one is left out.
+        own = Message.objects.filter(channel=self.c1).exclude(telegram_id=100).values_list("message", flat=True)
+        self.assertEqual(scores[self.c1.pk]["words"], word_count(normalise("\n".join(own))))
+
+    def test_export_reports_the_score_and_why_it_is_empty(self) -> None:
+        ChannelVacancy.objects.create(channel=self.vacancy_ch, closure_date=datetime.date(2024, 1, 1))
+        payload = compute_vacancy_analysis(selected_measures={"STYLE"})
+        vacancy = payload["vacancies"][0]
+        self.assertEqual(vacancy["style"]["min_words"], STYLE_MIN_WORDS)
+        self.assertEqual(payload["measure_labels"], {"STYLE": "Writing Style"})
