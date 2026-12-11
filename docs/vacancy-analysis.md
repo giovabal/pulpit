@@ -16,13 +16,17 @@ In practice, this matters because structural heirs are often more significant th
 
 ## Registering a vacancy
 
-A vacancy is not inferred automatically. An analyst manually registers a channel as a vacancy in **Manage → Vacancies**, providing a **closure date** — the point in time when the channel ceased to be active — and, optionally, a **known successor** once qualitative evidence identifies one (see [Known successors and validation](#known-successors-and-validation)).
+A vacancy is not inferred automatically. An analyst registers a channel as a vacancy in **Manage → Vacancies** — any stored channel, in target or not, lost or still posting; only a user account cannot be one —, with, optionally, a **closure date** (the point in time when the channel ceased to be active) and a **known successor** once qualitative evidence identifies one (see [Known successors and validation](#known-successors-and-validation)).
+
+Left empty, the closure date is **the day after the channel's last stored message** (a deleted one included: it was posted), read afresh at every analysis, so a channel crawled again later moves its own closure. A channel with no stored message and no recorded date has no closure and is not analysed.
 
 The closure date is the analytical boundary:
 - The period **before** it is used to characterise the vacancy channel's structural role
 - The period **after** it is searched for replacement candidates
 
-All registered vacancies are listed at **Channels → Vacancies** (`/channels/vacancies/`), which shows each channel's last-known in-degree, out-degree, and the count of orphaned amplifiers.
+All registered vacancies are listed at **Channels → Vacancies** (`/channels/vacancies/`), which shows each channel's last-known in-degree, out-degree, the closure date and where it comes from, the count of orphaned amplifiers, and whether the data are [enough](#when-the-data-are-enough) to analyse it.
+
+**Lost channels.** The batch export can also analyse every channel marked lost as a vacancy, without registering them one by one: **Vacancy analysis for lost channels** in the Operations panel (`--vacancy-lost-channels`, off by default). Each is closed the day after its last stored message; a lost channel already registered is analysed once, as registered. Private channels are not included: a channel turned private may still be posting.
 
 ---
 
@@ -50,6 +54,33 @@ The analysis proceeds in two steps:
 **Step 2 — Find replacement candidates.** Look at what those same orphaned amplifiers began forwarding from in the *after* window. Channels that appear as new forwarding targets for multiple orphaned amplifiers are replacement candidates — ranked by how many orphans forward them and capped at the configured maximum (`[vacancy].max_candidates`, default 30 — the same cap as the batch export's default; see [Statistical calibration](#statistical-calibration) for why it matters). They are then scored by how structurally similar they are to the vacancy.
 
 **Self-forwards never count.** A channel re-posting its own content is not amplification, so — as in the graph, which drops self-loops — self-forwards are ignored throughout: a vacancy re-posting itself is not its own orphan, an orphan re-posting itself is neither a candidate on that basis nor one of its own adopters, and no channel is its own source, amplifier or re-circulated origin. (A candidate forwarding the *vacancy's* posts is, of course, not a self-forward — that is exactly what the archive-forward count measures.)
+
+**Only a vacancy with enough data is analysed** — see the next section. The card says why it does not analyse one, and the export lists those it left out with the reasons.
+
+---
+
+## When the data are enough
+
+A vacancy can be analysed meaningfully when it has:
+
+- at least **10 orphaned amplifiers** in the months before the closure, and
+- data reaching at least **2 months past the closure** (the latest message of the monitored channels).
+
+Both thresholds come from a planted-successor test on a real corpus (388 in-target channels, 82,332 forwards between them, 29,010 runs): a channel's forwards before a cut date are kept as the vacancy's, those after it are given to a new channel, its successor by construction, and the test asks how often the analysis finds that successor among the candidates and near the top of the scores.
+
+| Orphaned amplifiers | Successor among the candidates | In the top 3 of some score |
+| ------------------: | -----------------------------: | -------------------------: |
+| 1–2 | 0.45 | 0.35 |
+| 9–10 | 0.70 | 0.66 |
+| 11–12 | 0.78 | 0.69 |
+| 20–29 | 0.95 | 0.90 |
+
+The chance that the successor ranks first on some score passes one half at about 9 orphans (95% confidence interval 8 to 12, by resampling the channels), hence 10. Below that, an absent successor and a successor never re-attached to look the same. With at least 10 orphans, the successor is among the candidates in 0.65 of the runs a week after the closure, 0.81 after a month, 0.83 after two months, and no more after that: two months.
+
+This successor is the easiest there is — the same channel, followed by the same amplifiers from the first day — so the thresholds are necessary, not sufficient: a real successor is re-attached by some of the orphans only, and later. The same test explains two more things worth knowing when reading the scores:
+
+- **Amplifier Coverage** put the successor in its top 3 in at most 0.40 of the runs, even with 20–29 orphans: the large channels every orphan forwards anyway take the first places. New-adopter Coverage and Neighbour-set Equivalence, which discount them, did much better.
+- **The candidate cap** left the successor out of the list in up to a third of the runs with 5–6 orphans, where many channels tie on one or two orphans each: one more reason not to read a vacancy with few orphans.
 
 ---
 
@@ -272,7 +303,7 @@ Because up to `--vacancy-max-candidates` candidates are tested per vacancy, the 
 The scores are heuristics until they are checked against reality. When qualitative evidence identifies the actual successor of a vacancy — an announced rebrand, a known operator migration, reporting — record it in **Manage → Vacancies** as the vacancy's **Known successor**. The batch export then closes the loop:
 
 - The successor's row is starred (★) in the candidate tables (card and export), and each vacancy's section reports the successor's **rank** on every selected measure.
-- The export page opens with a **validation block**: over all vacancies with a labelled successor, how often each measure ranked the true successor first, in the top 3, in the top 5 (*hits@k*), and the mean reciprocal rank (MRR). A successor missing from the candidate list counts as a miss — the denominator is every labelled vacancy.
+- The export page opens with a **validation block**: over all vacancies with a labelled successor, how often each measure ranked the true successor first, in the top 3, in the top 5 (*hits@k*), and the mean reciprocal rank (MRR). A successor missing from the candidate list counts as a miss — the denominator is every labelled vacancy analysed; those without enough data are counted apart.
 
 This is the same held-out evaluation regime used for link prediction and for the successor-prediction literature (see below). It tells you, on *your* corpus, which measures actually find successors — and therefore which columns deserve weight when reading unlabelled vacancies. Even a handful of labelled cases is informative; label them as they become known.
 
@@ -300,12 +331,12 @@ python manage.py structural_analysis --vacancy-measures AMPLIFIER_JACCARD,STRUCT
 python manage.py structural_analysis --vacancy-measures TEMPORAL
 ```
 
-When at least one measure is selected, two additional files are written to the export:
+Every recorded vacancy is analysed — with `--vacancy-lost-channels`, every lost channel too —, provided it has [enough data](#when-the-data-are-enough). When at least one measure is selected, two additional files are written to the export:
 
 | File | Description |
 | :--- | :---------- |
 | `data/vacancy_analysis.json` | Machine-readable payload: all vacancies, all candidates, all scores |
-| `vacancy_analysis.html` | Interactive HTML page with an accordion per vacancy and a sortable candidate table per section |
+| `vacancy_analysis.html` | Interactive HTML page with an accordion per vacancy and a sortable candidate table per section, then a folded table of the vacancies not analysed, each with what it lacks |
 
 The HTML page is linked from `index.html` under a **Vacancy Analysis** section that appears only when the export was produced with vacancy measures enabled.
 
@@ -331,8 +362,9 @@ Selecting any of `AMPLIFIER_JACCARD`, `NEW_ADOPTERS` or `STRUCTURAL_EQUIV` also 
 | `--vacancy-months-before N` | 12 | Look-back window (months) before each vacancy's closure date |
 | `--vacancy-months-after N` | 24 | Forward window (months) after each vacancy's closure date |
 | `--vacancy-max-candidates N` | 30 | Maximum candidates scored per vacancy (ranked by orphaned-amplifier count). Also the BH family size, so it changes the q-values; the interactive card uses `[vacancy].max_candidates` (30 by default) |
+| `--vacancy-lost-channels` | off | Analyse every lost channel as a vacancy too, closed the day after its last stored message (`[vacancy].lost_channels`) |
 
-In the **Operations panel**, the **Neighbour-set Equivalence** and **Brokerage overlap** measures are pre-checked by default (per the committed `.operations-structural` baseline, which sets `measures = ["STRUCTURAL_EQUIV", "BROKERAGE"]`); the fieldset is enabled only when at least one vacancy exists in the database. Use the **All** / **None** buttons in the Vacancy Analysis legend to toggle the whole group in one click.
+In the **Operations panel**, the **Neighbour-set Equivalence** and **Brokerage overlap** measures are pre-checked by default (per the committed `.operations-structural` baseline, which sets `measures = ["STRUCTURAL_EQUIV", "BROKERAGE"]`); the fieldset is enabled only when at least one vacancy or one lost channel exists in the database. Use the **All** / **None** buttons in the Vacancy Analysis legend to toggle the whole group in one click.
 
 ---
 

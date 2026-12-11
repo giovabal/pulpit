@@ -9,7 +9,7 @@
     </h1>
   </div>
   <p class="text-muted small mb-0 mt-1">
-    Channels manually designated as structural vacancies, with the analyst-assigned closure date used as the reference point for replacement detection.
+    Channels manually designated as structural vacancies, with the closure date used as the reference point for replacement detection: the analyst's, else the day after the channel's last message. A vacancy is analysed only with enough data: at least {{ min_orphaned }} orphaned amplifiers, and data reaching {{ min_months_observed }} months past the closure.
   </p>
 </div>
 
@@ -19,10 +19,11 @@
     <thead>
       <tr>
         <th>Channel</th>
-        <th>closure date</th>
+        <th>Closure date</th>
         <th class="text-end">In-degree</th>
         <th class="text-end">Out-degree</th>
         <th class="text-end">Orphaned amplifiers</th>
+        <th>Enough data</th>
         <th>Note</th>
       </tr>
     </thead>
@@ -36,11 +37,15 @@
           <a href="{{ row.channel.get_absolute_url }}">{{ row.channel.title }}</a>
           {% if row.channel.is_lost %}<span class="ch-badge ch-badge--danger ms-1"><i class="bi bi-question-circle-fill" aria-hidden="true"></i> Lost</span>{% endif %}
         </td>
-        <td><time datetime="{{ row.vacancy.closure_date|date:'Y-m-d' }}">{{ row.vacancy.closure_date|date:"N j, Y" }}</time></td>
+        <td>
+          {% if row.closure_date %}<time datetime="{{ row.closure_date|date:'Y-m-d' }}">{{ row.closure_date|date:"N j, Y" }}</time>{% if row.closure_derived %} <span class="text-muted small">(the day after its last message)</span>{% endif %}
+          {% else %}<span class="text-muted small">none: no stored message to date it from</span>{% endif %}
+        </td>
         <td class="text-end">{{ row.channel.in_degree|default:"—" }}</td>
         <td class="text-end">{{ row.channel.out_degree|default:"—" }}</td>
         <td class="text-end">{{ row.orphaned_amplifier_count }}</td>
-        <td class="text-muted small">{{ row.vacancy.note }}</td>
+        <td class="small">{% if row.data.enough %}Yes{% else %}No: {{ row.data.reasons|join:"; " }}{% endif %}</td>
+        <td class="text-muted small">{{ row.note }}</td>
       </tr>
       {% endfor %}
     </tbody>

@@ -84,8 +84,9 @@ Each channel has a dedicated detail page with:
 Lists all channels registered as vacancies with:
 
 - Last-known in-degree and out-degree
-- Orphaned amplifier count (channels that forwarded this channel before its closure date)
-- Closure date
+- Orphaned amplifier count (channels that forwarded this channel in the 12 months before its closure date)
+- Closure date — recorded, or the day after the channel's last stored message
+- Enough data: whether the vacancy can be analysed, and if not, why ([When the data are enough](vacancy-analysis.md#when-the-data-are-enough))
 
 See [Vacancy analysis](vacancy-analysis.md) for the full documentation.
 
@@ -254,7 +255,7 @@ Create and manage user accounts. The email address is used as the username. Set 
 
 ### Vacancies — `/manage/vacancies/`
 
-Register channel vacancies for structural replacement analysis. See [Vacancy analysis](vacancy-analysis.md).
+Register channel vacancies for structural replacement analysis: any channel but a user account, with an optional closure date (left empty, the day after the channel's last stored message) and known successor. See [Vacancy analysis](vacancy-analysis.md).
 
 ### Calibration — `/manage/calibration/`
 

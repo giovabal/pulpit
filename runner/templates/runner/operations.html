@@ -1102,10 +1102,10 @@
             </div>
           </fieldset>
 
-          <fieldset class="ops-fieldset"{% if not has_vacancies %} disabled{% endif %}>
+          <fieldset class="ops-fieldset"{% if not has_vacancies and not has_lost_channels %} disabled{% endif %}>
             <legend>Vacancy Analysis
               <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                 title="Score replacement candidates for each vacancy channel. Select at least one measure to generate vacancy_analysis.html and data/vacancy_analysis.json in the export.{% if not has_vacancies %} No vacancies are currently defined in the database — options are disabled until at least one is added.{% endif %}"></i>
+                 title="Score replacement candidates for each vacancy channel with enough data (10 orphaned amplifiers, and data reaching two months past the closure). Select at least one measure to generate vacancy_analysis.html and data/vacancy_analysis.json in the export.{% if not has_vacancies and not has_lost_channels %} No vacancies are recorded and no channel is lost — options are disabled until a vacancy is added in Manage → Vacancies.{% elif not has_vacancies %} No vacancies are recorded: only lost channels can be analysed.{% endif %}"></i>
               <span class="ops-legend-actions">
                 <button type="button" class="ops-legend-btn" data-action="all" data-target-name="vacancy_measures">All</button>
                 <button type="button" class="ops-legend-btn" data-action="none" data-target-name="vacancy_measures">None</button>
@@ -1170,6 +1170,13 @@
                 </label>
                 <input type="number" name="vacancy_max_candidates" id="vacancy_max_candidates" placeholder="{{ ad.SA_VACANCY_MAX_CANDIDATES }}" value="{{ ad.SA_VACANCY_MAX_CANDIDATES }}" min="1" max="200">
               </div>
+            </div>
+            <div class="ops-flags mt-2">
+              <label class="ops-flag">
+                <input type="checkbox" name="vacancy_lost_channels" {% if ad.SA_VACANCY_LOST_CHANNELS %}checked{% endif %}>Vacancy analysis for lost channels
+                <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                   title="Analyse every lost channel as a vacancy too, besides those recorded in Manage → Vacancies, closed the day after its last stored message. Only those with enough data are analysed; the others are listed on the page with the reason."></i>
+              </label>
             </div>
           </fieldset>
           </div>
@@ -2414,6 +2421,7 @@ function showToast(msg, type) {
         setVal('vacancy_months_before',    opts.vacancy_months_before != null ? opts.vacancy_months_before : '');
         setVal('vacancy_months_after',     opts.vacancy_months_after  != null ? opts.vacancy_months_after  : '');
         setVal('vacancy_max_candidates',   opts.vacancy_max_candidates != null ? opts.vacancy_max_candidates : '');
+        if (opts.vacancy_lost_channels !== undefined) setCheck('vacancy_lost_channels', opts.vacancy_lost_channels);
 
         // Robustness analysis — the master switch is implicit (any strategy ⇒ on).
         if (opts.robustness_strategies !== undefined) {

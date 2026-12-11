@@ -3937,6 +3937,16 @@ class ParametersDocumentTests(TestCase):
         self.assertEqual(text.count("| HITS maximum iterations |"), 1)
         self.assertIn("| HITSHUB, HITSAUTH | HITS maximum iterations | 100 |", text)
 
+    def test_vacancy_lost_channels_is_resolved_and_listed(self) -> None:
+        from network.parameters import render_parameters_markdown
+
+        self.assertFalse(self._resolve("--vacancy-measures", "STRUCTURAL_EQUIV").vacancy_lost_channels)
+        opts = self._resolve("--vacancy-measures", "STRUCTURAL_EQUIV", "--vacancy-lost-channels")
+        self.assertTrue(opts.vacancy_lost_channels)
+        self.assertTrue(opts.to_options_dict()["vacancy_lost_channels"])
+        text = render_parameters_markdown(opts, fixed={}, versions=[])
+        self.assertIn("| Lost channels as vacancies | yes | `--vacancy-lost-channels` |", text)
+
     def test_declared_parameters_reads_modules_defensively(self) -> None:
         import logging
         import sys

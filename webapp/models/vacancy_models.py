@@ -6,7 +6,9 @@ from webapp.models.base import BaseModel
 
 class ChannelVacancy(BaseModel):
     channel = models.OneToOneField("Channel", on_delete=models.CASCADE, related_name="vacancy")
-    closure_date = models.DateField()
+    # Optional: left empty, the closure is the day after the channel's last stored message
+    # (network.vacancy_analysis.closure_of), read afresh at every analysis.
+    closure_date = models.DateField(null=True, blank=True)
     note = models.TextField(blank=True)
     # Analyst-labelled ground truth: the channel known (from qualitative evidence) to
     # have succeeded this vacancy. Optional; when set, the vacancy-analysis export
@@ -28,4 +30,6 @@ class ChannelVacancy(BaseModel):
             raise ValidationError({"successor": "A vacancy channel cannot be its own successor."})
 
     def __str__(self) -> str:
+        if self.closure_date is None:
+            return f"{self.channel} (closed after its last message)"
         return f"{self.channel} (closed {self.closure_date})"

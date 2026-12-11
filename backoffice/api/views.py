@@ -2,7 +2,7 @@ import datetime
 
 from django.contrib.auth.models import User
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, ProtectedError, Q
+from django.db.models import Count, Exists, F, Max, OuterRef, Prefetch, ProtectedError, Q
 
 from events.models import Event, EventType
 from webapp.emoji_usage import pack_previews
@@ -78,7 +78,11 @@ class ChannelVacancyViewSet(viewsets.ModelViewSet):
     serializer_class = ChannelVacancySerializer
 
     def get_queryset(self):
-        return ChannelVacancy.objects.select_related("channel", "successor").order_by("-closure_date")
+        return (
+            ChannelVacancy.objects.select_related("channel", "successor")
+            .annotate(last_message=Max("channel__message_set__date"))
+            .order_by(F("closure_date").desc(nulls_last=True), "-id")
+        )
 
 
 class LabelGroupViewSet(viewsets.ModelViewSet):
@@ -216,6 +220,9 @@ class ChannelViewSet(
         elif status_filter == "in_target":
             in_target_label = ChannelLabel.objects.filter(channel=OuterRef("pk"), label__is_in_target=True)
             qs = qs.filter(Exists(in_target_label)).exclude(is_lost=True).exclude(is_private=True)
+        elif status_filter == "channels":
+            # Every channel, whatever its labels and state — user accounts aside (the vacancy pickers).
+            qs = qs.filter(is_user_account=False)
         elif status_filter == "lost":
             qs = qs.filter(is_lost=True)
         elif status_filter == "private":

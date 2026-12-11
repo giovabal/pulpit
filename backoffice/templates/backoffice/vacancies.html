@@ -18,8 +18,9 @@
     <input type="hidden" id="vac-ch-id">
   </div>
   <div class="bo-add-field">
-    <label class="bo-add-label" for="vac-closure-date">Closure date</label>
-    <input class="bo-input" type="date" id="vac-closure-date" required>
+    <label class="bo-add-label" for="vac-closure-date">Closure date (optional)</label>
+    <input class="bo-input" type="date" id="vac-closure-date" aria-describedby="vac-closure-help">
+    <small class="text-muted" id="vac-closure-help">Left empty: the day after the channel's last message.</small>
   </div>
   <div class="bo-add-field" style="flex: 3 1 27rem">
     <label class="bo-add-label" for="vac-succ-search">Known successor (optional)</label>

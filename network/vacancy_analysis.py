@@ -6,6 +6,8 @@ import calendar
 import datetime
 import math
 from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from django.conf import settings
@@ -67,6 +69,20 @@ NEIGHBOUR_SET_OUT_WEIGHT = 0.5
 # Fewest channels with enough words of their own in the after-window the Writing style score is computed against:
 # the z-scores of the profiles are taken over them, and the score's p-value is its rank among them.
 STYLE_MIN_COMPARED = 10
+# When the data are enough for a vacancy analysis (data_check). Set on a real corpus by planting perfect successors —
+# a channel's own activity after a cut date given to a new channel — and finding where the scores recover them
+# (docs/vacancy-analysis.md § When the data are enough).
+#: Fewest orphaned amplifiers: the candidates are what they forward, and every amplifier-side score is a share of them.
+#: At this many a perfect successor comes first on at least one score half the time and in the top three two times in
+#: three; below it, it does not even reach the candidate list one time in three.
+MIN_ORPHANED_AMPLIFIERS = 10
+#: Fewest months the data must reach past the closure: the recovery of a perfect successor levels off there.
+MIN_MONTHS_OBSERVED = 2
+# Where a vacancy's closure date comes from (closure_of).
+CLOSURE_RECORDED = "recorded"
+# The closure of a vacancy recorded without a date, and of a lost channel the analysis adds (closure_after).
+CLOSURE_RULE = "the day after the channel's last stored message"
+CLOSURE_LAST_MESSAGE = "last_message"
 # Decimal places every candidate score is rounded to — before ranking, so candidates equal at this
 # precision tie (the known successor's competition rank and hits@k count them as ties).
 SCORE_DECIMALS = 3
@@ -129,6 +145,37 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         source=f"{_SOURCE}: STYLE_MIN_COMPARED",
     ),
     FixedParameter(
+        name="Enough data: fewest orphaned amplifiers",
+        value=MIN_ORPHANED_AMPLIFIERS,
+        scope="vacancy",
+        affects="A vacancy with fewer orphaned amplifiers in its before-window is listed as not having enough data "
+        "and not analysed: the candidates are the channels its orphans forward, and every amplifier-side score is a "
+        "share of them.",
+        source=f"{_SOURCE}: MIN_ORPHANED_AMPLIFIERS",
+        note="Planted perfect successors on a real corpus: from this many orphans one comes first on at least one "
+        "score half the time (95% interval 8 to 12 orphans).",
+    ),
+    FixedParameter(
+        name="Enough data: fewest months observed after the closure",
+        value=MIN_MONTHS_OBSERVED,
+        scope="vacancy",
+        affects="A vacancy whose closure is less than this many months before the latest message of the monitored "
+        "channels is listed as not having enough data and not analysed: its successor has had no time to be "
+        "taken up.",
+        source=f"{_SOURCE}: MIN_MONTHS_OBSERVED",
+        note="Planted perfect successors on a real corpus: their recovery stops rising about two months after the "
+        "closure.",
+    ),
+    FixedParameter(
+        name="Closure date when none is recorded",
+        value=CLOSURE_RULE,
+        scope="vacancy",
+        affects="A vacancy recorded without a closure date, and every lost channel the run adds, closes the day "
+        "(in the window time zone) after its last stored message, a deleted one included; a channel with no stored "
+        "message cannot be dated and is not analysed.",
+        source=f"{_SOURCE}: CLOSURE_RULE",
+    ),
+    FixedParameter(
         name="Content Continuity: origin-message identity",
         value=ORIGIN_IDENTITY_FIELDS,
         scope="vacancy",
@@ -170,6 +217,78 @@ def _shift_months(d: datetime.date, n: int) -> datetime.date:
     month = month % 12 + 1
     day = min(d.day, calendar.monthrange(year, month)[1])
     return d.replace(year=year, month=month, day=day)
+
+
+def closure_after(last_message: datetime.datetime) -> datetime.date:
+    """The closure of a channel whose last message is *last_message*: the next day of :data:`WINDOW_TIMEZONE`, so
+    that the message falls in the before-window."""
+    return last_message.astimezone(WINDOW_TIMEZONE).date() + datetime.timedelta(days=1)
+
+
+def last_message_closures(channel_ids: Iterable[int]) -> dict[int, datetime.date]:
+    """The day after each channel's last stored message (a deleted one included: it was posted),
+    :func:`closure_after`; channels with no stored message are left out."""
+    rows = (
+        Message.objects.filter(channel_id__in=list(channel_ids), date__isnull=False)
+        .values("channel_id")
+        .annotate(last=Max("date"))
+    )
+    return {row["channel_id"]: closure_after(row["last"]) for row in rows}
+
+
+def closure_of(vacancy: ChannelVacancy) -> tuple[datetime.date | None, str]:
+    """A vacancy's closure date and where it comes from: the date recorded with it (:data:`CLOSURE_RECORDED`), else
+    the day after the channel's last stored message (:data:`CLOSURE_LAST_MESSAGE`); ``(None, "")`` for a vacancy
+    recorded without a date whose channel has no stored message."""
+    if vacancy.closure_date is not None:
+        return vacancy.closure_date, CLOSURE_RECORDED
+    derived = last_message_closures([vacancy.channel_id]).get(vacancy.channel_id)
+    return (derived, CLOSURE_LAST_MESSAGE) if derived else (None, "")
+
+
+def observed_until() -> datetime.datetime | None:
+    """How far the data reach: the latest alive message of the monitored (in-target) channels."""
+    return Message.objects.alive().filter(channel__in=Channel.objects.in_target()).aggregate(last=Max("date"))["last"]
+
+
+def data_check(
+    closure_date: datetime.date | None,
+    orphaned: int,
+    months_before: int,
+    observed: datetime.datetime | None,
+) -> dict[str, Any]:
+    """Whether a vacancy has enough data for a meaningful analysis, and why not.
+
+    Enough means a closure date (recorded, or derived from a stored message), at least
+    :data:`MIN_ORPHANED_AMPLIFIERS` orphaned amplifiers in the before-window, and data reaching at least
+    :data:`MIN_MONTHS_OBSERVED` months past the closure (``observed``: :func:`observed_until`). Returns ``enough``,
+    the ``reasons`` it fails, in words, and the figures behind them.
+    """
+    reasons: list[str] = []
+    needed_until: datetime.date | None = None
+    if closure_date is None:
+        reasons.append("no closure date, and no stored message to date it from")
+    else:
+        if orphaned < MIN_ORPHANED_AMPLIFIERS:
+            reasons.append(
+                f"{orphaned} orphaned amplifier{'s' if orphaned != 1 else ''} in the {months_before} months before "
+                f"the closure ({MIN_ORPHANED_AMPLIFIERS} needed)"
+            )
+        needed_until = _shift_months(closure_date, MIN_MONTHS_OBSERVED)
+        reached = observed.astimezone(WINDOW_TIMEZONE).date() if observed else None
+        if reached is None or reached < needed_until:
+            reasons.append(
+                f"the data reach {reached.isoformat() if reached else 'no message'}, and {MIN_MONTHS_OBSERVED} months "
+                f"after the closure ({needed_until.isoformat()}) are needed"
+            )
+    return {
+        "enough": not reasons,
+        "reasons": reasons,
+        "orphaned": orphaned,
+        "min_orphaned": MIN_ORPHANED_AMPLIFIERS,
+        "observed_until": observed.astimezone(WINDOW_TIMEZONE).date().isoformat() if observed else None,
+        "needed_until": needed_until.isoformat() if needed_until else None,
+    }
 
 
 def orphaned_amplifier_pks(
@@ -964,15 +1083,51 @@ def _successor_ranks(candidates: list[dict[str, Any]], successor_pk: int, measur
 # ── Per-vacancy analysis ──────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class VacancyCase:
+    """One vacancy to analyse: a recorded :class:`ChannelVacancy`, or a lost channel the run adds
+    (``lost_channel``), with its closure date as :func:`closure_of` reads it."""
+
+    channel: Channel
+    closure_date: datetime.date | None
+    closure_source: str
+    note: str = ""
+    successor: Channel | None = None
+    lost_channel: bool = False
+
+
+def _vacancy_record(case: VacancyCase, check: dict[str, Any]) -> dict[str, Any]:
+    """The fields every vacancy of the payload carries, analysed or not."""
+    ch = case.channel
+    return {
+        "pk": ch.pk,
+        "title": ch.title,
+        "url": ch.get_absolute_url(),
+        "closure_date": case.closure_date.isoformat() if case.closure_date else None,
+        "closure_source": case.closure_source,
+        "lost_channel": case.lost_channel,
+        "note": case.note,
+        "orphaned_count": check["orphaned"],
+        "data": check,
+        "enough": check["enough"],
+        "successor": {"pk": case.successor.pk, "title": case.successor.title} if case.successor else None,
+    }
+
+
 def _analyze_vacancy(
-    vac: "ChannelVacancy",
+    case: VacancyCase,
+    orphaned_pks: set[int],
     selected_measures: set[str],
     months_before: int,
     months_after: int,
     max_candidates: int,
+    check: dict[str, Any],
 ) -> dict[str, Any]:
-    ch = vac.channel
-    closure_date = vac.closure_date
+    """Score the candidates of a vacancy with enough data (:func:`data_check`); its orphaned amplifiers are
+    :func:`orphaned_amplifier_pks` — the shared canonical definition, so the card, the list, and this export agree
+    by construction."""
+    ch = case.channel
+    closure_date = case.closure_date
     before_start = datetime.datetime.combine(
         _shift_months(closure_date, -months_before), datetime.time.min, tzinfo=WINDOW_TIMEZONE
     )
@@ -980,11 +1135,6 @@ def _analyze_vacancy(
     after_end = datetime.datetime.combine(
         _shift_months(closure_date, months_after), datetime.time.max, tzinfo=WINDOW_TIMEZONE
     )
-
-    # Orphaned amplifiers: in-target channels that forwarded from the vacancy in the
-    # before window *while they were in-target at that date* (period-aware) — the shared
-    # canonical definition, so the card, the list, and this export agree by construction.
-    orphaned_pks = orphaned_amplifier_pks(ch, closure_date, months_before)
 
     # Candidate selection is likewise shared with the card (same ranking, same cap rule).
     raw_cands = candidate_rows(ch.pk, orphaned_pks, closure_dt, after_end, max_candidates)
@@ -1053,28 +1203,23 @@ def _analyze_vacancy(
             "style_words": style.get("words"),
             "significance": significance,
         }
-        if vac.successor_id and cid == vac.successor_id:
+        if case.successor is not None and cid == case.successor.pk:
             rec["is_successor"] = True
         candidates.append(rec)
 
     candidates.sort(key=lambda r: r["first_activity_iso"] or "")
 
     successor: dict[str, Any] | None = None
-    if vac.successor_id:
+    if case.successor is not None:
         successor = {
-            "pk": vac.successor_id,
-            "title": vac.successor.title,
+            "pk": case.successor.pk,
+            "title": case.successor.title,
             "in_candidates": any(r.get("is_successor") for r in candidates),
-            "ranks": _successor_ranks(candidates, vac.successor_id, selected_measures),
+            "ranks": _successor_ranks(candidates, case.successor.pk, selected_measures),
         }
 
     return {
-        "pk": ch.pk,
-        "title": ch.title,
-        "url": ch.get_absolute_url(),
-        "closure_date": closure_date.isoformat(),
-        "note": vac.note or "",
-        "orphaned_count": len(orphaned_pks),
+        **_vacancy_record(case, check),
         "style": style_info,
         "candidates": candidates,
         "successor": successor,
@@ -1084,14 +1229,58 @@ def _analyze_vacancy(
 # ── Main entry point ──────────────────────────────────────────────────────────
 
 
+def vacancy_cases(lost_channels: bool = False) -> list[VacancyCase]:
+    """The vacancies an analysis covers: every recorded :class:`ChannelVacancy`, with its closure as
+    :func:`closure_of` reads it, then — with ``lost_channels`` — every lost channel not recorded as one (user
+    accounts aside), closed the day after its last stored message. Each group latest closure first, undated last."""
+    recorded = list(ChannelVacancy.objects.select_related("channel", "successor"))
+    derived = last_message_closures(v.channel_id for v in recorded if v.closure_date is None)
+    cases = [
+        VacancyCase(
+            channel=v.channel,
+            closure_date=v.closure_date or derived.get(v.channel_id),
+            closure_source=(
+                CLOSURE_RECORDED if v.closure_date else CLOSURE_LAST_MESSAGE if v.channel_id in derived else ""
+            ),
+            note=v.note or "",
+            successor=v.successor,
+        )
+        for v in recorded
+    ]
+    lost: list[VacancyCase] = []
+    if lost_channels:
+        channels = list(Channel.objects.filter(is_lost=True, is_user_account=False, vacancy__isnull=True))
+        closures = last_message_closures(c.pk for c in channels)
+        lost = [
+            VacancyCase(
+                channel=c,
+                closure_date=closures.get(c.pk),
+                closure_source=CLOSURE_LAST_MESSAGE if c.pk in closures else "",
+                lost_channel=True,
+            )
+            for c in channels
+        ]
+
+    def latest_first(group: list[VacancyCase]) -> list[VacancyCase]:
+        dated = sorted((c for c in group if c.closure_date), key=lambda c: (-c.closure_date.toordinal(), c.channel.pk))
+        return dated + sorted((c for c in group if not c.closure_date), key=lambda c: c.channel.pk)
+
+    return latest_first(cases) + latest_first(lost)
+
+
 def compute_vacancy_analysis(
     selected_measures: set[str],
     months_before: int = 12,
     months_after: int = 24,
     max_candidates: int | None = None,
     progress_callback: Callable[[str], None] | None = None,
+    lost_channels: bool = False,
 ) -> dict[str, Any]:
-    """Score replacement candidates for all vacancies.
+    """Score replacement candidates for every vacancy with enough data (:func:`data_check`).
+
+    The vacancies are :func:`vacancy_cases`: the recorded ones and, with ``lost_channels``, every lost channel not
+    recorded. Each is checked first; one without enough data is listed with its reasons and not analysed.
+    ``progress_callback`` is called with the title of each vacancy as its analysis starts.
 
     ``max_candidates`` defaults to :func:`configured_max_candidates` — the cap the
     interactive card uses — so card and export q-values agree at the default.
@@ -1100,20 +1289,20 @@ def compute_vacancy_analysis(
     """
     if max_candidates is None:
         max_candidates = configured_max_candidates()
-    vacancies = list(ChannelVacancy.objects.select_related("channel", "successor").all())
+    observed = observed_until()
     results: list[dict[str, Any]] = []
-
-    for vac in vacancies:
+    for case in vacancy_cases(lost_channels):
+        orphaned_pks = (
+            orphaned_amplifier_pks(case.channel, case.closure_date, months_before) if case.closure_date else set()
+        )
+        check = data_check(case.closure_date, len(orphaned_pks), months_before, observed)
+        if not check["enough"]:
+            results.append(_vacancy_record(case, check))
+            continue
         if progress_callback:
-            progress_callback(vac.channel.title or str(vac.channel.pk))
+            progress_callback(case.channel.title or str(case.channel.pk))
         results.append(
-            _analyze_vacancy(
-                vac,
-                selected_measures,
-                months_before,
-                months_after,
-                max_candidates,
-            )
+            _analyze_vacancy(case, orphaned_pks, selected_measures, months_before, months_after, max_candidates, check)
         )
 
     return {
@@ -1122,6 +1311,10 @@ def compute_vacancy_analysis(
         "months_before": months_before,
         "months_after": months_after,
         "max_candidates": max_candidates,
+        "lost_channels": lost_channels,
+        "min_orphaned": MIN_ORPHANED_AMPLIFIERS,
+        "min_months_observed": MIN_MONTHS_OBSERVED,
+        "observed_until": observed.astimezone(WINDOW_TIMEZONE).date().isoformat() if observed else None,
         "vacancies": results,
         "validation": _validation_summary(results, selected_measures),
     }
@@ -1130,15 +1323,17 @@ def compute_vacancy_analysis(
 def _validation_summary(results: list[dict[str, Any]], selected_measures: set[str]) -> dict[str, Any] | None:
     """Retrieval-style validation against the analyst-labelled known successors.
 
-    For each measure, over the vacancies whose known successor is set: how often the
+    For each measure, over the analysed vacancies whose known successor is set: how often the
     successor ranks first / in the top 3 / in the top 5 among the scored candidates
     (hits@k), and the mean reciprocal rank. A successor missing from the candidate
     list (or unscored on a measure) counts as a miss — the honest denominator is all
-    labelled vacancies, not just the retrievable ones.
+    labelled vacancies analysed, not just the retrievable ones. Labelled vacancies without
+    enough data are not analysed: they are counted apart (``n_not_analysed``).
     """
-    labelled = [r for r in results if r.get("successor")]
+    labelled = [r for r in results if r.get("successor") and r["enough"]]
+    not_analysed = sum(1 for r in results if r.get("successor") and not r["enough"])
     if not labelled:
-        return None
+        return {"n_labelled": 0, "n_not_analysed": not_analysed, "per_measure": {}} if not_analysed else None
     per_measure: dict[str, dict[str, float | int]] = {}
     for m in sorted(selected_measures):
         ranks = [r["successor"]["ranks"].get(m) for r in labelled]
@@ -1148,4 +1343,4 @@ def _validation_summary(results: list[dict[str, Any]], selected_measures: set[st
             "hits_at_5": sum(1 for rk in ranks if rk is not None and rk <= 5),
             "mrr": round(sum(1.0 / rk for rk in ranks if rk) / len(labelled), 3),
         }
-    return {"n_labelled": len(labelled), "per_measure": per_measure}
+    return {"n_labelled": len(labelled), "n_not_analysed": not_analysed, "per_measure": per_measure}

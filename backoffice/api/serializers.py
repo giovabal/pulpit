@@ -2,6 +2,7 @@ from django.contrib.auth.models import User
 from django.db import transaction
 
 from events.models import Event, EventType
+from network import vacancy_analysis
 from webapp.models import (
     Channel,
     ChannelLabel,
@@ -186,13 +187,48 @@ class ChannelVacancySerializer(serializers.ModelSerializer):
         source="successor", queryset=Channel.objects.all(), allow_null=True, required=False
     )
     successor_title = serializers.SerializerMethodField()
+    # The closure the analyses use: the recorded date, else the day after the channel's last stored message
+    # (``vacancy_analysis.closure_of``); ``closure_source`` says which, empty when neither exists.
+    effective_closure_date = serializers.SerializerMethodField()
+    closure_source = serializers.SerializerMethodField()
 
     class Meta:
         model = ChannelVacancy
-        fields = ["id", "channel_id", "channel_title", "closure_date", "note", "successor_id", "successor_title"]
+        fields = [
+            "id",
+            "channel_id",
+            "channel_title",
+            "closure_date",
+            "effective_closure_date",
+            "closure_source",
+            "note",
+            "successor_id",
+            "successor_title",
+        ]
 
     def get_successor_title(self, obj):
         return obj.successor.title if obj.successor_id else None
+
+    def _closure(self, obj) -> tuple:
+        if obj.closure_date is not None:
+            return obj.closure_date, vacancy_analysis.CLOSURE_RECORDED
+        # The list annotates each row with its channel's last message (ChannelVacancyViewSet); a single row reads it.
+        if hasattr(obj, "last_message"):
+            last = obj.last_message
+            return (vacancy_analysis.closure_after(last), vacancy_analysis.CLOSURE_LAST_MESSAGE) if last else (None, "")
+        return vacancy_analysis.closure_of(obj)
+
+    def get_effective_closure_date(self, obj):
+        closure = self._closure(obj)[0]
+        return closure.isoformat() if closure else None
+
+    def get_closure_source(self, obj):
+        return self._closure(obj)[1]
+
+    def validate_channel_id(self, channel):
+        if channel.is_user_account:
+            raise serializers.ValidationError("A user account is not a channel: it cannot be a vacancy.")
+        return channel
 
     def validate(self, attrs):
         channel = attrs.get("channel", getattr(self.instance, "channel", None))

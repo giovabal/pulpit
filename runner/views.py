@@ -81,6 +81,8 @@ class OperationsView(View):
             badge = "paused" if status["pause"] == "paused" else status["status"]
             task_info.append({**defn, "name": name, **status, "badge": badge, "pausable": name in tasks.PAUSABLE_TASKS})
         has_vacancies = ChannelVacancy.objects.exists()
+        # Lost channels can be analysed as vacancies too (--vacancy-lost-channels), so they open the fieldset as well.
+        has_lost_channels = Channel.objects.filter(is_lost=True, is_user_account=False).exists()
         # Environment level field of the Structural Analysis form (Outputs): capped at the deepest
         # channel the crawler's environment pass has registered (0 when it never ran).
         deepest_environment = Channel.objects.aggregate(deepest=Max("environment_depth"))["deepest"] or 0
@@ -183,6 +185,7 @@ class OperationsView(View):
             "SA_VACANCY_MONTHS_BEFORE": settings.SA_VACANCY_MONTHS_BEFORE,
             "SA_VACANCY_MONTHS_AFTER": settings.SA_VACANCY_MONTHS_AFTER,
             "SA_VACANCY_MAX_CANDIDATES": settings.SA_VACANCY_MAX_CANDIDATES,
+            "SA_VACANCY_LOST_CHANNELS": settings.SA_VACANCY_LOST_CHANNELS,
             # SA robustness params
             "SA_ROBUSTNESS": settings.SA_ROBUSTNESS,
             "SA_ROBUSTNESS_ALPHA": settings.SA_ROBUSTNESS_ALPHA,
@@ -228,6 +231,7 @@ class OperationsView(View):
                 "default_channel_types": set(settings.DEFAULT_CHANNEL_TYPES),
                 "container_groups": container_groups,
                 "has_vacancies": has_vacancies,
+                "has_lost_channels": has_lost_channels,
                 "environment_deepest": deepest_environment,
                 # The Calibration box of the Structural Analysis form: the saved calibrations, and Pulpit's own
                 # values, which the form starts on.
@@ -950,6 +954,7 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
         ("value", "vacancy_months_before", "--vacancy-months-before"),
         ("value", "vacancy_months_after", "--vacancy-months-after"),
         ("value", "vacancy_max_candidates", "--vacancy-max-candidates"),
+        ("bool_explicit", "vacancy_lost_channels", "--vacancy-lost-channels", "--no-vacancy-lost-channels"),
         ("value", "robustness_alpha", "--robustness-alpha"),
         ("robustness_strategies", "--robustness-strategies"),
         ("value", "robustness_runs", "--robustness-runs"),
@@ -1092,6 +1097,7 @@ TASK_DEFAULT_SPECS: dict[str, list[tuple]] = {
         ("vacancy_months_before", "vacancy.months_before", "int"),
         ("vacancy_months_after", "vacancy.months_after", "int"),
         ("vacancy_max_candidates", "vacancy.max_candidates", "int"),
+        ("vacancy_lost_channels", "vacancy.lost_channels", "bool"),
         ("robustness_alpha", "robustness.alpha", "float"),
         ("robustness_strategies", "robustness.strategies", "list"),
         ("robustness_runs", "robustness.runs", "int"),

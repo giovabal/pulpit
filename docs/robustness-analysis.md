@@ -337,7 +337,7 @@ Because Pulpit's partitions include the analyst's own label groups (any `LABELGR
 
 *The out-of-sample test: did the channels that actually disappeared damage the network the way the simulation predicts?*
 
-Everything above is counterfactual — it asks what *would* happen. When the corpus records channels that *actually* vanished (the analyst's [vacancy](vacancy-analysis.md) closures, entered under Manage → Vacancies), the same machinery becomes an out-of-sample prediction you can score against reality. Enable it with `--robustness-replay` (requires `--timeline-step year`).
+Everything above is counterfactual — it asks what *would* happen. When the corpus records channels that *actually* vanished (the analyst's [vacancy](vacancy-analysis.md) closures, entered under Manage → Vacancies; one recorded without a date closes the day after its last stored message, and the lost channels the vacancy analysis may add are not closures here), the same machinery becomes an out-of-sample prediction you can score against reality. Enable it with `--robustness-replay` (requires `--timeline-step year`).
 
 For each **wave year** Y — a calendar year with recorded closures — the replay:
 

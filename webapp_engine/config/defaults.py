@@ -191,6 +191,9 @@ STRUCTURAL_DEFAULTS: dict = {
         "months_before": 12,
         "months_after": 24,
         "max_candidates": 30,
+        # Analyse every lost channel as a vacancy too (closed the day after its last stored message),
+        # besides the recorded ones; `--vacancy-lost-channels`.
+        "lost_channels": False,
     },
     "robustness": {
         # `enabled` is intentionally absent — it is derived from `bool(strategies)`

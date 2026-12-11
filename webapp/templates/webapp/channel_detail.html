@@ -238,7 +238,7 @@
     <i class="bi bi-exclamation-circle vacancy-impact-icon" aria-hidden="true"></i>
     <div>
       <h2 class="vacancy-impact-title">Vacancy Analysis</h2>
-      <p class="vacancy-impact-subtitle">closure date: {{ vacancy.closure_date|date:"N j, Y" }}{% if vacancy.note %} — {{ vacancy.note }}{% endif %}</p>
+      <p class="vacancy-impact-subtitle">closure date: {% if vacancy_closure %}{{ vacancy_closure|date:"N j, Y" }}{% if vacancy_closure_derived %} (the day after its last message){% endif %}{% else %}none — no stored message to date it from{% endif %}{% if vacancy.note %} — {{ vacancy.note }}{% endif %}</p>
     </div>
   </div>
   <div class="vacancy-analysis-body">
@@ -422,6 +422,14 @@
   }
 
   function render(data) {
+    // Only a vacancy with enough data is analysed: say why this one is not.
+    if (data.enough === false) {
+      var reasons = (data.data && data.data.reasons) || [];
+      results.innerHTML = '<p class="vacancy-empty">Not enough data for a meaningful analysis: ' +
+        reasons.map(function (r) { return r.replace(/[&<>"']/g, function (ch) { return '&#' + ch.charCodeAt(0) + ';'; }); }).join('; ') +
+        '.</p>';
+      return;
+    }
     _data = data.candidates || [];
     _style = data.style || null;
     _note = 'Based on ' + data.orphaned_count + ' amplifier' + (data.orphaned_count !== 1 ? 's' : '') +

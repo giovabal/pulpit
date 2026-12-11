@@ -1,7 +1,8 @@
 (function() {
     "use strict";
     var API = "/manage/api/vacancies/";
-    var CH_API = "/manage/api/channels/?status=in_target&";
+    // Any channel can be a vacancy (or a successor), in target or not, lost or not: user accounts aside.
+    var CH_API = "/manage/api/channels/?status=channels&";
     var _total = 0;
 
     var $tbody = document.getElementById("vac-tbody");
@@ -82,6 +83,20 @@
 
     var _closeOpenEdit = null; // reverts the currently-open edit row (per-row closure)
 
+    // The closure date: the one recorded, else the day after the channel's last message (what the analyses use).
+    function renderClosure(td, vac) {
+        if (vac.closure_date) { td.textContent = vac.closure_date; return; }
+        var note = document.createElement("span");
+        note.className = "text-muted";
+        if (vac.effective_closure_date) {
+            td.textContent = vac.effective_closure_date + " ";
+            note.textContent = "(the day after its last message)";
+        } else {
+            note.textContent = "none: no stored message to date it from";
+        }
+        td.appendChild(note);
+    }
+
     // ---- render row ----
     function renderRow(vac, editing) {
         var tr = document.createElement("tr");
@@ -140,7 +155,8 @@
             cancelBtn.className = "bo-btn bo-btn--sm bo-btn--ghost";
             cancelBtn.textContent = "Cancel";
             saveBtn.addEventListener("click", function() {
-                var body = { closure_date: dateInput.value, note: noteInput.value.trim() };
+                // An emptied date goes back to the day after the channel's last message.
+                var body = { closure_date: dateInput.value || null, note: noteInput.value.trim() };
                 if (chPicker.hidden.value) body.channel_id = parseInt(chPicker.hidden.value, 10);
                 // Successor: cleared text → null; a fresh pick → its id; text left
                 // untouched without a pick → leave the stored successor alone.
@@ -167,7 +183,7 @@
             tdChd.textContent = vac.channel_title || "";
             tr.appendChild(tdChd);
             var tdDd = document.createElement("td");
-            tdDd.textContent = vac.closure_date || "";
+            renderClosure(tdDd, vac);
             tr.appendChild(tdDd);
             var tdSd = document.createElement("td");
             tdSd.textContent = vac.successor_title || "—";
@@ -231,8 +247,7 @@
     $addForm.addEventListener("submit", function(e) {
         e.preventDefault();
         if (!$chId.value) { showToast("Select a channel from the dropdown.", "error"); return; }
-        if (!$closureDate.value) { showToast("Closure date is required.", "error"); return; }
-        var body = { channel_id: parseInt($chId.value, 10), closure_date: $closureDate.value, note: $note.value.trim() };
+        var body = { channel_id: parseInt($chId.value, 10), closure_date: $closureDate.value || null, note: $note.value.trim() };
         if ($succId.value) body.successor_id = parseInt($succId.value, 10);
         apiFetch(API, { method: "POST", body: body })
             .then(function(vac) {

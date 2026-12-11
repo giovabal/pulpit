@@ -9,29 +9,51 @@ agreement contract.
 
 import datetime
 import random
+from unittest import mock
 
 from django.core.cache import cache
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from network.stylometry import STYLE_MIN_WORDS, distort, frequent_words, normalise, style_similarities, word_count
 from network.vacancy_analysis import (
     ALL_VACANCY_MEASURES,
+    CLOSURE_LAST_MESSAGE,
+    CLOSURE_RECORDED,
     DEFAULT_MAX_CANDIDATES,
+    MIN_MONTHS_OBSERVED,
+    MIN_ORPHANED_AMPLIFIERS,
     _bh_adjust,
     _hypergeom_sf,
     _scores_origin,
     _scores_style,
     _shift_months,
     _successor_ranks,
+    closure_after,
+    closure_of,
     compute_vacancy_analysis,
     configured_max_candidates,
+    data_check,
+    last_message_closures,
     orphaned_amplifier_pks,
+    vacancy_cases,
 )
 from webapp.models import ChannelVacancy, Message
 from webapp.test_helpers import make_channel, make_label
 
 UTC = datetime.timezone.utc
+
+
+class SmallFixture:
+    """The scorer fixtures hold a few orphans and a few months: the data gate is lowered for them, and tested on its
+    own (:class:`DataCheckTests`, :class:`EnoughDataTests`)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        gate = mock.patch.multiple("network.vacancy_analysis", MIN_ORPHANED_AMPLIFIERS=0, MIN_MONTHS_OBSERVED=0)
+        gate.start()
+        cls.addClassCleanup(gate.stop)
+        super().setUpClass()
 
 
 class ShiftMonthsTests(TestCase):
@@ -90,7 +112,7 @@ class SuccessorRanksTests(TestCase):
         self.assertEqual(_successor_ranks(candidates, 99, {"A"}), {"A": None})
 
 
-class VacancyScorerFixture(TestCase):
+class VacancyScorerFixture(SmallFixture, TestCase):
     """One vacancy, three orphans, two candidates — every score hand-computed.
 
     Closure 2024-01-01; before-window [2023-01-01, 2024-01-01); after-window
@@ -366,7 +388,7 @@ class ConfiguredMaxCandidatesTests(TestCase):
                 self.assertEqual(configured_max_candidates(), DEFAULT_MAX_CANDIDATES)
 
 
-class SelfForwardExclusionTests(TestCase):
+class SelfForwardExclusionTests(SmallFixture, TestCase):
     """Self-forwards are not amplification anywhere in the vacancy analysis.
 
     Closure 2024-01-01. Orphans o1 (org A) and o2 (org B) forward the vacancy in the
@@ -474,7 +496,7 @@ class SelfForwardExclusionTests(TestCase):
         self.assertEqual(card["score_o"], 0.0)
 
 
-class LostVacancySourceNullTests(TestCase):
+class LostVacancySourceNullTests(SmallFixture, TestCase):
     """The source-overlap null when the vacancy is marked lost.
 
     A closed vacancy is typically ``is_lost`` — out of ``in_target()`` — while its
@@ -681,7 +703,7 @@ def _posts(style: str, rng: random.Random, posts: int) -> list[str]:
     return out
 
 
-class ScoresStyleTests(TestCase):
+class ScoresStyleTests(SmallFixture, TestCase):
     """Writing style on a vacancy whose successor writes like it: c1 ``loud`` like the vacancy (and pasting one of
     its posts), c2 ``plain``, c3 with too few words, and ten other channels writing after the closure."""
 
@@ -754,3 +776,196 @@ class ScoresStyleTests(TestCase):
         vacancy = payload["vacancies"][0]
         self.assertEqual(vacancy["style"]["min_words"], STYLE_MIN_WORDS)
         self.assertEqual(payload["measure_labels"], {"STYLE": "Writing Style"})
+
+
+class ClosureTests(TestCase):
+    """A vacancy recorded without a date closes the day after its channel's last stored message."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        label = make_label(name="Org")
+        cls.ch = make_channel(telegram_id=1, label=label, title="Closed")
+        cls.orphan = make_channel(telegram_id=2, label=label, title="Orphan")
+        cls.empty = make_channel(telegram_id=3, label=label, title="Nothing stored")
+        Message.objects.create(telegram_id=1, channel=cls.ch, date=datetime.datetime(2024, 3, 1, 12, tzinfo=UTC))
+        # A deleted message was posted all the same: it dates the closure.
+        Message.objects.create(
+            telegram_id=2, channel=cls.ch, date=datetime.datetime(2024, 3, 5, 23, 30, tzinfo=UTC), is_lost=True
+        )
+        # Forwarded a quarter of an hour after the vacancy's last message: still before the closure.
+        Message.objects.create(
+            telegram_id=1,
+            channel=cls.orphan,
+            forwarded_from=cls.ch,
+            date=datetime.datetime(2024, 3, 5, 23, 45, tzinfo=UTC),
+        )
+
+    def test_the_day_after_the_last_message(self) -> None:
+        self.assertEqual(closure_after(datetime.datetime(2024, 3, 5, 23, 30, tzinfo=UTC)), datetime.date(2024, 3, 6))
+        # A time given in another zone is read in the window's.
+        two_hours_ahead = datetime.timezone(datetime.timedelta(hours=2))
+        self.assertEqual(
+            closure_after(datetime.datetime(2024, 3, 6, 0, 30, tzinfo=two_hours_ahead)), datetime.date(2024, 3, 6)
+        )
+        self.assertEqual(last_message_closures([self.ch.pk, self.empty.pk]), {self.ch.pk: datetime.date(2024, 3, 6)})
+
+    def test_a_recorded_date_wins(self) -> None:
+        vacancy = ChannelVacancy(channel=self.ch, closure_date=datetime.date(2024, 2, 1))
+        self.assertEqual(closure_of(vacancy), (datetime.date(2024, 2, 1), CLOSURE_RECORDED))
+        vacancy.closure_date = None
+        self.assertEqual(closure_of(vacancy), (datetime.date(2024, 3, 6), CLOSURE_LAST_MESSAGE))
+        self.assertEqual(closure_of(ChannelVacancy(channel=self.empty)), (None, ""))
+
+    def test_the_last_day_is_in_the_before_window(self) -> None:
+        closure, _ = closure_of(ChannelVacancy(channel=self.ch))
+        self.assertEqual(orphaned_amplifier_pks(self.ch, closure), {self.orphan.pk})
+
+
+class DataCheckTests(SimpleTestCase):
+    """When a vacancy has enough data: a closure, enough orphaned amplifiers, enough months observed after it."""
+
+    closure = datetime.date(2024, 1, 1)
+    needed = _shift_months(closure, MIN_MONTHS_OBSERVED)
+
+    def _at(self, day: datetime.date) -> datetime.datetime:
+        return datetime.datetime.combine(day, datetime.time(12), tzinfo=UTC)
+
+    def test_enough_at_both_thresholds(self) -> None:
+        check = data_check(self.closure, MIN_ORPHANED_AMPLIFIERS, 12, self._at(self.needed))
+        self.assertTrue(check["enough"])
+        self.assertEqual(check["reasons"], [])
+        self.assertEqual(check["needed_until"], self.needed.isoformat())
+        self.assertEqual(check["observed_until"], self.needed.isoformat())
+
+    def test_too_few_orphaned_amplifiers(self) -> None:
+        check = data_check(self.closure, MIN_ORPHANED_AMPLIFIERS - 1, 12, self._at(self.needed))
+        self.assertFalse(check["enough"])
+        (reason,) = check["reasons"]
+        self.assertIn(f"{MIN_ORPHANED_AMPLIFIERS - 1} orphaned amplifiers in the 12 months", reason)
+        self.assertIn(f"({MIN_ORPHANED_AMPLIFIERS} needed)", reason)
+        self.assertIn("1 orphaned amplifier in", data_check(self.closure, 1, 12, None)["reasons"][0])
+
+    def test_data_not_reaching_far_enough(self) -> None:
+        day_short = self.needed - datetime.timedelta(days=1)
+        check = data_check(self.closure, MIN_ORPHANED_AMPLIFIERS, 12, self._at(day_short))
+        (reason,) = check["reasons"]
+        self.assertIn(f"the data reach {day_short.isoformat()}", reason)
+        self.assertIn(f"({self.needed.isoformat()}) are needed", reason)
+        (reason,) = data_check(self.closure, MIN_ORPHANED_AMPLIFIERS, 12, None)["reasons"]
+        self.assertIn("the data reach no message", reason)
+
+    def test_no_closure(self) -> None:
+        check = data_check(None, 0, 12, self._at(self.needed))
+        self.assertEqual(check["reasons"], ["no closure date, and no stored message to date it from"])
+        self.assertIsNone(check["needed_until"])
+
+
+class EnoughDataTests(TestCase):
+    """The data gate, on a vacancy whose orphans number exactly the minimum and one with fewer, and the lost
+    channels an analysis may add.
+
+    Closure 2024-01-01. ``full`` is forwarded by the minimum number of orphans in the before-window, who forward
+    candidate ``cand`` after the closure, the last of them on the day enough months have been observed. ``thin`` is
+    forwarded by three of them only. ``gone`` (lost, with a message), ``gone_empty`` (lost, nothing stored),
+    ``person`` (a lost user account) and ``recorded_lost`` (lost and recorded as a vacancy) test the lost channels.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        org = make_label(name="Org")
+        cls.full = make_channel(telegram_id=1, label=org, title="Full")
+        cls.thin = make_channel(telegram_id=2, label=org, title="Thin")
+        cls.cand = make_channel(telegram_id=3, label=org, title="Candidate")
+        cls.orphans = [
+            make_channel(telegram_id=100 + i, label=org, title=f"Orphan {i}") for i in range(MIN_ORPHANED_AMPLIFIERS)
+        ]
+        before = datetime.datetime(2023, 6, 15, tzinfo=UTC)
+        observed = datetime.datetime.combine(
+            _shift_months(datetime.date(2024, 1, 1), MIN_MONTHS_OBSERVED), datetime.time(12), tzinfo=UTC
+        )
+        for i, orphan in enumerate(cls.orphans):
+            Message.objects.create(telegram_id=1, channel=orphan, forwarded_from=cls.full, date=before)
+            if i < 3:
+                Message.objects.create(telegram_id=2, channel=orphan, forwarded_from=cls.thin, date=before)
+            Message.objects.create(
+                telegram_id=3,
+                channel=orphan,
+                forwarded_from=cls.cand,
+                date=datetime.datetime(2024, 1, 20, tzinfo=UTC) if i else observed,
+            )
+        ChannelVacancy.objects.create(channel=cls.full, closure_date=datetime.date(2024, 1, 1))
+        ChannelVacancy.objects.create(channel=cls.thin, closure_date=datetime.date(2024, 1, 1), successor=cls.cand)
+
+        cls.gone = make_channel(telegram_id=10, label=org, title="Gone", is_lost=True)
+        Message.objects.create(telegram_id=1, channel=cls.gone, date=datetime.datetime(2023, 9, 1, 8, tzinfo=UTC))
+        cls.gone_empty = make_channel(telegram_id=11, title="Gone, nothing stored", is_lost=True)
+        cls.person = make_channel(telegram_id=12, title="A person", is_lost=True, is_user_account=True)
+        cls.recorded_lost = make_channel(telegram_id=13, title="Recorded and lost", is_lost=True)
+        Message.objects.create(
+            telegram_id=1, channel=cls.recorded_lost, date=datetime.datetime(2023, 10, 1, tzinfo=UTC)
+        )
+        ChannelVacancy.objects.create(channel=cls.recorded_lost)
+
+    def _by_pk(self, payload: dict) -> dict[int, dict]:
+        return {v["pk"]: v for v in payload["vacancies"]}
+
+    def test_only_a_vacancy_with_enough_data_is_analysed(self) -> None:
+        payload = compute_vacancy_analysis(selected_measures={"AMPLIFIER_JACCARD"})
+        vacancies = self._by_pk(payload)
+        full, thin = vacancies[self.full.pk], vacancies[self.thin.pk]
+        self.assertTrue(full["enough"])
+        self.assertEqual(full["orphaned_count"], MIN_ORPHANED_AMPLIFIERS)
+        self.assertEqual([c["pk"] for c in full["candidates"]], [self.cand.pk])
+        self.assertFalse(thin["enough"])
+        self.assertNotIn("candidates", thin)
+        (reason,) = thin["data"]["reasons"]
+        self.assertIn("3 orphaned amplifiers", reason)
+        # The labelled vacancy was not analysed: it is counted apart, not as a miss.
+        self.assertEqual(payload["validation"], {"n_labelled": 0, "n_not_analysed": 1, "per_measure": {}})
+        self.assertEqual(payload["min_orphaned"], MIN_ORPHANED_AMPLIFIERS)
+
+    def test_lost_channels_only_on_request(self) -> None:
+        recorded = [c.channel.pk for c in vacancy_cases()]
+        self.assertCountEqual(recorded, [self.full.pk, self.thin.pk, self.recorded_lost.pk])
+        cases = vacancy_cases(lost_channels=True)
+        # The recorded first (latest closure first), then the lost channels, the undated last; never a user
+        # account, and a lost channel recorded as a vacancy only once, as recorded.
+        self.assertEqual(
+            [c.channel.pk for c in cases],
+            [self.full.pk, self.thin.pk, self.recorded_lost.pk, self.gone.pk, self.gone_empty.pk],
+        )
+        by_pk = {c.channel.pk: c for c in cases}
+        self.assertFalse(by_pk[self.recorded_lost.pk].lost_channel)
+        self.assertEqual(by_pk[self.recorded_lost.pk].closure_date, datetime.date(2023, 10, 2))
+        self.assertEqual(by_pk[self.recorded_lost.pk].closure_source, CLOSURE_LAST_MESSAGE)
+        self.assertTrue(by_pk[self.gone.pk].lost_channel)
+        self.assertEqual(by_pk[self.gone.pk].closure_date, datetime.date(2023, 9, 2))
+        self.assertEqual((by_pk[self.gone_empty.pk].closure_date, by_pk[self.gone_empty.pk].closure_source), (None, ""))
+
+        payload = compute_vacancy_analysis(selected_measures={"AMPLIFIER_JACCARD"}, lost_channels=True)
+        self.assertTrue(payload["lost_channels"])
+        vacancies = self._by_pk(payload)
+        self.assertNotIn(self.person.pk, vacancies)
+        self.assertTrue(vacancies[self.gone.pk]["lost_channel"])
+        self.assertIn("no closure date", vacancies[self.gone_empty.pk]["data"]["reasons"][0])
+
+    def test_the_card_says_why_it_does_not_analyse(self) -> None:
+        cache.clear()
+        url = reverse("channel-vacancy-analysis", kwargs={"pk": self.thin.pk})
+        data = self.client.get(url).json()
+        self.assertFalse(data["enough"])
+        self.assertEqual(data["candidates"], [])
+        self.assertEqual(data["orphaned_count"], 3)
+        self.assertIn("3 orphaned amplifiers", data["data"]["reasons"][0])
+        url = reverse("channel-vacancy-analysis", kwargs={"pk": self.full.pk})
+        full = self.client.get(url, {"only_after_vacancy": "0"}).json()
+        self.assertTrue(full["enough"])
+        self.assertEqual(full["closure_source"], CLOSURE_RECORDED)
+        self.assertEqual([c["pk"] for c in full["candidates"]], [self.cand.pk])
+
+    def test_the_vacancies_page_lists_the_data_check(self) -> None:
+        rows = {r["channel"].pk: r for r in self.client.get(reverse("channel-vacancies")).context["vacancies"]}
+        self.assertTrue(rows[self.full.pk]["data"]["enough"])
+        self.assertFalse(rows[self.thin.pk]["data"]["enough"])
+        self.assertTrue(rows[self.recorded_lost.pk]["closure_derived"])
+        self.assertEqual(rows[self.recorded_lost.pk]["closure_date"], datetime.date(2023, 10, 2))

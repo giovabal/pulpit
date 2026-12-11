@@ -690,6 +690,53 @@ class ChannelViewSetTests(_ApiTestCase):
 
 
 # ---------------------------------------------------------------------------
+# backoffice/api — ChannelVacancyViewSet
+# ---------------------------------------------------------------------------
+
+
+class ChannelVacancyViewSetTests(_ApiTestCase):
+    """Any channel can be a vacancy, with or without a closure date: left empty, it is the day after the
+    channel's last stored message."""
+
+    def setUp(self):
+        self.ch = make_channel(telegram_id=1, title="Closed")
+        self.empty = make_channel(telegram_id=2, title="Nothing stored")
+        self.person = make_channel(telegram_id=3, title="A person", is_user_account=True)
+        Message.objects.create(
+            telegram_id=1, channel=self.ch, date=datetime.datetime(2024, 3, 5, 10, tzinfo=datetime.timezone.utc)
+        )
+
+    def test_a_vacancy_without_a_date_closes_after_its_last_message(self):
+        resp = self.jpost(_api("vacancies/"), {"channel_id": self.ch.pk, "closure_date": None})
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertIsNone(resp.json()["closure_date"])
+        self.assertEqual(resp.json()["effective_closure_date"], "2024-03-06")
+        self.assertEqual(resp.json()["closure_source"], "last_message")
+        self.jpost(_api("vacancies/"), {"channel_id": self.empty.pk})
+        rows = {r["channel_id"]: r for r in self.jget(_api("vacancies/")).json()["results"]}
+        # The list reads the same closure through its annotation.
+        self.assertEqual(rows[self.ch.pk]["effective_closure_date"], "2024-03-06")
+        self.assertEqual(
+            (rows[self.empty.pk]["effective_closure_date"], rows[self.empty.pk]["closure_source"]), (None, "")
+        )
+
+    def test_a_recorded_date_is_used_as_is(self):
+        resp = self.jpost(_api("vacancies/"), {"channel_id": self.ch.pk, "closure_date": "2024-01-01"})
+        self.assertEqual(resp.json()["effective_closure_date"], "2024-01-01")
+        self.assertEqual(resp.json()["closure_source"], "recorded")
+
+    def test_a_user_account_cannot_be_a_vacancy(self):
+        resp = self.jpost(_api("vacancies/"), {"channel_id": self.person.pk})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("channel_id", resp.json())
+
+    def test_the_channel_picker_lists_every_channel_but_user_accounts(self):
+        lost = make_channel(telegram_id=4, title="Lost", is_lost=True)
+        listed = {c["id"] for c in self.jget(_api("channels/?status=channels")).json()["results"]}
+        self.assertEqual(listed, {self.ch.pk, self.empty.pk, lost.pk})
+
+
+# ---------------------------------------------------------------------------
 # backoffice/api — SearchTermViewSet
 # ---------------------------------------------------------------------------
 

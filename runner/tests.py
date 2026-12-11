@@ -786,6 +786,13 @@ class RunTaskViewTests(TestCase):
         # An unchecked box must beat the on-by-default option.
         self.assertIn("--no-audience", _build_args("structural_analysis", FakePost()))
 
+    def test_structural_vacancy_lost_channels_flag(self):
+        self.assertIn(
+            "--vacancy-lost-channels", _build_args("structural_analysis", FakePost({"vacancy_lost_channels": "on"}))
+        )
+        # Off by default: an unchecked box says so.
+        self.assertIn("--no-vacancy-lost-channels", _build_args("structural_analysis", FakePost()))
+
     def test_structural_activity_flag(self):
         self.assertIn("--activity", _build_args("structural_analysis", FakePost({"activity": "on"})))
         # An unchecked box must beat the on-by-default option.

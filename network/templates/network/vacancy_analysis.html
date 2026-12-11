@@ -5,7 +5,11 @@
   <summary>How to read this page</summary>
   <p>A <em>vacancy</em> is a channel that stopped publishing on a known date. The channels that used to forward it
   are left without a source: the page looks for the channels those <em>orphaned amplifiers</em> turned to
-  afterwards, and scores each one as a possible replacement.</p>
+  afterwards, and scores each one as a possible replacement. The date is the analyst's, else the day after the
+  channel's last message; with the lost-channels option, every lost channel is a vacancy too.</p>
+  <p>Only a vacancy with enough data is analysed: enough orphaned amplifiers in the months before the closure, and
+  data reaching far enough past it. Below that, even a channel carrying on exactly where the vacancy left off is
+  often not found. The others are listed at the end with the reason.</p>
   <p>The candidates are the channels the orphaned amplifiers forwarded in the months after the closure. Each score
   weighs a different kind of evidence: whether the same channels now amplify the candidate, whether they took it up
   only after the closure, whether it cites and is cited by the same channels as the vacancy, whether it sits between
@@ -68,7 +72,10 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
   function render(data) {
     var measures = data.selected_measures;
     var labels = data.measure_labels || {};
-    var vacancies = data.vacancies || [];
+    var all = data.vacancies || [];
+    // A vacancy without enough data carries no candidates (older files: every vacancy was analysed).
+    var vacancies = all.filter(function (v) { return v.enough !== false; });
+    var short = all.filter(function (v) { return v.enough === false; });
     var filter = onlyAfter();
 
     var visibleCands = vacancies.reduce(function (n, v) {
@@ -78,7 +85,8 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
     }, 0);
 
     // The shared scope line of the export pages, then what this page scored.
-    var scored = fmtInt(vacancies.length) + " vacanc" + (vacancies.length === 1 ? "y" : "ies") + ", " +
+    var scored = fmtInt(vacancies.length) + " vacanc" + (vacancies.length === 1 ? "y" : "ies") + " analysed" +
+      (short.length ? " (" + fmtInt(short.length) + " without enough data)" : "") + ", " +
       fmtInt(visibleCands) + " candidate" + (visibleCands !== 1 ? "s" : "") + " shown. Candidates are scored over the " +
       data.months_before + " months before and the " + data.months_after + " months after each closure, on: " +
       measures.map(function (m) { return labels[m] || m; }).join(", ") + ".";
@@ -91,12 +99,15 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
     renderValidation(data, measures, labels);
 
     var root = document.getElementById("va-root");
-    if (!vacancies.length) {
+    if (!all.length) {
       root.innerHTML = '<p class="va-empty">No vacancy was recorded for this analysis.</p>';
       return;
     }
 
     root.innerHTML = "<h2>Vacancies</h2>";
+    if (!vacancies.length) {
+      root.insertAdjacentHTML("beforeend", '<p class="va-empty">No vacancy had enough data to be analysed.</p>');
+    }
     var acc = document.createElement("div");
     acc.className = "accordion";
     acc.id = "va-accordion";
@@ -106,7 +117,40 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
       acc.appendChild(buildItem(vac, i, measures, labels, filter));
     });
 
+    if (short.length) root.appendChild(buildShortTable(short, data));
+
     initSortableTables();
+  }
+
+  // Where a vacancy's closure date comes from, and whether the run added it as a lost channel.
+  function closureText(vac) {
+    if (!vac.closure_date) return "no closure date";
+    return vac.closure_date + (vac.closure_source === "last_message" ? " (the day after its last message)" : "");
+  }
+
+  // The vacancies not analysed, each with what it lacks.
+  function buildShortTable(short, data) {
+    var box = document.createElement("details");
+    box.className = "mt-4";
+    var rows = short.map(function (vac) {
+      var reasons = (vac.data && vac.data.reasons) || [];
+      return "<tr><td>" + (vac.url ? '<a href="' + esc(vac.url) + '" target="_blank" rel="noopener">' + esc(vac.title) + "</a>" : esc(vac.title)) + "</td>" +
+        "<td>" + (vac.lost_channel ? "Lost channel" : "Recorded") + "</td>" +
+        "<td>" + esc(closureText(vac)) + "</td>" +
+        '<td class="number">' + fmtInt(vac.orphaned_count) + "</td>" +
+        "<td>" + esc(reasons.join("; ")) + "</td></tr>";
+    }).join("");
+    box.innerHTML =
+      "<summary><h2 class=\"d-inline h5\">Not analysed: not enough data (" + fmtInt(short.length) + ")</h2></summary>" +
+      '<p class="text-muted small mt-2">A vacancy is analysed with at least ' + fmtInt(data.min_orphaned) +
+      " orphaned amplifiers in the " + data.months_before + " months before its closure, and data reaching " +
+      data.min_months_observed + " months past it" + (data.observed_until ? " (they reach " + esc(data.observed_until) + ")" : "") +
+      ".</p>" +
+      '<div class="table-responsive"><table class="table table-sm table-fit sortable mb-0">' +
+      '<thead><tr><th scope="col">Channel</th><th scope="col">Vacancy</th><th scope="col">Closure</th>' +
+      '<th class="number" scope="col">Orphaned amplifiers</th><th scope="col">Why not</th></tr></thead>' +
+      "<tbody>" + rows + "</tbody></table></div>";
+    return box;
   }
 
   // Retrieval-style validation against the analyst-labelled known successors:
@@ -114,7 +158,13 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
   function renderValidation(data, measures, labels) {
     var host = document.getElementById("va-validation");
     var v = data.validation;
-    if (!v || !v.n_labelled) { host.innerHTML = ""; return; }
+    if (!v || !v.n_labelled) {
+      host.innerHTML = v && v.n_not_analysed
+        ? '<p class="text-muted small">' + fmtInt(v.n_not_analysed) + " vacanc" + (v.n_not_analysed === 1 ? "y" : "ies") +
+          " with a known successor had not enough data to be analysed: no validation.</p>"
+        : "";
+      return;
+    }
     var rows = measures.map(function (m) {
       var s = v.per_measure[m] || {};
       return "<tr><td>" + esc(labels[m] || m) + "</td>" +
@@ -128,7 +178,8 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
       '<h2>Validation against known successors</h2>' +
       '<p class="text-muted small mb-2">Over the ' + fmtInt(v.n_labelled) + " vacanc" + (v.n_labelled === 1 ? "y" : "ies") +
       " with a known successor: how often each measure ranked the true successor first / in the top 3 / " +
-      "in the top 5, and the mean reciprocal rank. A successor outside the candidate list counts as a miss.</p>" +
+      "in the top 5, and the mean reciprocal rank. A successor outside the candidate list counts as a miss." +
+      (v.n_not_analysed ? " " + fmtInt(v.n_not_analysed) + " more had not enough data to be analysed." : "") + "</p>" +
       '<div class="table-responsive"><table class="table table-sm table-fit sortable mb-0">' +
       '<thead><tr><th scope="col">Measure</th><th class="number" scope="col">Hits@1</th>' +
       '<th class="number" scope="col">Hits@3</th><th class="number" scope="col">Hits@5</th>' +
@@ -146,7 +197,8 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
     var item = document.createElement("div");
     item.className = "accordion-item";
 
-    var badge = '<span class="badge bg-secondary me-2">' + esc(vac.closure_date) + "</span>";
+    var badge = '<span class="badge bg-secondary me-2">' + esc(vac.closure_date) + "</span>" +
+      (vac.lost_channel ? '<span class="badge text-bg-light border me-2">Lost channel</span>' : "");
     var meta = '<span class="text-muted small">' +
       fmtInt(vac.orphaned_count) + " orphaned amplifier" + (vac.orphaned_count !== 1 ? "s" : "") + " · " +
       fmtInt(candidates.length) + " candidate" + (candidates.length !== 1 ? "s" : "") +
@@ -164,6 +216,9 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
       '<div id="' + bodyId + '" class="accordion-collapse collapse' + (i === 0 ? " show" : "") + '"' +
           ' aria-labelledby="' + headId + '">' +
         '<div class="accordion-body">' +
+          (vac.closure_source === "last_message"
+            ? '<p class="text-muted small mb-3">Closed ' + esc(closureText(vac)) + ".</p>"
+            : "") +
           (vac.note ? '<p class="text-muted small mb-3">' + esc(vac.note) + "</p>" : "") +
           successorLine(vac, measures, labels) +
           (styleGap(vac.style) ? '<p class="text-muted small mb-3">' + esc(styleGap(vac.style)) + "</p>" : "") +

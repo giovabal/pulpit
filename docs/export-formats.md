@@ -295,9 +295,9 @@ See [Community detection § Consensus matrix](community-detection.md#consensus-m
 
 ## vacancy_analysis.html — vacancy succession analysis
 
-Generated when at least one `--vacancy-measures` algorithm is selected and at least one vacancy is defined in the database. **Requires an HTTP server** — see [Opening the output files](#opening-the-output-files-http-server-vs-direct-file-access).
+Generated when at least one `--vacancy-measures` algorithm is selected (the vacancies are those recorded in Manage → Vacancies and, with `--vacancy-lost-channels`, every lost channel). **Requires an HTTP server** — see [Opening the output files](#opening-the-output-files-http-server-vs-direct-file-access).
 
-Loads `data/vacancy_analysis.json` at runtime and renders an accordion: one panel per vacancy channel, each listing scored replacement candidates with sortable columns for every selected measure.
+Loads `data/vacancy_analysis.json` at runtime and renders an accordion: one panel per vacancy channel with [enough data](vacancy-analysis.md#when-the-data-are-enough), each listing scored replacement candidates with sortable columns for every selected measure, then a folded table of the vacancies not analysed and why.
 
 See [Vacancy analysis](vacancy-analysis.md) for a full description of the algorithms and how to interpret the scores.
 

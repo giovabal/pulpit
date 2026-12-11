@@ -1312,7 +1312,15 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                         "Vacancy measures",
                         format_value(sorted(opts.selected_vacancy_measures)),
                         _code("--vacancy-measures"),
-                        "Replacement-candidate scores computed for every recorded vacancy.",
+                        "Replacement-candidate scores computed for every vacancy with enough data.",
+                    ),
+                    (
+                        "Lost channels as vacancies",
+                        _yes(opts.vacancy_lost_channels),
+                        _code("--vacancy-lost-channels"),
+                        "Every lost channel is analysed as a vacancy too, closed the day after its last stored message."
+                        if opts.vacancy_lost_channels
+                        else "Only the vacancies recorded in Manage → Vacancies are analysed.",
                     ),
                     (
                         "Months before",

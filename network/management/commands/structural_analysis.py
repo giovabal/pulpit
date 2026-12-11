@@ -533,6 +533,7 @@ class ResolvedOptions:
     vacancy_months_before: int = 0
     vacancy_months_after: int = 0
     vacancy_max_candidates: int = 0
+    vacancy_lost_channels: bool = False
 
     # Robustness analysis
     do_robustness: bool = False
@@ -677,6 +678,7 @@ class ResolvedOptions:
             "vacancy_months_before": self.vacancy_months_before,
             "vacancy_months_after": self.vacancy_months_after,
             "vacancy_max_candidates": self.vacancy_max_candidates,
+            "vacancy_lost_channels": self.vacancy_lost_channels,
             "robustness": self.do_robustness,
             "robustness_alpha": self.robustness_alpha,
             "robustness_strategies": ",".join(self.robustness_strategies) if self.robustness_strategies else "",
@@ -1378,7 +1380,8 @@ class Command(BaseCommand):
                 "Available: AMPLIFIER_JACCARD, NEW_ADOPTERS, STRUCTURAL_EQUIV, BROKERAGE, ORIGIN_OVERLAP, "
                 "STYLE (writing style of the candidate's own posts vs the vacancy's), TEMPORAL, ALL. "
                 "When at least one is selected, data/vacancy_analysis.json and "
-                "vacancy_analysis.html are written for all vacancies in the database. "
+                "vacancy_analysis.html are written for every vacancy in the database (Manage → Vacancies; "
+                "with --vacancy-lost-channels, every lost channel too) with enough data. "
                 "Default: none (vacancy analysis disabled)."
             ),
         )
@@ -1408,6 +1411,19 @@ class Command(BaseCommand):
                 "Maximum replacement candidates scored per vacancy — the BH family size of every q-value. "
                 "Default: [vacancy].max_candidates in .operations-structural (30), the cap the "
                 "channel page's Vacancy Analysis card also uses."
+            ),
+        )
+        parser.add_argument(
+            "--vacancy-lost-channels",
+            dest="vacancy_lost_channels",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help=(
+                "Analyse every lost channel as a vacancy too, besides those recorded in Manage → Vacancies, "
+                "closed the day after its last stored message. Only vacancies with enough data are analysed "
+                f"({vacancy_analysis.MIN_ORPHANED_AMPLIFIERS} orphaned amplifiers, the data reaching "
+                f"{vacancy_analysis.MIN_MONTHS_OBSERVED} months past the closure); the rest are listed with the "
+                "reason. Needs --vacancy-measures. Default: off."
             ),
         )
         # ── Robustness analysis ───────────────────────────────────────────────
@@ -2584,13 +2600,12 @@ class Command(BaseCommand):
         and the temporal precompute, backbone-filtered with ``robustness_alpha``
         so the replay attacks the same skeleton the main battery does) and pairs
         the analyst's :class:`ChannelVacancy` closures — bucketed into the period
-        containing ``closure_date`` — against them, the pre- and post-wave graphs
+        containing the closure date (``vacancy_analysis.vacancy_cases``: the recorded one, else the day after the
+        channel's last stored message) — against them, the pre- and post-wave graphs
         being the previous and next periods. Returns
         :func:`network.robustness.ban_replay_rows`' output (empty when no wave
         period has a usable pre-graph).
         """
-        from webapp.models import ChannelVacancy
-
         timeline = _timeline_periods(opts.timeline_step, opts.timeline_window, opts.start_date, opts.end_date)
         period_graphs: dict[str, nx.DiGraph] = {}
         for period in timeline:
@@ -2601,11 +2616,13 @@ class Command(BaseCommand):
                 period_graph = disparity_filter(period_graph, opts.robustness_alpha)
             period_graphs[period.key] = period_graph
 
+        # A vacancy recorded without a date closes the day after its last stored message, as in the vacancy
+        # analysis; one that cannot be dated is no closure.
         closures_by_period: dict[str, set] = {}
-        for channel_id, closure_date in ChannelVacancy.objects.values_list("channel_id", "closure_date"):
-            period = periods.period_of(timeline, closure_date)
+        for case in vacancy_analysis.vacancy_cases():
+            period = periods.period_of(timeline, case.closure_date) if case.closure_date else None
             if period is not None:
-                closures_by_period.setdefault(period.key, set()).add(str(channel_id))
+                closures_by_period.setdefault(period.key, set()).add(str(case.channel.pk))
 
         rng = np.random.default_rng(opts.robustness_seed)
         return robustness.ban_replay_rows(
@@ -3326,6 +3343,7 @@ class Command(BaseCommand):
             vacancy_months_before=_o("vacancy_months_before", 12),
             vacancy_months_after=_o("vacancy_months_after", 24),
             vacancy_max_candidates=_o("vacancy_max_candidates", vacancy_analysis.configured_max_candidates()),
+            vacancy_lost_channels=bool(_o("vacancy_lost_channels", False)),
             do_robustness=do_robustness,
             robustness_alpha=_o("robustness_alpha", 0.05),
             robustness_strategies=robustness_strategies,
@@ -3936,7 +3954,9 @@ class Command(BaseCommand):
         exporter.write_scope_csv(root_target, *scope_table)
 
         if opts.do_vacancy:
-            self.stdout.write("\nVacancy analysis")
+            self.stdout.write(
+                "\nVacancy analysis" + (" (lost channels included)" if opts.vacancy_lost_channels else "")
+            )
             _vac_n = [0]
 
             def _vac_progress(title: str) -> None:
@@ -3952,11 +3972,27 @@ class Command(BaseCommand):
                 months_after=opts.vacancy_months_after,
                 max_candidates=opts.vacancy_max_candidates,
                 progress_callback=_vac_progress,
+                lost_channels=opts.vacancy_lost_channels,
             )
             if _vac_n[0] > 0:
                 self.stdout.write("done")
-            else:
+            vacancies = vac_payload["vacancies"]
+            if not vacancies:
                 self.stdout.write("- no vacancies found")
+            short = [v for v in vacancies if not v["enough"]]
+            if short:
+                recorded = sum(1 for v in short if not v["lost_channel"])
+                lost = len(short) - recorded
+                parts = [
+                    f"{n} {what}"
+                    for n, what in ((recorded, "recorded"), (lost, "lost channel" if lost == 1 else "lost channels"))
+                    if n
+                ]
+                self.stdout.write(
+                    f"- not enough data, not analysed: {', '.join(parts)} (the reasons are on the page; "
+                    f"{vacancy_analysis.MIN_ORPHANED_AMPLIFIERS} orphaned amplifiers and "
+                    f"{vacancy_analysis.MIN_MONTHS_OBSERVED} months of data after the closure are needed)"
+                )
             os.makedirs(root_target, exist_ok=True)
             exporter.write_vacancy_analysis_json(vac_payload, root_target)
             self.stdout.write("- vacancy_analysis.json")
@@ -3966,6 +4002,12 @@ class Command(BaseCommand):
                 project_title=project_title,
             )
             self.stdout.write("- vacancy_analysis.html")
+        elif opts.vacancy_lost_channels:
+            self.stdout.write(
+                self.style.WARNING(
+                    "\n--vacancy-lost-channels does nothing without --vacancy-measures: no vacancy analysis."
+                )
+            )
 
         if opts.do_event_impact:
             self.stdout.write("\nEvent impact … ", ending="")

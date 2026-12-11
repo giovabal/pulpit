@@ -38,14 +38,21 @@ from django.views.static import serve as _static_serve
 from network.near_copies import forward_header_q
 from network.utils import channel_cutoff_q, channel_period_date_q, csv_writer
 from network.vacancy_analysis import (
+    CLOSURE_LAST_MESSAGE,
     EXTRAS_KEY,
+    MIN_MONTHS_OBSERVED,
+    MIN_ORPHANED_AMPLIFIERS,
     _scores_abc,
     _scores_origin,
     _scores_style,
     _shift_months,
     candidate_rows,
+    closure_of,
     configured_max_candidates,
+    data_check,
+    observed_until,
     orphaned_amplifier_pks,
+    vacancy_cases,
 )
 from stats.series import PANELS
 from stats.split import SPLIT_MAX_LABELS, SPLIT_MIN_CHANNELS
@@ -685,18 +692,26 @@ class VacanciesView(TemplateView):
         # "Orphaned amplifiers" must mean the same thing here as on the per-channel
         # vacancy-analysis card: in-target channels that forwarded from the vacancy within
         # the before-window, counted period-aware over alive messages. Use the shared
-        # helper (with its default 12-month window) so the two figures can't diverge.
-        rows = [
-            {
-                "vacancy": vac,
-                "channel": vac.channel,
-                "orphaned_amplifier_count": len(orphaned_amplifier_pks(vac.channel, vac.closure_date)),
-            }
-            for vac in ChannelVacancy.objects.select_related("channel")
-            .prefetch_related("channel__channel_labels__label__group")
-            .order_by("-closure_date")
-        ]
+        # helper (with its default 12-month window) so the two figures can't diverge; the
+        # closure (recorded, else the day after the last message) and the data check are the
+        # analyses' own too.
+        observed = observed_until()
+        rows = []
+        for case in vacancy_cases():
+            orphaned = len(orphaned_amplifier_pks(case.channel, case.closure_date)) if case.closure_date else 0
+            rows.append(
+                {
+                    "channel": case.channel,
+                    "note": case.note,
+                    "closure_date": case.closure_date,
+                    "closure_derived": case.closure_source == CLOSURE_LAST_MESSAGE,
+                    "orphaned_amplifier_count": orphaned,
+                    "data": data_check(case.closure_date, orphaned, 12, observed),
+                }
+            )
         ctx["vacancies"] = rows
+        ctx["min_orphaned"] = MIN_ORPHANED_AMPLIFIERS
+        ctx["min_months_observed"] = MIN_MONTHS_OBSERVED
         return ctx
 
 
@@ -1382,6 +1397,7 @@ class ChannelDetailView(ListView):
             vacancy = ch.vacancy
         except ChannelVacancy.DoesNotExist:
             vacancy = None
+        vacancy_closure, vacancy_closure_source = closure_of(vacancy) if vacancy else (None, "")
 
         linked_channel = Channel.objects.filter(telegram_id=ch.linked_chat_id).first() if ch.linked_chat_id else None
         parent_channel = Channel.objects.filter(linked_chat_id=ch.telegram_id).first() if ch.telegram_id else None
@@ -1400,6 +1416,8 @@ class ChannelDetailView(ListView):
                 "total_reactions": f"{total_reactions:,}",
                 "emoji_packs": emoji_packs,
                 "vacancy": vacancy,
+                "vacancy_closure": vacancy_closure,
+                "vacancy_closure_derived": vacancy_closure_source == CLOSURE_LAST_MESSAGE,
                 "linked_channel": linked_channel,
                 "parent_channel": parent_channel,
                 "channel_history": channel_history(ch),
@@ -1433,12 +1451,32 @@ class VacancyAnalysisView(View):
         # different cap would give different q-values for the very same candidates.
         max_candidates = configured_max_candidates()
 
-        cache_key = f"vacancy_analysis:{pk}:{months_before}:{months_after}:{int(only_after_vacancy)}:{max_candidates}"
+        # The closure the export uses too: the recorded date, else the day after the channel's last message.
+        closure_date, closure_source = closure_of(vacancy)
+        cache_key = (
+            f"vacancy_analysis:{pk}:{closure_date}:{months_before}:{months_after}:{int(only_after_vacancy)}:"
+            f"{max_candidates}"
+        )
         cached = cache.get(cache_key)
         if cached is not None:
             return JsonResponse(cached)
 
-        closure_date = vacancy.closure_date
+        frame = {
+            "closure_date": closure_date.isoformat() if closure_date else None,
+            "closure_source": closure_source,
+            "months_before": months_before,
+            "months_after": months_after,
+            "only_after_vacancy": only_after_vacancy,
+            "max_candidates": max_candidates,
+        }
+        orphaned_pks = orphaned_amplifier_pks(ch, closure_date, months_before) if closure_date else set()
+        # Only a vacancy with enough data is analysed, here as in the export (vacancy_analysis.data_check).
+        check = data_check(closure_date, len(orphaned_pks), months_before, observed_until())
+        if not check["enough"]:
+            payload = {**frame, "enough": False, "data": check, "orphaned_count": len(orphaned_pks), "candidates": []}
+            cache.set(cache_key, payload, self._CACHE_TTL)
+            return JsonResponse(payload)
+
         before_start = datetime.datetime.combine(
             _shift_months(closure_date, -months_before), datetime.time.min, tzinfo=datetime.timezone.utc
         )
@@ -1450,7 +1488,6 @@ class VacancyAnalysisView(View):
         # Period-aware (channel_cutoff_q): only messages sent while the forwarding channel
         # was in-target at that date count — the shared canonical definition, so the card,
         # the vacancies list, and the structural-analysis export agree by construction.
-        orphaned_pks = orphaned_amplifier_pks(ch, closure_date, months_before)
         total_orphaned = len(orphaned_pks)
 
         # Candidate selection (ranking, self-forward exclusion, cap) is the export's own.
@@ -1547,13 +1584,12 @@ class VacancyAnalysisView(View):
         candidates.sort(key=lambda r: r["first_activity_iso"] or "")
 
         payload = {
+            **frame,
+            "enough": True,
+            "data": check,
             "candidates": candidates,
             "orphaned_count": total_orphaned,
             "style": style_info,
-            "months_before": months_before,
-            "months_after": months_after,
-            "only_after_vacancy": only_after_vacancy,
-            "max_candidates": max_candidates,
         }
         cache.set(cache_key, payload, self._CACHE_TTL)
         return JsonResponse(payload)
