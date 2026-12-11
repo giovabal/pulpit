@@ -14,6 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - When you touch the static-export HTML files (`webapp_engine/map/*.html`), run `npm run lint:html` to catch accessibility regressions (requires `npm install` once). Django templates are not in scope of this linter.
 - `npm run lint` runs both JS and HTML linters.
 - **Never mention a specific project in the CHANGELOG, the code or the docs**: no corpus, organisation, group, channel or handle from anyone's data, in comments, tests and examples included. Write "a real corpus" for an empirical figure and use invented names.
+- A figure the docs quote from a simulation has its script in `validation/` (README there: which doc sentence each backs; synthetic data, but `vacancy_planted_successor.py`, which reads the corpus read-only). They call internal functions (`_fit_at`, `_bh_adjust`, `compute_dominance`, …): when a refactoring renames one, fix the call and run the script again. A new simulation-backed claim gets its script there too. `summary.json` must record every option that shapes a result (`exporter._OPTION_KEYS`; `SummaryRecordsEveryOptionTests`, and `network/tests_tools.py` checks that the recorded options resolve to the same analysis): `rerun_export.py` and `calibrate --like-export` read them back.
 - CHANGELOG entries should be informative but short: one tight paragraph (or a few bullets for larger changes) that names *what* shipped and *why it matters*, not a feature-by-feature walkthrough. Avoid long flag inventories and configuration dumps — link to the relevant docs instead.
 
 ## Commands
@@ -30,6 +31,8 @@ python manage.py purge_orphan_media --dry-run             # Preview cleanup of m
 python manage.py calibrate --list                         # The parameters that can be calibrated, and the checks (docs/calibration.md)
 python manage.py calibrate --like-export NAME --effort quick   # Check the values fixed in the code on the project's own network (also Manage → Calibration)
 python export_installation.py DEST --media ALL            # Bundle DB + session + config + media into a drop-in export dir (docs/backup-and-migration.md)
+python rerun_export.py NAME --name NEW                    # Print the structural_analysis command that makes exports/NAME again (from its summary.json)
+python compare_exports.py exports/OLD exports/NEW         # List what differs between two exports (statistics, tests, counts, roles, partitions, per period)
 ```
 
 See [docs/workflow.md](docs/workflow.md) for all flags and options.

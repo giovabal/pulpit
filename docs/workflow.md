@@ -305,6 +305,18 @@ A result that compares nothing with random networks and picks no best fit — a 
 
 Calibrate again when the network has changed much: new channels, another scope or period, another edge weight, another timeline. A calibration is of one network, and one saved for a timeline asks before it is used with another. The **Analysis** page marks the exports that carry one of the first four results and whose network was not calibrated, with a link that opens the Calibration page on that export's options. See [Calibration](calibration.md).
 
+### Running an analysis again, and seeing what moved
+
+After an upgrade, a new crawl or a change of options, the question is which results changed. Two scripts at the root of the repository answer it:
+
+```sh
+python rerun_export.py 20260101-120000 --name after-upgrade          # prints the command that makes this export again
+$(python rerun_export.py 20260101-120000 --name after-upgrade)       # runs it
+python compare_exports.py exports/20260101-120000 exports/after-upgrade
+```
+
+`rerun_export.py` turns the options an export recorded in `summary.json` back into the command line, some eighty options, so that the second run differs from the first only by what changed since; an option added to Pulpit after the export was made is named and left at its default. `compare_exports.py` reads the two exports and lists what differs: the whole-network statistics and their z-scores, the modularity tests, homophily and the label flows, the dyadic regression, the robustness figures, the dominance counts and roles, every channel measure, the partitions (as the Adjusted Rand Index between the two), the audience figures, and the same for each period of a timeline. A section with nothing to report says *the same*. It is another thing than [comparing two networks](#compare-two-networks), which puts a second network beside the first on the pages of one export.
+
 ---
 
 ## What else you can do
