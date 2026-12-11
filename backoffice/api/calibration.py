@@ -20,6 +20,7 @@ from django.utils import timezone
 from network import calibration, periods
 from network.graph_builder import VALID_EDGE_WEIGHT_STRATEGIES
 from network.management.commands.calibrate import GRAPH_OPTIONS, default_jobs
+from network.robustness import SINGLE_TIES_RULES
 from runner import tasks
 from runner.tmp_dir import exports_root
 from webapp.models import Calibration, CalibrationRun
@@ -294,6 +295,11 @@ def _network_arguments(network: Any) -> list[str]:
         if not isinstance(model, str) or model not in ("configuration", "reciprocal"):
             raise ValueError("Unknown robustness null model.")
         arguments += ["--robustness-null-model", network["robustness_null_model"]]
+    if network.get("backbone_single_ties") not in (None, ""):
+        rule = network["backbone_single_ties"]
+        if not isinstance(rule, str) or rule not in SINGLE_TIES_RULES:
+            raise ValueError("Unknown rule for the backbone's single ties.")
+        arguments += ["--backbone-single-ties", rule]
     for key, (flag, kind, low, high) in _NETWORK_NUMBERS.items():
         value = network.get(key)
         if value in (None, ""):

@@ -55,6 +55,7 @@ leiden_fine_resolution = 0.05
 mcl_inflation = 2.0
 spreading_runs = 200
 diffusion_window = 30
+backbone_single_ties = "keep"
 
 [layouts]
 layouts_2d = ["FA2", "CIRCULAR", "KAMADA_KAWAI", "COMMUNITY_SHELL", "TSNE", "UMAP", "HYPERBOLIC"]

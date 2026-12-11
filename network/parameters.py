@@ -680,6 +680,22 @@ def _token_parameters(instance: Any, *, skip: tuple[str, ...] = ()) -> list[str]
     return parts
 
 
+def _single_ties_row(opts: Any) -> Row:
+    """The backbone's rule for a tie one of whose ends has no other tie in that direction."""
+    tested = getattr(opts, "backbone_single_ties", "keep") == "test"
+    return (
+        "Backbone: single ties",
+        "tested at the other end" if tested else "always kept",
+        _code("--backbone-single-ties"),
+        "A tie of a channel that cites, or is cited by, one channel only is kept only if it passes the test at "
+        "its other end: the rule of Serrano et al. (2009)."
+        if tested
+        else "A tie of a channel that cites, or is cited by, one channel only is kept whatever its other end says, "
+        "so that the filter cuts no channel off: Pulpit's own rule, where Serrano et al. (2009) test it at the "
+        "other end.",
+    )
+
+
 def _measure_rows(opts: Any, facts: RunFacts) -> list[Row]:
     rows: list[Row] = []
     for inst in opts.measure_instances:
@@ -832,6 +848,8 @@ def _community_rows(opts: Any, facts: RunFacts) -> list[Row]:
             "edges significant at α; label-group partitions, measures and layout stay on the full graph.",
         )
     )
+    if alpha:
+        rows.append(_single_ties_row(opts))
     return rows
 
 
@@ -1163,6 +1181,7 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                         _code("--robustness-alpha"),
                         "Disparity-filter threshold applied before the attacks (0 = the full graph).",
                     ),
+                    *([_single_ties_row(opts)] if alpha else []),
                     (
                         "Attack strategies",
                         format_value(list(opts.robustness_strategies)),

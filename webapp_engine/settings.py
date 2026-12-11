@@ -509,6 +509,8 @@ SA_MRQAP_PERMUTATIONS = _structural.computation.mrqap_permutations
 # Worker processes of an analysis (0 = half the processors, eight at most). One under the test runner: a
 # worker is a process of its own and does not see the tests' in-memory database.
 SA_JOBS = 1 if TESTING else _structural.computation.jobs
+# The backbone's rule for a tie one of whose ends has no other in that direction: "keep" or "test".
+SA_BACKBONE_SINGLE_TIES = getattr(_structural.computation, "backbone_single_ties", "keep") or "keep"
 SA_DYADIC_EXPORT = _structural.outputs.dyadic_export
 SA_CONSENSUS_MATRIX = _structural.outputs.consensus_matrix
 # CPM resolution moved into the per-instance community-strategy tokens (v0.25).

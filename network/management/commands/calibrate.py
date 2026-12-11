@@ -19,7 +19,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connections
 from django.utils import timezone
 
-from network import calibration, graph_builder, periods
+from network import calibration, graph_builder, periods, robustness
 from network.graph_builder import VALID_EDGE_WEIGHT_STRATEGIES
 from network.management.commands import structural_analysis
 from runner.control import sigterm_exits
@@ -49,6 +49,7 @@ GRAPH_OPTIONS: dict[str, str | None] = {
     "environment_depth": "SA_ENVIRONMENT_DEPTH",
     "community_backbone_alpha": "SA_COMMUNITY_BACKBONE_ALPHA",
     "robustness_alpha": "SA_ROBUSTNESS_ALPHA",
+    "backbone_single_ties": "SA_BACKBONE_SINGLE_TIES",
     "robustness_null_model": "SA_ROBUSTNESS_NULL_MODEL",
     "robustness_null": "SA_ROBUSTNESS_NULL",
     "robustness_sample": "SA_ROBUSTNESS_SAMPLE",
@@ -84,6 +85,7 @@ def network_options(opts: "structural_analysis.ResolvedOptions") -> dict[str, An
         "environment_depth": opts.environment_depth,
         "community_backbone_alpha": opts.community_backbone_alpha,
         "robustness_alpha": opts.robustness_alpha,
+        "backbone_single_ties": opts.backbone_single_ties,
         "robustness_null_model": opts.robustness_null_model,
         "robustness_null": opts.robustness_null,
         "robustness_sample": opts.robustness_sample,
@@ -97,8 +99,9 @@ def network_signature(options: dict[str, Any]) -> tuple:
     or a calibration run's — whichever way each spells an option left at its default.
 
     Two runs with the same signature computed on the same networks, period by period: the scope, the edges,
-    the community backbone and the timeline. The robustness options are left out (they shape one check's
-    backbone, not the network), and the parameters of the near-copies and image copies count only when on.
+    the community backbone (its threshold and, when it is on, its rule for single ties) and the timeline. The
+    robustness options are left out (they shape one check's backbone, not the network), and the parameters of
+    the near-copies and image copies count only when on.
     """
 
     def text_list(value: Any, default: list[str]) -> tuple[str, ...]:
@@ -133,6 +136,10 @@ def network_signature(options: dict[str, Any]) -> tuple:
         bool(options.get("include_private")),
         int(options.get("environment_depth") or 0),
         float(options.get("community_backbone_alpha") or 0),
+        # An export made before the option existed kept every single tie.
+        (options.get("backbone_single_ties") or robustness.SINGLE_TIES_DEFAULT)
+        if float(options.get("community_backbone_alpha") or 0)
+        else None,
         step,
         (int(options.get("timeline_window") or 0) or None) if step != "none" else None,
     )
@@ -266,6 +273,12 @@ class Command(BaseCommand):
         )
         graph.add_argument("--robustness-alpha", dest="robustness_alpha", type=float, default=None, metavar="α")
         graph.add_argument(
+            "--backbone-single-ties",
+            dest="backbone_single_ties",
+            choices=list(robustness.SINGLE_TIES_RULES),
+            default=None,
+        )
+        graph.add_argument(
             "--robustness-null-model",
             dest="robustness_null_model",
             default=None,
@@ -333,6 +346,7 @@ class Command(BaseCommand):
                     graph,
                     community_backbone_alpha=opts.community_backbone_alpha,
                     robustness_alpha=opts.robustness_alpha,
+                    single_ties=opts.backbone_single_ties,
                 )
                 if graph is not None
                 else None
@@ -429,6 +443,7 @@ class Command(BaseCommand):
             graph,
             community_backbone_alpha=opts.community_backbone_alpha,
             robustness_alpha=opts.robustness_alpha,
+            single_ties=opts.backbone_single_ties,
         )
         for name, built in graphs.named().items():
             if name != "full":

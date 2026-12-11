@@ -1220,6 +1220,16 @@
                 <input type="number" name="robustness_alpha" id="robustness_alpha" placeholder="{{ ad.SA_ROBUSTNESS_ALPHA }}" value="{{ ad.SA_ROBUSTNESS_ALPHA }}" min="0" max="1" step="0.001">
               </div>
               <div class="ops-param">
+                <label for="backbone_single_ties">Single ties in the backbone
+                  <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                     title="What the filter does with a tie of a channel that cites, or is cited by, one channel only: there the test has nothing to compare the tie with. 'Always kept' never cuts a channel off (Pulpit's own rule). 'Tested at the other end' keeps the tie only if it is a strong one for the channel at its other end: the rule of the paper the filter comes from (Serrano et al. 2009), and a smaller backbone — slightly on a dense network, much on a sparse one. It applies to the community backbone too."></i>
+                </label>
+                <select name="backbone_single_ties" id="backbone_single_ties">
+                  <option value="keep" {% if ad.SA_BACKBONE_SINGLE_TIES != "test" %}selected{% endif %}>Always kept</option>
+                  <option value="test" {% if ad.SA_BACKBONE_SINGLE_TIES == "test" %}selected{% endif %}>Tested at the other end</option>
+                </select>
+              </div>
+              <div class="ops-param">
                 <label for="robustness_runs">Random runs
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
                      title="Number of independent random-failure runs averaged for the 'random' strategy. Default: 100."></i>
@@ -2433,6 +2443,7 @@ function showToast(msg, type) {
         setVal('robustness_runs',   opts.robustness_runs   != null ? opts.robustness_runs   : '');
         setVal('robustness_null',   opts.robustness_null   != null ? opts.robustness_null   : '');
         if (opts.robustness_null_model) setVal('robustness_null_model', opts.robustness_null_model);
+        if (opts.backbone_single_ties) setVal('backbone_single_ties', opts.backbone_single_ties);
         setVal('robustness_seed',   opts.robustness_seed   != null ? opts.robustness_seed   : '');
         setVal('robustness_sample', opts.robustness_sample != null ? opts.robustness_sample : '');
         setVal('robustness_alpha_grid', opts.robustness_alpha_grid != null ? opts.robustness_alpha_grid : '');

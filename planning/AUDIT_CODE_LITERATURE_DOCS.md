@@ -28,8 +28,9 @@ settled in the code or in the docs, this is what was done:
   - B11: only a channel's earliest forward of an origin counts, so a period can show a tie the full range lacks
     (now said). Pairing any two forwards within the window would make the layer monotone and catch re-shares in
     step after an earlier solitary share; it changes the definition of an event.
-  - B16: the backbone keeps a tie with a degree-1 end (now marked as Pulpit's variant). Serrano's rule gives a
-    backbone several times smaller and would change every robustness and backbone-detection result.
+  - B16: settled. `--backbone-single-ties test` applies Serrano's rule; the default keeps the tie. On the
+    corpus the two backbones differ by 24 ties of 1,150 (not the several-fold gap of sparse synthetic graphs)
+    and the robustness battery reads the same on both.
   - B21: an edge's raw counts are per type, so one re-post can count under two (now said). Counting each
     re-post once on the edge needs the same dedupe in `dyads.citation_events`, whose per-pair counts must equal
     the edge's.

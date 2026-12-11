@@ -15,8 +15,10 @@ against; their incident edge gets ``α = 0`` from that side and is kept by
 convention: discarding the only incident edge of a node would isolate it from
 the network entirely.  This is Pulpit's own variant, not the paper's rule:
 Serrano et al. (2009, footnote 1) keep such an edge only when it passes the test
-at its *other* end, which gives a smaller backbone (several times smaller on a
-sparse graph, where many nodes have a single edge in one direction).
+at its *other* end, which gives a smaller backbone: by 2% of its ties on a real
+corpus of 388 channels, several times smaller on a sparse graph where most nodes
+have a single edge in one direction.  ``single_ties="test"`` applies the paper's
+rule (``--backbone-single-ties test``).
 
 When **every edge carries the same weight** (``--edge-weight-strategy NONE``,
 or a ``TOTAL`` graph whose ties are all single citations) the filter carries no
@@ -48,6 +50,18 @@ logger = logging.getLogger(__name__)
 # cannot hide a uniform graph.
 UNIFORM_WEIGHT_REL_TOL = 1e-9
 UNIFORM_WEIGHT_ABS_TOL = 1e-12
+
+#: What becomes of a tie one of whose ends has no other tie in that direction — a channel that cites, or is
+#: cited by, one channel only: there the test has nothing to compare the tie with.
+#: ``keep``: the tie is kept whatever the other end says. No channel the data tie to the network is cut off;
+#: the backbone is the larger for it — by 2% of its ties on a real corpus of 388 channels (1,150 against
+#: 1,126 of 7,734), by several times on a sparse graph where most ties hang from a channel with no other.
+#: ``test``: the rule of Serrano et al. (2009, footnote 1) — the tie is kept only if it passes the test at its
+#: other end; unconditionally only when neither end has another tie to compare it with.
+SINGLE_TIES_KEEP = "keep"
+SINGLE_TIES_TEST = "test"
+SINGLE_TIES_RULES: tuple[str, ...] = (SINGLE_TIES_KEEP, SINGLE_TIES_TEST)
+SINGLE_TIES_DEFAULT = SINGLE_TIES_KEEP
 
 _SOURCE = "network/robustness/disparity_filter.py"
 
@@ -84,14 +98,17 @@ def disparity_filter(
     G: nx.DiGraph,
     alpha: float = 0.05,
     weight: str = "weight",
+    single_ties: str = SINGLE_TIES_DEFAULT,
 ) -> nx.DiGraph:
     """Return the directed backbone of *G* per Serrano et al. 2009.
 
     An edge ``(u, v)`` is kept when ``min(α_in, α_out) < alpha``, where α_in is
     the significance against ``v``'s incoming-edge distribution and α_out the
-    significance against ``u``'s outgoing-edge distribution.  Edges incident on
-    a node with a single edge in the relevant direction get ``α = 0`` (kept)
-    from that side.
+    significance against ``u``'s outgoing-edge distribution.  ``single_ties``
+    (:data:`SINGLE_TIES_RULES`) says what a side with a single edge in the
+    relevant direction is worth: ``α = 0`` (the edge is kept) under ``keep``,
+    Pulpit's own default; nothing under ``test``, the paper's rule, where the
+    edge must pass at its other end.
 
     ``alpha`` must lie in ``(0, 1]``.  Node attributes are preserved; isolated
     nodes that result from the filtering are kept so the backbone shares the
@@ -103,6 +120,8 @@ def disparity_filter(
     """
     if not (0 < alpha <= 1):
         raise ValueError(f"alpha must be in (0, 1]; got {alpha!r}")
+    if single_ties not in SINGLE_TIES_RULES:
+        raise ValueError(f"single_ties must be one of {SINGLE_TIES_RULES}; got {single_ties!r}")
 
     if has_uniform_weights(G, weight=weight):
         logger.warning(
@@ -116,7 +135,7 @@ def disparity_filter(
 
     backbone = G.__class__()
     backbone.add_nodes_from(G.nodes(data=True))
-    for (u, v), (a_in, a_out) in compute_alpha_values(G, weight=weight).items():
+    for (u, v), (a_in, a_out) in compute_alpha_values(G, weight=weight, single_ties=single_ties).items():
         if min(a_in, a_out) < alpha:
             backbone.add_edge(u, v, **G.edges[u, v])
     return backbone
@@ -146,14 +165,19 @@ def has_uniform_weights(G: nx.DiGraph, weight: str = "weight") -> bool:
 def compute_alpha_values(
     G: nx.DiGraph,
     weight: str = "weight",
+    single_ties: str = SINGLE_TIES_DEFAULT,
 ) -> dict[tuple[Any, Any], tuple[float, float]]:
     """Per-edge ``{(u, v): (alpha_in, alpha_out)}`` disparity scores.
 
     ``alpha_in`` tests the edge against ``v``'s incoming-weight distribution;
     ``alpha_out`` tests it against ``u``'s outgoing-weight distribution.
-    Either side returns ``0.0`` when the corresponding node has a single edge
-    in that direction (no statistical test possible — kept by convention).
+    A side whose node has a single edge in that direction has no test to make.
+    Under ``single_ties="keep"`` it returns ``0.0`` (the edge is kept by
+    convention); under ``"test"`` it returns ``1.0`` — the edge then stands or
+    falls by its other side — unless neither side can be tested, where both
+    return ``0.0``: an edge that is the only one of both its ends is kept.
     """
+    keep_single = single_ties == SINGLE_TIES_KEEP
     out_degree = dict(G.out_degree())
     in_degree = dict(G.in_degree())
     out_strength = dict(G.out_degree(weight=weight))
@@ -164,18 +188,27 @@ def compute_alpha_values(
         w = data.get(weight, 0.0)
 
         k_out, s_out = out_degree[u], out_strength[u]
-        if k_out <= 1 or s_out <= 0:
+        out_untested = k_out <= 1 or s_out <= 0
+        if out_untested:
             a_out = 0.0
         else:
             p = w / s_out
             a_out = (1.0 - p) ** (k_out - 1) if p < 1.0 else 0.0
 
         k_in, s_in = in_degree[v], in_strength[v]
-        if k_in <= 1 or s_in <= 0:
+        in_untested = k_in <= 1 or s_in <= 0
+        if in_untested:
             a_in = 0.0
         else:
             q = w / s_in
             a_in = (1.0 - q) ** (k_in - 1) if q < 1.0 else 0.0
+
+        if not keep_single and out_untested != in_untested:
+            # One side has nothing to compare the edge with: it decides nothing, and the other side does.
+            if out_untested:
+                a_out = 1.0
+            else:
+                a_in = 1.0
 
         result[(u, v)] = (a_in, a_out)
     return result

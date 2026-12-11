@@ -48,7 +48,12 @@ from network.robustness.attacks import (
     removal_order,
     strategy_label,
 )
-from network.robustness.disparity_filter import disparity_filter, has_uniform_weights
+from network.robustness.disparity_filter import (
+    SINGLE_TIES_DEFAULT,
+    SINGLE_TIES_RULES,
+    disparity_filter,
+    has_uniform_weights,
+)
 from network.robustness.metrics import (
     CRITICAL_DROP_TO,
     EFFICIENCY_GRID_POINTS,
@@ -122,6 +127,9 @@ class RobustnessConfig:
                         backbone-sensitivity sweep (R per strategy×metric at
                         each α, no null/efficiency/modular); ``0`` in the list
                         means the full graph.  ``None`` skips the sweep.
+    ``single_ties``     the backbone's rule for a tie one of whose ends has no
+                        other in that direction: ``"keep"`` it always, or
+                        ``"test"`` it at its other end (Serrano et al.'s rule)
     """
 
     alpha: float | None = 0.05
@@ -133,8 +141,11 @@ class RobustnessConfig:
     reach_sample: int = 500
     n_rewire_swaps: int | None = field(default=None)
     alpha_grid: list[float] | None = None
+    single_ties: str = SINGLE_TIES_DEFAULT
 
     def __post_init__(self) -> None:
+        if self.single_ties not in SINGLE_TIES_RULES:
+            raise ValueError(f"single_ties must be one of {SINGLE_TIES_RULES}; got {self.single_ties!r}")
         if self.n_random_runs < 1:
             raise ValueError(f"n_random_runs must be >= 1; got {self.n_random_runs}")
         if self.n_null < 0:
@@ -299,7 +310,7 @@ class Battery:
         filtered = False
         filter_skipped: str | None = None
         if config.alpha is not None and 0 < config.alpha < 1:
-            backbone = disparity_filter(G, alpha=config.alpha)
+            backbone = disparity_filter(G, alpha=config.alpha, single_ties=config.single_ties)
             # On uniform weights the disparity test is uninformative and disparity_filter returns the
             # full graph (logging a warning) — record the skip rather than claim a backbone.
             if has_uniform_weights(G):
@@ -542,7 +553,7 @@ class Battery:
             for a in config.alpha_grid:
                 progress(f"alpha-grid/{a}")
                 if 0 < a < 1:
-                    bb = disparity_filter(G, alpha=a)
+                    bb = disparity_filter(G, alpha=a, single_ties=config.single_ties)
                 else:
                     bb = G
                 row: dict[str, Any] = {
@@ -569,6 +580,7 @@ class Battery:
                 "reach_sample": config.reach_sample,
                 "n_rewire_swaps": config.n_rewire_swaps,
                 "alpha_grid": list(config.alpha_grid) if config.alpha_grid else None,
+                "single_ties": config.single_ties,
             },
             "graph": {
                 "n": G.number_of_nodes(),
@@ -578,6 +590,7 @@ class Battery:
                 "backbone_m": backbone.number_of_edges(),
                 "filtered": filtered,
                 "filter_skipped": filter_skipped,
+                "single_ties": config.single_ties,
             },
             "efficiency": {"baseline": baseline_eff, "fractions": eff_fractions, "curves": eff_curves},
             "strategies": strategy_results,

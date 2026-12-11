@@ -3943,6 +3943,30 @@ class ParametersDocumentTests(TestCase):
         self.assertEqual(text.count("| HITS maximum iterations |"), 1)
         self.assertIn("| HITSHUB, HITSAUTH | HITS maximum iterations | 100 |", text)
 
+    def test_backbone_single_ties_is_resolved_and_listed(self) -> None:
+        from network.parameters import render_parameters_markdown
+
+        opts = self._resolve("--measures", "PAGERANK", "--robustness")
+        self.assertEqual(opts.backbone_single_ties, "keep")
+        self.assertEqual(self._robustness_config(opts).single_ties, "keep")
+        text = render_parameters_markdown(opts, fixed={}, versions=[])
+        self.assertIn("| Backbone: single ties | always kept | `--backbone-single-ties` |", text)
+        opts = self._resolve("--measures", "PAGERANK", "--robustness", "--backbone-single-ties", "test")
+        self.assertEqual(opts.backbone_single_ties, "test")
+        self.assertEqual(opts.to_options_dict()["backbone_single_ties"], "test")
+        self.assertEqual(self._robustness_config(opts).single_ties, "test")
+        text = render_parameters_markdown(opts, fixed={}, versions=[])
+        self.assertIn("| Backbone: single ties | tested at the other end | `--backbone-single-ties` |", text)
+        # Without a backbone there is no rule to report.
+        off = self._resolve("--measures", "PAGERANK", "--robustness", "--robustness-alpha", "0")
+        self.assertNotIn("Backbone: single ties", render_parameters_markdown(off, fixed={}, versions=[]))
+
+    @staticmethod
+    def _robustness_config(opts: Any) -> Any:
+        from network.management.commands.structural_analysis import Command
+
+        return Command._robustness_config(opts)
+
     def test_vacancy_lost_channels_is_resolved_and_listed(self) -> None:
         from network.parameters import render_parameters_markdown
 
@@ -9577,3 +9601,105 @@ class CommunityShellLayoutTests(TestCase):
         self.assertLess(radius["mid"], radius["big"])
         # The channel without a community is the smallest group: a single channel, at the centre.
         self.assertAlmostEqual(math.hypot(*positions["unassigned"]), 0.0)
+
+
+class BackboneSingleTiesTests(TestCase):
+    """A tie one of whose ends has no other tie in that direction: kept whatever the other end says (Pulpit's
+    own rule, the default), or kept only if it passes there (Serrano, Boguñá & Vespignani 2009, footnote 1)."""
+
+    @staticmethod
+    def _graph() -> nx.DiGraph:
+        graph = nx.DiGraph()
+        # "hub" is cited by five channels: heavily by "fan", lightly by four others that cite nobody else.
+        graph.add_edge("fan", "hub", weight=50.0)
+        graph.add_edge("fan", "other", weight=1.0)
+        for i in range(4):
+            graph.add_edge(f"once{i}", "hub", weight=1.0)
+        # Two channels whose only tie is to each other's side: nothing to compare it with at either end.
+        graph.add_edge("alone", "pair", weight=3.0)
+        return graph
+
+    def test_keep_keeps_every_tie_of_a_channel_with_one_tie(self) -> None:
+        from network.robustness import disparity_filter
+
+        backbone = disparity_filter(self._graph(), alpha=0.05)
+        for i in range(4):
+            self.assertTrue(backbone.has_edge(f"once{i}", "hub"))
+        self.assertTrue(backbone.has_edge("alone", "pair"))
+
+    def test_test_asks_the_other_end(self) -> None:
+        from network.robustness import SINGLE_TIES_TEST, compute_alpha_values, disparity_filter
+
+        graph = self._graph()
+        backbone = disparity_filter(graph, alpha=0.05, single_ties=SINGLE_TIES_TEST)
+        # The four light ties have nothing to say at their own end, and at the hub's each carries 1/54 of what
+        # it receives among five ties: α = (1 − 1/54)⁴ ≈ 0.93. They go.
+        alphas = compute_alpha_values(graph, single_ties=SINGLE_TIES_TEST)
+        self.assertEqual(alphas[("once0", "hub")][1], 1.0)  # its own, untested end decides nothing
+        self.assertAlmostEqual(alphas[("once0", "hub")][0], (1 - 1 / 54) ** 4)
+        for i in range(4):
+            self.assertFalse(backbone.has_edge(f"once{i}", "hub"))
+        # The heavy one passes at both ends, and a tie that is the only one of both its ends is kept.
+        self.assertTrue(backbone.has_edge("fan", "hub"))
+        self.assertTrue(backbone.has_edge("alone", "pair"))
+        self.assertEqual(alphas[("alone", "pair")], (0.0, 0.0))
+        # "other" is cited once: the tie is judged at fan's end, where it is 1 of 51 among two ties.
+        self.assertFalse(backbone.has_edge("fan", "other"))
+        self.assertEqual(set(backbone.nodes()), set(graph.nodes()))  # no node is dropped, only ties
+
+    def test_the_rules_agree_where_every_end_has_several_ties(self) -> None:
+        from network.robustness import SINGLE_TIES_TEST, disparity_filter
+
+        import numpy as np
+
+        rng = np.random.default_rng(5)
+        graph = nx.complete_graph(12, create_using=nx.DiGraph)
+        for u, v in graph.edges():
+            graph[u][v]["weight"] = float(rng.pareto(1.2) + 0.1)
+        keep = disparity_filter(graph, alpha=0.2)
+        test = disparity_filter(graph, alpha=0.2, single_ties=SINGLE_TIES_TEST)
+        self.assertEqual(set(keep.edges()), set(test.edges()))
+        self.assertLess(keep.number_of_edges(), graph.number_of_edges())
+
+    def test_an_unknown_rule_is_refused(self) -> None:
+        from network.robustness import RobustnessConfig, disparity_filter
+
+        with self.assertRaises(ValueError):
+            disparity_filter(self._graph(), alpha=0.05, single_ties="drop")
+        with self.assertRaises(ValueError):
+            RobustnessConfig(single_ties="drop")
+
+
+class SummaryRecordsEveryOptionTests(TestCase):
+    """summary.json is what ``calibrate --like-export`` and the Analysis page read a run's options from: an
+    option the command resolves and the summary leaves out is read back as the default, whatever the run used."""
+
+    def test_every_resolved_option_is_recorded(self) -> None:
+        import io
+        import json
+        import tempfile
+
+        from django.core.management.base import OutputWrapper
+
+        from network import exporter
+        from network.management.commands.structural_analysis import Command
+
+        command = Command()
+        command.stdout = OutputWrapper(io.StringIO())
+        parser = command.create_parser("manage.py", "structural_analysis")
+        argv = ["--measures", "PAGERANK", "--robustness", "--backbone-single-ties", "test", "--vacancy-lost-channels"]
+        options = vars(parser.parse_args(argv))
+        resolved = command._resolve_options(dict(options)).to_options_dict()
+        options.update(resolved)
+        with tempfile.TemporaryDirectory() as root:
+            exporter.write_summary_json(root, "study", options, 3, 2)
+            with open(f"{root}/summary.json") as handle:
+                recorded = json.load(handle)["options"]
+        self.assertEqual(recorded["backbone_single_ties"], "test")
+        self.assertIs(recorded["vacancy_lost_channels"], True)
+        # Everything the command resolves is in the summary, bar what only shapes the pages or the run itself.
+        left_out = set(resolved) - set(recorded)
+        self.assertEqual(left_out - self.NOT_RECORDED, set(), sorted(left_out - self.NOT_RECORDED))
+
+    #: Resolved options the summary does not carry: presentation, and what never changes a result.
+    NOT_RECORDED = frozenset({"community_palette", "community_palette_reversed", "dead_leaves_color"})

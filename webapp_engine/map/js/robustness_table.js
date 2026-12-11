@@ -147,7 +147,8 @@ function _renderScope(payload, meta) {
     var extra = [];
     if (g.filtered) {
         extra.push("The attacks run on its backbone, the " + fmtInt(g.backbone_n) + " channels and " + fmtInt(g.backbone_m) +
-            " ties the disparity filter keeps at α = " + c.alpha + ".");
+            " ties the disparity filter keeps at α = " + c.alpha +
+            (g.single_ties === "test" ? ", a tie of a channel with no other tested at its other end" : "") + ".");
     } else if (g.filter_skipped === "uniform_weights") {
         extra.push("Every tie weighs the same, so no backbone was extracted: the attacks run on the whole network.");
     } else {

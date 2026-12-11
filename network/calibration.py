@@ -57,7 +57,7 @@ from typing import Any
 from network import community, community_stats, label_mixing, network_nulls
 from network.robustness import null_model
 from network.robustness.attacks import parse_strategy
-from network.robustness.disparity_filter import disparity_filter, has_uniform_weights
+from network.robustness.disparity_filter import SINGLE_TIES_DEFAULT, disparity_filter, has_uniform_weights
 from network.robustness.null_model import empirical_p, rewire_profile_preserving, z_score
 from network.robustness.runner import strategy_r_indices
 from network.utils import DEAD_LEAVES_KEY, citation_count, dead_leaf_ids
@@ -592,17 +592,23 @@ class Graphs:
 
     @classmethod
     def build(
-        cls, graph: nx.DiGraph, *, community_backbone_alpha: float = 0.0, robustness_alpha: float | None = 0.05
+        cls,
+        graph: nx.DiGraph,
+        *,
+        community_backbone_alpha: float = 0.0,
+        robustness_alpha: float | None = 0.05,
+        single_ties: str = SINGLE_TIES_DEFAULT,
     ) -> "Graphs":
         """From ``build_graph``'s graph: the detection graph is its disparity-filter backbone when
         ``community_backbone_alpha`` is set, the robustness one when ``robustness_alpha`` is in (0, 1) — neither
-        when every tie weighs the same, as in an analysis."""
+        when every tie weighs the same, as in an analysis. ``single_ties`` is the backbone's rule for a tie one
+        of whose ends has no other (``--backbone-single-ties``)."""
         uniform = has_uniform_weights(graph)
         full = _light(graph)
 
         def filtered(alpha: float | None) -> nx.DiGraph:
             if alpha and 0 < alpha < 1 and not uniform:
-                return _light(disparity_filter(graph, alpha=alpha))
+                return _light(disparity_filter(graph, alpha=alpha, single_ties=single_ties))
             return full
 
         detection = filtered(community_backbone_alpha)

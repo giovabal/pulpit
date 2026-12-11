@@ -786,6 +786,10 @@ class RunTaskViewTests(TestCase):
         # An unchecked box must beat the on-by-default option.
         self.assertIn("--no-audience", _build_args("structural_analysis", FakePost()))
 
+    def test_structural_backbone_single_ties_flag(self):
+        args = _build_args("structural_analysis", FakePost({"backbone_single_ties": "test"}))
+        self.assertEqual(args[args.index("--backbone-single-ties") + 1], "test")
+
     def test_structural_vacancy_lost_channels_flag(self):
         self.assertIn(
             "--vacancy-lost-channels", _build_args("structural_analysis", FakePost({"vacancy_lost_channels": "on"}))

@@ -542,6 +542,8 @@ class ResolvedOptions:
     robustness_runs: int = 100
     robustness_null: int = 20
     robustness_null_model: str = "configuration"
+    #: The backbone's rule for a tie one of whose ends has no other in that direction (both backbones).
+    backbone_single_ties: str = robustness.SINGLE_TIES_DEFAULT
     robustness_seed: int = 42
     robustness_sample: int = 500
     robustness_alpha_grid: list[float] = field(default_factory=list)
@@ -685,6 +687,7 @@ class ResolvedOptions:
             "robustness_runs": self.robustness_runs,
             "robustness_null": self.robustness_null,
             "robustness_null_model": self.robustness_null_model,
+            "backbone_single_ties": self.backbone_single_ties,
             "robustness_seed": self.robustness_seed,
             "robustness_sample": self.robustness_sample,
             "robustness_alpha_grid": ",".join(str(a) for a in self.robustness_alpha_grid)
@@ -1507,6 +1510,20 @@ class Command(BaseCommand):
             help=("Source-sample size for the R_reach metric on graphs larger than this many nodes. Default: 500."),
         )
         parser.add_argument(
+            "--backbone-single-ties",
+            dest="backbone_single_ties",
+            choices=list(robustness.SINGLE_TIES_RULES),
+            default=None,
+            help=(
+                "What the disparity-filter backbone (--robustness-alpha, --community-backbone-alpha) does with a "
+                "tie one of whose ends has no other tie in that direction — a channel that cites, or is cited by, "
+                "one channel only —, where the test has nothing to compare it with. 'keep' (default) keeps it "
+                "whatever the other end says, so no channel is cut off; 'test' keeps it only if it passes the "
+                "test at its other end, the rule of Serrano, Boguñá & Vespignani (2009), which gives a smaller "
+                "backbone (much smaller on a sparse network). Default: [computation].backbone_single_ties."
+            ),
+        )
+        parser.add_argument(
             "--robustness-null-model",
             dest="robustness_null_model",
             choices=["configuration", "reciprocal"],
@@ -1752,6 +1769,7 @@ class Command(BaseCommand):
             seed=opts.robustness_seed,
             reach_sample=opts.robustness_sample,
             alpha_grid=list(opts.robustness_alpha_grid) or None,
+            single_ties=opts.backbone_single_ties,
         )
 
     @staticmethod
@@ -2001,7 +2019,9 @@ class Command(BaseCommand):
         self.stdout.write("Calculate communities")
         self.stdout.flush()
         if backbone_alpha and communities_strategy:
-            detection_graph = disparity_filter(graph, backbone_alpha)
+            detection_graph = disparity_filter(
+                graph, backbone_alpha, single_ties=options.get("backbone_single_ties") or robustness.SINGLE_TIES_DEFAULT
+            )
             detect_on = detection_graph
             if has_uniform_weights(graph):
                 self.stdout.write(
@@ -2547,7 +2567,9 @@ class Command(BaseCommand):
             if period_graph is None:
                 continue
             if opts.community_backbone_alpha:
-                period_graph = disparity_filter(period_graph, opts.community_backbone_alpha)
+                period_graph = disparity_filter(
+                    period_graph, opts.community_backbone_alpha, single_ties=opts.backbone_single_ties
+                )
             period_graphs[period.key] = period_graph
         self.stdout.write(f"- {len(period_graphs)} usable period slices ({', '.join(period_graphs)})")
         temporal_results: dict[str, tuple] = {}
@@ -2616,7 +2638,9 @@ class Command(BaseCommand):
             if period_graph is None:
                 continue
             if opts.robustness_alpha and 0 < opts.robustness_alpha < 1:
-                period_graph = disparity_filter(period_graph, opts.robustness_alpha)
+                period_graph = disparity_filter(
+                    period_graph, opts.robustness_alpha, single_ties=opts.backbone_single_ties
+                )
             period_graphs[period.key] = period_graph
 
         # A vacancy recorded without a date closes the day after its last stored message, as in the vacancy
@@ -2894,6 +2918,7 @@ class Command(BaseCommand):
                         null_model=robustness_null_model,
                         seed=robustness_seed,
                         reach_sample=robustness_sample,
+                        single_ties=options.get("backbone_single_ties") or robustness.SINGLE_TIES_DEFAULT,
                         # The α-grid and ban-replay are global-only diagnostics; per-year
                         # panels stay lean (the grid would multiply per-year cost by |grid|).
                     ),
@@ -3355,6 +3380,8 @@ class Command(BaseCommand):
             robustness_runs=_o("robustness_runs", 100),
             robustness_null=_o("robustness_null", 20),
             robustness_null_model=_o("robustness_null_model", "configuration"),
+            backbone_single_ties=_o("backbone_single_ties", None)
+            or getattr(settings, "SA_BACKBONE_SINGLE_TIES", robustness.SINGLE_TIES_DEFAULT),
             robustness_seed=_o("robustness_seed", 42),
             robustness_sample=_o("robustness_sample", 500),
             robustness_alpha_grid=robustness_alpha_grid,

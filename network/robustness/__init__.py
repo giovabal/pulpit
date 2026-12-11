@@ -12,6 +12,10 @@ from network.robustness.attacks import (
 )
 from network.robustness.disparity_filter import (
     FIXED_PARAMETERS as _DISPARITY_FIXED,
+    SINGLE_TIES_DEFAULT,
+    SINGLE_TIES_KEEP,
+    SINGLE_TIES_RULES,
+    SINGLE_TIES_TEST,
     compute_alpha_values,
     disparity_filter,
     has_uniform_weights,
@@ -70,6 +74,10 @@ __all__ = [
     "ban_wave_rows",
     "bh_adjust",
     "component_sizes",
+    "SINGLE_TIES_DEFAULT",
+    "SINGLE_TIES_KEEP",
+    "SINGLE_TIES_RULES",
+    "SINGLE_TIES_TEST",
     "compute_alpha_values",
     "critical_threshold",
     "disparity_filter",

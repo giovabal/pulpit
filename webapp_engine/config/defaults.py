@@ -157,6 +157,10 @@ STRUCTURAL_DEFAULTS: dict = {
         # Worker processes the run's independent computations are handed to (--jobs). 0 = left to
         # Pulpit: half the processors, eight at most. It changes the time a run takes, never its results.
         "jobs": 0,
+        # The backbone (--robustness-alpha, --community-backbone-alpha): what becomes of a tie one of whose ends
+        # has no other tie in that direction. "keep" = always kept (Pulpit's own rule); "test" = kept only if it
+        # passes the test at its other end (Serrano et al. 2009), a smaller backbone.
+        "backbone_single_ties": "keep",
         # Event impact: weeks on each side of an event's week.
         "event_window_weeks": 26,
         # The saved calibration (Manage → Calibration) the form starts on, by name; "" = Pulpit's own values.

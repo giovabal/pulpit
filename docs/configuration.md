@@ -235,6 +235,7 @@ Edge direction is fixed: a forward of Y's content by X produces an X→Y edge (c
 | `computation.calibration` | The saved calibration (Manage → Calibration) the Structural Analysis form starts on, by name: the values of the parameters a [calibration](calibration.md#saved-calibrations) checks. Empty = Pulpit's own values. The command line names one with `--calibration`. | `""` |
 | `computation.mrqap_permutations` | MRQAP: channel relabellings per predictor behind each dyadic-regression p-value (the smallest p is 1/(N+1)); `0` = coefficients only. | `1000` |
 | `computation.jobs` | Worker processes a structural analysis spreads its work over (`--jobs`). `0` = left to Pulpit: half the processors, eight at most. It changes how long a run takes, never its results ([Workflow § Other useful analysis options](workflow.md#other-useful-analysis-options)). | `0` |
+| `computation.backbone_single_ties` | What the disparity-filter backbone (`--robustness-alpha`, `--community-backbone-alpha`) does with a tie of a channel that has no other in that direction (`--backbone-single-ties`; panel *Single ties in the backbone*): `keep` it always, or `test` it at its other end, the rule of Serrano et al. (2009). See [Robustness analysis](robustness-analysis.md) | `"keep"` |
 
 ## `[interest]`
 

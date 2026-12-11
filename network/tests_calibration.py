@@ -736,6 +736,14 @@ class CalibrateCommandTests(TestCase):
                 self.assertNotEqual(signature({**summary["options"], **change}), signature(run.options), change)
             # The robustness backbone is one check's affair.
             self.assertEqual(signature({**summary["options"], "robustness_alpha": 0.5}), signature(run.options))
+            # The backbone's rule for single ties counts where the communities are detected on a backbone:
+            # without one it changes no network, and an export made before the option kept every such tie.
+            tested = {**summary["options"], "backbone_single_ties": "test"}
+            self.assertEqual(signature(tested), signature(run.options))
+            on_backbone = {**summary["options"], "community_backbone_alpha": 0.05}
+            self.assertNotEqual(signature({**on_backbone, "backbone_single_ties": "test"}), signature(on_backbone))
+            without_key = {k: v for k, v in on_backbone.items() if k != "backbone_single_ties"}
+            self.assertEqual(signature(without_key), signature({**on_backbone, "backbone_single_ties": "keep"}))
 
     def test_the_parameters_of_the_copies_can_be_given(self) -> None:
         text = self._run(
