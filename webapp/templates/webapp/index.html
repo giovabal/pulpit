@@ -30,7 +30,8 @@
     {% block extra_styles %}{% endblock extra_styles %}
   </head>
 
-  <body data-version-check-url="{% url 'version-check' %}">
+  {# The check's answer names the installed version and the browser keeps it for an hour: the version is in the address, so an answer kept from before an upgrade is never read after it. #}
+  <body data-version-check-url="{% url 'version-check' %}?v={{ APP_VERSION|urlencode }}">
     {% include "webapp/_skip_link.html" %}
     {% with url_name=request.resolver_match.url_name %}
     <nav class="topnav navbar navbar-expand-md" aria-label="Primary">

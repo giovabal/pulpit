@@ -451,22 +451,22 @@
     var $verBanner = document.getElementById("bo-version-banner");
     var $verText = document.getElementById("bo-version-banner-text");
 
-    // Reveal + populate the page-top banner for a status that signals an update.
-    // Shared by the once-a-day cached lookup (window.pulpitVersion, on load) and
-    // the explicit "Check for updates" card below, so a forced check that finds a
-    // newer release surfaces the banner immediately too.
-    function revealVersionBanner(status) {
-        if (!$verBanner || !status || !status.update_available) return;
-        if ($verText) {
+    // Show the page-top banner for a status that signals an update, and take it down for one that does
+    // not. Shared by the once-a-day cached lookup (window.pulpitVersion, on load) and the explicit "Check
+    // for updates" card below, whose fresh answer wins either way: a forced check that finds a newer
+    // release surfaces the banner at once, and one that finds none removes a banner an older answer left.
+    function showVersionBanner(status) {
+        if (!$verBanner || !status) return;
+        if (status.update_available && $verText) {
             $verText.textContent =
                 "Pulpit " + status.latest + " is available — you are running " + status.current + ".";
         }
-        $verBanner.classList.remove("d-none");
+        $verBanner.classList.toggle("d-none", !status.update_available);
     }
 
     if ($verBanner && window.pulpitVersion) {
         var $verDismiss = document.getElementById("bo-version-banner-dismiss");
-        window.pulpitVersion.ready.then(revealVersionBanner);
+        window.pulpitVersion.ready.then(showVersionBanner);
         if ($verDismiss) {
             $verDismiss.addEventListener("click", function() {
                 window.pulpitVersion.dismiss();
@@ -496,6 +496,9 @@
                 "are unavailable for this deployment. Try again shortly.";
             return;
         }
+        // The answer of this moment: the banner and the attention dots follow it, whatever they showed.
+        showVersionBanner(data);
+        if (window.pulpitVersion) window.pulpitVersion.update(data);
         if (!data.update_available) {
             $updateResultSum.textContent = "You are running the latest version (" + data.current + ").";
             return;
@@ -513,7 +516,6 @@
             link.textContent = "View on GitHub";
             $updateResultSum.append(link);
         }
-        revealVersionBanner(data);
     }
 
     function checkUpdates() {

@@ -153,6 +153,15 @@ class BackofficePageTests(TestCase):
     def test_domains_page(self):
         self._check("domains")
 
+    def test_the_version_check_is_asked_with_the_installed_version_in_its_address(self):
+        # The check's answer names the installed version and the browser keeps it for an hour: an answer kept
+        # from before an upgrade must not be read after it, so each version asks at an address of its own.
+        for version in ("0.24", "0.25dev"):
+            with override_settings(APP_VERSION=version):
+                page = self.client.get(reverse("backoffice:maintenance"))
+                self.assertContains(page, f'data-version-check-url="/version/check/?v={version}"')
+                self.assertContains(page, f'<span id="bo-update-current">{version}</span>')
+
     def test_calibration_page(self):
         self._check("calibration")
         resp = self.client.get("/manage/calibration/")

@@ -3,9 +3,9 @@
    fetchJsonOrNull helper and runs once every [data-update-dot] in the page
    shell (Manage button, Maintenance menu) has already been parsed.
 
-   Publishes window.pulpitVersion = { ready, dismiss } so the Maintenance page
-   (backoffice/.../maintenance.js) can reuse this single lookup for its banner
-   without fetching again. */
+   Publishes window.pulpitVersion = { ready, dismiss, update } so the Maintenance
+   page (backoffice/.../maintenance.js) can reuse this single lookup for its banner
+   without fetching again, and hand back the answer of its own forced check. */
 (function() {
     "use strict";
 
@@ -67,5 +67,13 @@
         return data;
     });
 
-    window.pulpitVersion = { ready: ready, dismiss: dismiss };
+    // A fresher answer than the one the page loaded with (the Maintenance page's forced check): the dots
+    // follow it, on or off.
+    function update(fresh) {
+        if (!fresh) return;
+        status = fresh;
+        refreshDots();
+    }
+
+    window.pulpitVersion = { ready: ready, dismiss: dismiss, update: update };
 })();

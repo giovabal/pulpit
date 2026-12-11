@@ -1733,7 +1733,9 @@ class VersionCheckView(View):
     Reads the day-cached upstream version (see :mod:`webapp.version_check`); the
     web UI polls this to toggle the "update available" dots and the Maintenance
     banner. A short ``Cache-Control`` keeps the browser from re-hitting it on
-    every navigation.
+    every navigation. The answer names the installed version, so the pages ask
+    with it in the address (``?v=<APP_VERSION>``, not read here): an answer the
+    browser kept from before an upgrade would say "you are running" the old one.
     """
 
     def get(self, request: HttpRequest) -> JsonResponse:
