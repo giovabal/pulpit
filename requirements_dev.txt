@@ -1,3 +1,4 @@
 ruff==0.17.6
 cssbeautifier==2.0.3
 jsbeautifier==2.0.3
+tblib==3.2.2

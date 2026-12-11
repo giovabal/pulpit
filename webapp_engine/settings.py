@@ -59,6 +59,8 @@ sys.unraisablehook = _drop_telethon_coroutine_teardown
 # Match the `test` subcommand precisely (argv[1]) so a stray "test" argument to
 # another command can't accidentally mute logging. Migration 0045 also reads this flag.
 TESTING = sys.argv[1:2] == ["test"]
+# Runs the test classes that start processes outside Django's parallel pool, whose processes cannot.
+TEST_RUNNER = "webapp_engine.test_runner.PulpitTestRunner"
 if TESTING:
     import logging
 

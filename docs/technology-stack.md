@@ -124,7 +124,7 @@ Only needed to change Pulpit's code, not to run it.
 - **ruff** lints and formats the Python code (`ruff.toml`: line length 120).
 - **jsbeautifier / cssbeautifier**, run through `python beautify.py`, keep the JavaScript and CSS in the house style.
 - **Node.js** (22.22 or a later 22, or 24.8 or newer) runs **ESLint** on the JavaScript and **html-validate** on the map pages (`webapp_engine/map/*.html`): `npm install` once, then `npm run lint`.
-- The tests use Django's test runner: `python manage.py test`.
+- The tests use Django's test runner: `python manage.py test`, or `python manage.py test --parallel auto` to spread them over the processors (about a minute on 8). **tblib** lets a test failing in a parallel run report its traceback. Django runs a parallel run's tests in processes that cannot start processes of their own, so the test classes that start worker processes carry the tag `starts_processes` and run in the main process once the others are done (`webapp_engine/test_runner.py`).
 
 ---
 

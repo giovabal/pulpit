@@ -12,13 +12,14 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase, override_settings
+from django.test import TestCase, override_settings, tag
 
 from network import calibration, community, label_mixing, parameters
 from network.management.commands import calibrate as calibrate_command
 from network.robustness import null_model
 from webapp.models import Calibration, CalibrationRun, Message
 from webapp.test_helpers import attribute, label_group, make_channel, make_label
+from webapp_engine.test_runner import STARTS_PROCESSES
 
 import networkx as nx
 import numpy as np
@@ -556,6 +557,14 @@ class CalibrateTests(TestCase):
         both = calibration.Graphs.build(graph, community_backbone_alpha=0.3, robustness_alpha=0.3)
         self.assertEqual(list(both.named()), ["full", "detection", "backbone"])
         self.assertLess(both.backbone.number_of_edges(), both.full.number_of_edges())
+
+
+@tag(STARTS_PROCESSES)
+class CalibrateInWorkersTests(TestCase):
+    """A calibration spread over worker processes (``jobs=2``): real processes, which a parallel test run starts
+    from its main process (``webapp_engine.test_runner``)."""
+
+    setUp = CalibrateTests.setUp
 
     def test_units_run_in_worker_processes(self) -> None:
         here = calibration.calibrate(self.graphs, checks="fits", effort="tiny", seed=9)

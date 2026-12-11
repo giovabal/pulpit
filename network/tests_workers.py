@@ -16,12 +16,13 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings, tag
 
 from network import community, label_mixing, workers
 from network.management.commands.structural_analysis import Command
 from webapp.models import LabelGroup, Message
 from webapp.test_helpers import make_channel, make_label
+from webapp_engine.test_runner import STARTS_PROCESSES
 
 
 def _swaps_per_edge() -> int:
@@ -180,6 +181,7 @@ class BehindTests(SimpleTestCase):
         self.assertEqual(done, ["computed here"])
 
 
+@tag(STARTS_PROCESSES)
 class RealWorkersTests(SimpleTestCase):
     """Two real worker processes. They are fresh interpreters: what they run is named, never sent."""
 
