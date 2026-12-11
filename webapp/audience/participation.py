@@ -66,7 +66,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "below",
         scope="audience",
         affects="Replies per account above which an account is hyperactive (MC = medcouple of the replies per "
-        "account, over the whole scope).",
+        "account, over the whole scope). No fence, and no hyperactive figure, when the quartiles coincide (three "
+        "accounts in four wrote the same number of replies): every account above that number would be one.",
         source=f"{_SOURCE}: ADJBOX_COEF, ADJBOX_A, ADJBOX_B",
         note="Hubert & Vandervieren (2008); Brys, Hubert & Struyf (2004); as used by Papakyriakopoulos et al. (2019).",
     ),
@@ -150,11 +151,19 @@ def medcouple(values: Sequence[float]) -> float:
 
 
 def adjusted_fences(values: Sequence[float]) -> dict:
-    """Hubert & Vandervieren (2008) adjusted-boxplot fences, with the quartiles and medcouple used."""
+    """Hubert & Vandervieren (2008) adjusted-boxplot fences, with the quartiles and medcouple used.
+
+    The fences are ``None`` when the quartiles coincide (at least half the values are one and the same, as when
+    three accounts in four wrote a single reply): the box has no height, every fence falls on it whatever the
+    skew, and "beyond the fence" would name every value that is not the common one. The rule is for a spread
+    the quartiles can read; it then tells nothing.
+    """
     x = np.asarray(values, dtype=float)
     q1, q3 = (float(q) for q in np.percentile(x, [25, 75]))
     iqr = q3 - q1
     mc = medcouple(x)
+    if iqr == 0:
+        return {"q1": q1, "q3": q3, "iqr": iqr, "medcouple": mc, "lower": None, "upper": None}
     if mc >= 0:
         low, high = q1 - ADJBOX_COEF * math.exp(ADJBOX_A * mc) * iqr, q3 + ADJBOX_COEF * math.exp(ADJBOX_B * mc) * iqr
     else:
@@ -229,16 +238,20 @@ def participation(scope: Scope | None = None) -> dict:
 
     hyperactive: set[int] = set()
     fences = adjusted_fences(counts) if counts else None
-    if fences is not None:
-        hyperactive = {sender for sender, n in per_account.items() if n > fences["upper"]}
+    fence = fences["upper"] if fences is not None else None
+    # Without a fence (no reply, or quartiles that coincide) the rule tells nothing: the figures are empty,
+    # not zero.
+    told = fence is not None
+    if told:
+        hyperactive = {sender for sender, n in per_account.items() if n > fence}
     hyper_replies = sum(per_account[s] for s in hyperactive)
     overall["hyperactive"] = {
-        "accounts": len(hyperactive),
-        "account_share": len(hyperactive) / len(counts) if counts else None,
-        "reply_share": hyper_replies / overall["replies"] if overall["replies"] else None,
+        "accounts": len(hyperactive) if told or not counts else None,
+        "account_share": len(hyperactive) / len(counts) if told and counts else None,
+        "reply_share": hyper_replies / overall["replies"] if told and overall["replies"] else None,
         "fences": fences,
         # Replies are counts: "more than the fence" reads as this many or more.
-        "min_replies": math.floor(fences["upper"]) + 1 if fences is not None else None,
+        "min_replies": math.floor(fence) + 1 if told else None,
     }
 
     channel_qs = scope_channels(scope)
@@ -265,7 +278,7 @@ def participation(scope: Scope | None = None) -> dict:
                 "effective_number": stats["effective_number"] if enough else None,
                 "hyperactive_reply_share": (
                     sum(n for s, n in accounts.items() if s in hyperactive) / stats["replies"]
-                    if stats["replies"]
+                    if told and stats["replies"]
                     else None
                 ),
             }

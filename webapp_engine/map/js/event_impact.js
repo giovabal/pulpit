@@ -170,7 +170,7 @@ function _effectsTable(event, idx) {
         tr.appendChild(_pCell(m.slope.p_placebo));
         tr.appendChild(_qCell(m.slope.q));
         var notes = [];
-        if (m.truncated) notes.push("window cut short by the start or the end of the data");
+        if (m.truncated) notes.push("window cut short by the start or the end of the data (its placebos are cut the same way)");
         if (m.placebo_coarse) notes.push("few placebo dates (" + m.placebos + ")");
         tr.appendChild(_el("td", "small text-muted", notes.join("; ")));
         tbody.appendChild(tr);

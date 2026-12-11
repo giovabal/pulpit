@@ -132,7 +132,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=SCORE_DECIMALS,
         scope="vacancy",
         affects="Every candidate score is rounded to this many decimals before ranking, so candidates equal at "
-        "this precision tie in the known successor's rank and in hits@k.",
+        "this precision tie in the known successor's rank and in hits@k, where tied candidates share the mean "
+        "of their places.",
         source=f"{_SOURCE}: SCORE_DECIMALS",
     ),
     FixedParameter(
@@ -140,7 +141,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=STYLE_MIN_COMPARED,
         scope="vacancy",
         affects="STYLE needs at least this many channels with enough words of their own after the closure: the "
-        "profiles are z-scored over them, and a candidate's p-value is the share of them that write at least as "
+        "profiles are z-scored over them and the vacancy's own text, and a candidate's p-value is the share of them that write at least as "
         "much like the vacancy (so it cannot go below one over this number).",
         source=f"{_SOURCE}: STYLE_MIN_COMPARED",
     ),
@@ -200,9 +201,9 @@ def configured_max_candidates() -> int:
 
     ``[vacancy].max_candidates`` from ``.operations-structural``
     (``settings.SA_VACANCY_MAX_CANDIDATES`` — the value the Operations panel pre-fills
-    for ``--vacancy-max-candidates``), else :data:`DEFAULT_MAX_CANDIDATES`. The cap is
-    the BH family size of every q-value, so card and export only agree when they use
-    the same one.
+    for ``--vacancy-max-candidates``), else :data:`DEFAULT_MAX_CANDIDATES`. The cap
+    decides which candidates are scored and shown; the q-values are adjusted over every
+    channel that could have been one (:func:`candidate_family`), whatever the cap.
     """
     try:
         value = int(getattr(settings, "SA_VACANCY_MAX_CANDIDATES", DEFAULT_MAX_CANDIDATES))
@@ -340,9 +341,9 @@ def candidate_rows(
     self-forwards — an orphan re-posting its own content is not adopting itself, so
     it cannot enter the list on its own re-posts. Ranked by distinct orphaned
     forwarders (``amplifier_count``), ties by pk, cut at ``max_candidates``. Each row
-    is ``{"forwarded_from", "amplifier_count", "last_forwarded"}``. The cap is the BH
-    family size downstream, so the same cap must be used wherever q-values are
-    compared.
+    is ``{"forwarded_from", "amplifier_count", "last_forwarded"}``. The cap only bounds
+    what is scored and shown: the q-values are adjusted over every channel that could
+    have been a candidate (:func:`candidate_family`), not over the list kept.
     """
     return list(
         Message.objects.alive()
@@ -394,22 +395,58 @@ def _hypergeom_sf(k: int, population: int, successes: int, draws: int) -> float:
     return tail / math.comb(population, draws)
 
 
-def _bh_adjust(pvals: list[float]) -> list[float]:
+def candidate_family(vacancy_pk: int, closure_dt: datetime.datetime, after_end: datetime.datetime) -> int:
+    """How many channels could have been a candidate of this vacancy: the in-target channels an in-target
+    channel forwarded in the after-window (alive, period-aware, self-forwards and the vacancy aside).
+
+    It is the family every q-value of the vacancy is adjusted over. The candidates themselves are the channels
+    its orphans forwarded *most*, cut at a cap: a list picked by the overlap the amplifier test then tests.
+    Adjusted over that list alone, at least one candidate came out "significant" for 13–38% of vacancies whose
+    channels forwarded at random; over the whole family, the channels left out counting as tests at p = 1,
+    for about 1%.
+    """
+    in_target = Channel.objects.in_target()
+    return (
+        Message.objects.alive()
+        .filter(channel__in=in_target, forwarded_from__in=in_target, date__gte=closure_dt, date__lte=after_end)
+        .filter(channel_cutoff_q())
+        .exclude(forwarded_from=F("channel"))
+        .exclude(forwarded_from=vacancy_pk)
+        .values("forwarded_from_id")
+        .distinct()
+        .count()
+    )
+
+
+def _bh_adjust(pvals: list[float], family: int | None = None) -> list[float]:
     """Benjamini-Hochberg adjusted p-values (q-values), order-preserving.
 
-    Standard step-up adjustment: q_(i) = min over j ≥ i of p_(j) · m / j, capped at 1.
-    Controls the false-discovery rate across the candidates tested for one vacancy
-    (Benjamini & Hochberg 1995).
+    Standard step-up adjustment: q_(i) = min over j ≥ i of p_(j) · m / j, capped at 1
+    (Benjamini & Hochberg 1995). ``family`` is the number of tests in the family when
+    ``pvals`` are only those of the candidates kept and every other channel that could
+    have been one stands at p = 1 (:func:`candidate_family`); never fewer than ``pvals``.
     """
-    m = len(pvals)
-    order = sorted(range(m), key=lambda i: pvals[i])
-    adjusted = [0.0] * m
+    given = len(pvals)
+    m = max(given, int(family)) if family is not None else given
+    order = sorted(range(given), key=lambda i: pvals[i])
+    adjusted = [0.0] * given
     running_min = 1.0
-    for rank in range(m - 1, -1, -1):
+    for rank in range(given - 1, -1, -1):
         i = order[rank]
         running_min = min(running_min, pvals[i] * m / (rank + 1))
         adjusted[i] = running_min
     return adjusted
+
+
+def _has_in_target_period(channel_pk: int) -> bool:
+    return ChannelLabel.objects.filter(channel_id=channel_pk, label__is_in_target=True).exists()
+
+
+def _own_posts_q(vacancy_pk: int) -> Q:
+    """The period gate on the vacancy's *own* posts: that of every channel (``channel_cutoff_q``: inside its
+    in-target periods) when it has one, none when it never was in target. Any stored channel can be a vacancy,
+    and one outside the target has no period for its posts to fall in: it would be read from none of them."""
+    return channel_cutoff_q() if _has_in_target_period(vacancy_pk) else Q()
 
 
 def _round_p(p: float) -> float:
@@ -427,6 +464,7 @@ def _scores_abc(
     closure_dt: datetime.datetime,
     after_end: datetime.datetime,
     selected: set[str],
+    family: int | None = None,
 ) -> dict[int, dict[str, float | None]]:
     """Scores A (Amplifier Coverage), N (New-adopter Coverage), B (Neighbour-set
     Equivalence), C (Brokerage overlap), plus per-candidate significance.
@@ -443,9 +481,12 @@ def _scores_abc(
     new-adopter count and the null-model calibration: exact hypergeometric tail
     probabilities for the amplifier-set and source-set overlaps (how surprising the
     observed overlap is if the candidate drew its neighbours at random from the
-    active universe), BH-adjusted across the candidate list.
+    active universe), BH-adjusted over every channel that could have been a candidate
+    (``family``: :func:`candidate_family`, computed here when not given).
     """
     total_orphaned = len(orphaned_pks)
+    if family is None:
+        family = candidate_family(vacancy_pk, closure_dt, after_end)
 
     # Distinct (orphan, candidate) forward pairs in the after-window — the raw
     # material for both Amplifier Coverage and New-adopter Coverage.
@@ -522,7 +563,7 @@ def _scores_abc(
         for fwd_id, fwd_date in (
             Message.objects.alive()
             .filter(channel=vacancy_pk, forwarded_from__isnull=False, date__gte=before_start, date__lt=closure_dt)
-            .filter(channel_cutoff_q())
+            .filter(_own_posts_q(vacancy_pk))
             .exclude(forwarded_from=F("channel"))
             .values_list("forwarded_from_id", "date")
         ):
@@ -555,7 +596,9 @@ def _scores_abc(
         # The brokerage "org" identity is a channel's primary-group label, resolved as of the
         # relevant date (the forward's date for source edges, the closure date for the orphaned
         # amplifiers). Scope the cache to the primary group so its periods can't overlap.
-        closure_date = timezone.localdate(closure_dt)
+        # The closure day itself: closure_dt is its midnight in the window's time zone, and localdate() would
+        # read the day before under a TIME_ZONE west of it.
+        closure_date = closure_dt.astimezone(WINDOW_TIMEZONE).date()
         primary_group_id = LabelGroup.objects.filter(is_primary=True).values_list("id", flat=True).first()
         attr_cache = ChannelLabel.build_cache(
             vacancy_out_pks | {fwd_id for _, fwd_id, _ in cand_out_rows} | set(orphaned_pks),
@@ -622,7 +665,7 @@ def _scores_abc(
             )
             for cid in candidate_pks
         }
-        for cid, q in zip(candidate_pks, _bh_adjust([amp_p[c] for c in candidate_pks]), strict=True):
+        for cid, q in zip(candidate_pks, _bh_adjust([amp_p[c] for c in candidate_pks], family), strict=True):
             amp_sig[cid] = {"p": _round_p(amp_p[cid]), "q": _round_p(q)}
 
     if selected & {"STRUCTURAL_EQUIV", "BROKERAGE"} and candidate_pks and vacancy_out_pks:
@@ -644,7 +687,7 @@ def _scores_abc(
                 date__gte=before_start,
                 date__lte=after_end,
             )
-            .filter(channel_cutoff_q())
+            .filter(channel_cutoff_q() | (Q(channel=vacancy_pk) & _own_posts_q(vacancy_pk)))
             .exclude(forwarded_from=F("channel"))
             .values("forwarded_from_id")
             .distinct()
@@ -660,7 +703,7 @@ def _scores_abc(
             )
             for cid in tested
         }
-        for cid, q in zip(tested, _bh_adjust([src_p[c] for c in tested]), strict=True):
+        for cid, q in zip(tested, _bh_adjust([src_p[c] for c in tested], family), strict=True):
             src_sig[cid] = {"p": _round_p(src_p[cid]), "q": _round_p(q)}
 
     result: dict[int, dict[str, Any]] = {}
@@ -743,6 +786,7 @@ def _scores_origin(
     before_start: datetime.datetime,
     closure_dt: datetime.datetime,
     after_end: datetime.datetime,
+    family: int | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Score O (Content Continuity): does the candidate circulate the *vacancy's
     content stream* — the same origin messages, not merely the same neighbours?
@@ -772,11 +816,12 @@ def _scores_origin(
     # (Self-forwards are deliberately *kept* on this side: a vacancy re-posting its own
     # post yields origin (vacancy, post) — authored pre-closure content, which belongs
     # to its universe either way. They are excluded on the candidate side below.)
+    own_posts = _own_posts_q(vacancy_pk)
     universe: set[tuple] = set()
     for fwd_id, *identity in (
         Message.objects.alive()
         .filter(channel=vacancy_pk, forwarded_from__isnull=False, date__gte=before_start, date__lt=closure_dt)
-        .filter(channel_cutoff_q())
+        .filter(own_posts)
         .values_list(*_ORIGIN_VALUES)
     ):
         if (key := _origin_key(fwd_id, *identity)) is not None:
@@ -793,7 +838,7 @@ def _scores_origin(
             date__gte=before_start,
             date__lt=closure_dt,
         )
-        .filter(channel_cutoff_q())
+        .filter(own_posts)
         .values_list("telegram_id", flat=True)
     )
 
@@ -878,7 +923,9 @@ def _scores_origin(
             )
             for cid in tested
         }
-        for cid, q in zip(tested, _bh_adjust([origin_p[c] for c in tested]), strict=True):
+        if family is None:
+            family = candidate_family(vacancy_pk, closure_dt, after_end)
+        for cid, q in zip(tested, _bh_adjust([origin_p[c] for c in tested], family), strict=True):
             origin_sig[cid] = {"p": _round_p(origin_p[cid]), "q": _round_p(q)}
 
     result: dict[int, dict[str, Any]] = {}
@@ -975,9 +1022,12 @@ def _style_texts(
     earliest match is a post of the vacancy: re-uploads of its archive, which carry no forward header and so stay
     invisible to Content Continuity.
     """
+    # Every channel's posts inside its in-target periods; the vacancy's own whatever its periods when it has
+    # none (:func:`_own_posts_q`).
+    gate = channel_cutoff_q() if _has_in_target_period(vacancy_pk) else channel_cutoff_q() | Q(channel_id=vacancy_pk)
     rows = list(
         Message.objects.alive()
-        .filter(channel_cutoff_q(), original_text_q(), date__lte=after_end)
+        .filter(gate, original_text_q(), date__lte=after_end)
         .order_by("date", "id")
         .values_list("id", "channel_id", "date", "message")
     )
@@ -1010,6 +1060,7 @@ def _scores_style(
     before_start: datetime.datetime,
     closure_dt: datetime.datetime,
     after_end: datetime.datetime,
+    family: int | None = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, int]]:
     """Score S (Writing Style): does the candidate write like the vacancy did?
 
@@ -1045,9 +1096,11 @@ def _scores_style(
         / len(similarities)
         for cid in scored
     }
+    if scored and family is None:
+        family = candidate_family(vacancy_pk, closure_dt, after_end)
     significance = {
         cid: {"p": _round_p(style_p[cid]), "q": _round_p(q)}
-        for cid, q in zip(scored, _bh_adjust([style_p[c] for c in scored]), strict=True)
+        for cid, q in zip(scored, _bh_adjust([style_p[c] for c in scored], family), strict=True)
     }
     result = {
         cid: {
@@ -1067,16 +1120,27 @@ def _scores_style(
     return result, info
 
 
-def _successor_ranks(candidates: list[dict[str, Any]], successor_pk: int, measures: set[str]) -> dict[str, int | None]:
-    """Competition rank (1-based, ties share the best rank) of the known successor
-    on each measure; ``None`` when the successor is unscored on that measure."""
-    ranks: dict[str, int | None] = {}
+def _successor_ranks(
+    candidates: list[dict[str, Any]], successor_pk: int, measures: set[str]
+) -> dict[str, float | int | None]:
+    """Rank (1-based) of the known successor on each measure, tied candidates sharing the **mean** of their
+    places: 2.5 for a successor second with one other. ``None`` when the successor is unscored on that measure.
+
+    The best place of a tie would credit a measure that does not tell the candidates apart: where every
+    candidate scores 0 the successor would be "ranked first". At the mean place it stands in the middle of the
+    list, which is all such a measure says.
+    """
+    ranks: dict[str, float | int | None] = {}
     for m in sorted(measures):
         succ_score = next((c["scores"].get(m) for c in candidates if c["pk"] == successor_pk), None)
         if succ_score is None:
             ranks[m] = None
-        else:
-            ranks[m] = 1 + sum(1 for c in candidates if (v := c["scores"].get(m)) is not None and v > succ_score)
+            continue
+        scores = [v for c in candidates if (v := c["scores"].get(m)) is not None]
+        above = sum(1 for v in scores if v > succ_score)
+        tied = sum(1 for v in scores if v == succ_score)
+        rank = above + (tied + 1) / 2
+        ranks[m] = int(rank) if rank == int(rank) else rank
     return ranks
 
 
@@ -1141,6 +1205,8 @@ def _analyze_vacancy(
 
     cand_pks = [r["forwarded_from"] for r in raw_cands]
     cand_meta: dict[int, dict] = {r["forwarded_from"]: r for r in raw_cands}
+    # Every q-value is adjusted over the channels that could have been candidates, not over the list kept.
+    family = candidate_family(ch.pk, closure_dt, after_end)
 
     cand_channels: dict[int, Channel] = {
         c.pk: c
@@ -1153,19 +1219,21 @@ def _analyze_vacancy(
 
     abc_sel = selected_measures & {"AMPLIFIER_JACCARD", "NEW_ADOPTERS", "STRUCTURAL_EQUIV", "BROKERAGE"}
     if abc_sel:
-        for cid, s in _scores_abc(ch.pk, orphaned_pks, cand_pks, before_start, closure_dt, after_end, abc_sel).items():
+        for cid, s in _scores_abc(
+            ch.pk, orphaned_pks, cand_pks, before_start, closure_dt, after_end, abc_sel, family
+        ).items():
             score_map[cid].update(s)
 
     origin_map: dict[int, dict[str, Any]] = {}
     if "ORIGIN_OVERLAP" in selected_measures:
-        origin_map = _scores_origin(ch.pk, cand_pks, before_start, closure_dt, after_end)
+        origin_map = _scores_origin(ch.pk, cand_pks, before_start, closure_dt, after_end, family)
         for cid, o in origin_map.items():
             score_map[cid]["ORIGIN_OVERLAP"] = o["score"]
 
     style_map: dict[int, dict[str, Any]] = {}
     style_info: dict[str, int] | None = None
     if "STYLE" in selected_measures:
-        style_map, style_info = _scores_style(ch.pk, cand_pks, before_start, closure_dt, after_end)
+        style_map, style_info = _scores_style(ch.pk, cand_pks, before_start, closure_dt, after_end, family)
         for cid, st in style_map.items():
             score_map[cid]["STYLE"] = st["score"]
 
@@ -1221,6 +1289,7 @@ def _analyze_vacancy(
     return {
         **_vacancy_record(case, check),
         "style": style_info,
+        "candidate_family": family,
         "candidates": candidates,
         "successor": successor,
     }

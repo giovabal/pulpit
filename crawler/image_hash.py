@@ -6,7 +6,7 @@ Two 64-bit hashes per image, computed with Pillow and numpy (no extra dependency
   taken, and the 8 × 8 lowest frequencies — the DC term excluded — compared with their median. Robust to
   re-encoding, resizing and mild colour or contrast changes; the hash ``network.image_copies`` matches on.
 * **dHash**: 9 × 8 grayscale, one bit per horizontal gradient sign — a second, independent fingerprint
-  kept for audits and tie-breaks.
+  kept for audits (the matching does not read it).
 
 A near-uniform image (a blank, a flat colour) has no usable fingerprint — every bit is noise and it would
 match every other flat image — so it is skipped, like an unreadable file. Files are hashed once per Telegram

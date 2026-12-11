@@ -390,7 +390,7 @@ as `0` / `1`, shares as fractions from 0 to 1, dates in ISO 8601. Text that a sp
 | *measure columns* | One per computed measure (`pagerank`, `amplification_factor`, …): only the measures the run computed |
 | `community_<method>` | The channel's community under each grouping method, as a number (`community_leiden_directed`) |
 | `label_<group>` | The channel's label in each label group used as a partition (`label_nation`) |
-| `activity_start`, `activity_end` | First and last month with a message (`YYYY-MM`) |
+| `activity_start`, `activity_end` | The channel's creation month (or that of its first message in the period, if earlier) and the month of its last message in the period (`YYYY-MM`) |
 
 Rows are sorted by in-strength, most cited first, as in the HTML and spreadsheet channel tables. The
 [data dictionary](#datamd--datahtml--the-data-dictionary) of each export lists its columns with their meaning.

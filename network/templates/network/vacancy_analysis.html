@@ -16,10 +16,14 @@
   the same groups, whether it republishes what the vacancy published, and whether its own posts are written like
   the vacancy's. The scores run from 0 to 1; Writing style, a similarity of writing profiles, from −1 to 1.</p>
   <p>A <em>q</em> column says whether an overlap is larger than chance gives for channels this active
-  (hypergeometric test, corrected for the number of candidates with Benjamini–Hochberg); for Writing style, whether
-  the candidate writes more like the vacancy than the other channels of the period do. The stars follow q.</p>
+  (hypergeometric test, corrected with Benjamini–Hochberg); for Writing style, whether
+  the candidate writes more like the vacancy than the other channels of the period do. The stars follow q. The
+  correction is over every channel that could have been a candidate of the vacancy — each vacancy gives their
+  number —, not over the candidates listed: those are the channels its orphans forwarded most, a list picked by
+  what the first test tests.</p>
   <p>Where the analyst recorded the known successor of a vacancy, its row is marked, and the first table reports how
-  often each score ranked that successor first, in the top three or in the top five.</p>
+  often each score ranked that successor first, in the top three or in the top five. Candidates with the same score
+  share the mean of their places: a score that tells no candidate from another is not credited with a find.</p>
   <p>A high score shows that a channel took the position the vacancy left. It does not show that the same people
   run it.</p>
 </details>
@@ -220,6 +224,10 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
             ? '<p class="text-muted small mb-3">Closed ' + esc(closureText(vac)) + ".</p>"
             : "") +
           (vac.note ? '<p class="text-muted small mb-3">' + esc(vac.note) + "</p>" : "") +
+          (vac.candidate_family
+            ? '<p class="text-muted small mb-3">The q-values are adjusted over the ' + fmtInt(vac.candidate_family) +
+              " channels that could have been candidates.</p>"
+            : "") +
           successorLine(vac, measures, labels) +
           (styleGap(vac.style) ? '<p class="text-muted small mb-3">' + esc(styleGap(vac.style)) + "</p>" : "") +
           buildTable(candidates, vac, measures, labels) +

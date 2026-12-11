@@ -13,14 +13,15 @@ Four families of metrics:
                       heaviest residual weakly-connected component
 
    The node-counting metrics are normalised by the *original* node count ``N``
-   so that ``R = (1/N) Σ_{q=1..N} S(q)`` (:func:`r_index`) ranges between 0
-   (immediate collapse) and ≈ 0.5 (random failure of a resilient network)
-   — the Schneider et al. 2011 framework.  ``STRENGTH`` is normalised by the
-   original *total edge weight* instead: it is the weighted-damage measure of
-   Bellingeri & Cassi 2018 (the weight of the largest connected cluster), which
-   catches attacks that leave the component *large* but gut the citation weight
-   it carries — damage the unweighted sizes cannot see (Bellingeri, Cassi &
-   Vincenzi 2014).
+   so that ``R = (1/N) Σ_{q=1..N} S(q)`` (:func:`r_index`) ranges between 1/N
+   (immediate collapse) and (N − 1)/2N < 0.5, the value of a network that stays
+   whole to its last node — the Schneider et al. 2011 framework; 0.5 is the
+   ceiling, not the midpoint (REACH tops out near 1/3).  ``STRENGTH`` is
+   normalised by the original *total edge weight* instead: the strength still
+   carried by the largest connected component (Dall'Asta, Barrat, Barthélemy &
+   Vespignani 2006), which catches attacks that leave the component *large* but
+   gut the citation weight it carries — damage the unweighted sizes cannot see
+   (Bellingeri & Cassi 2018).
 
 2. **Critical threshold** — :func:`critical_threshold` returns the fraction
    of removed nodes at which ``S(f)`` first drops below ``drop_to`` times its
@@ -444,11 +445,12 @@ def efficiency_curve(
     curves do) is prohibitive.  Instead it is evaluated at ``n_points + 1``
     approximately evenly spaced removal counts, always including ``q = 0``
     and ``q = N``.  Returns ``(fractions, values)`` where ``fractions[i]`` is
-    the fraction of nodes removed at evaluation point *i*.  Efficiency is the
-    weighted damage indicator of Bellingeri, Cassi & Vincenzi (2014): it
-    weighs *how well* the surviving core is knit rather than how many nodes
-    remain, so it can degrade sharply while the residual-size curves still
-    look healthy.
+    the fraction of nodes removed at evaluation point *i*.  Efficiency weighs
+    *how well* the surviving core is knit rather than how many nodes remain
+    (the weighted functioning measure of Bellingeri & Cassi 2018), so it can
+    degrade sharply while the residual-size curves still look healthy.  Taken
+    inside the largest strongly-connected core and over that core's own pairs,
+    it can also rise when an attack strips the core's loosely tied members.
     """
     n = len(removal_order)
     if n == 0 or G.number_of_nodes() == 0:

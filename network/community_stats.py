@@ -93,10 +93,19 @@ PATH_COMPONENT_RULE = (
     "average path length and diameter on the largest weakly connected component, edges taken as undirected; "
     "directed average path length and diameter on the largest strongly connected component"
 )
-#: Centralisation index computed for each centrality measure (``_freeman_centralization``).
-CENTRALIZATION_FORMULA = (
-    "Σ_i (C_max − C_i) / ((n − 1) · C_max), over the nodes with a value; undefined when n < 2 or C_max = 0"
+#: The centralisation of the two degree centralities (:func:`_centralization`): Freeman's (1978) index.
+FREEMAN_CENTRALIZATION_KEYS: frozenset[str] = frozenset({"in_degree_centrality", "out_degree_centrality"})
+FREEMAN_CENTRALIZATION_FORMULA = (
+    "Σ_i (C_max − C_i) / (n − 1), over the nodes with a value; undefined when n < 2 or C_max = 0"
 )
+#: The centralisation of the other centrality measures (PageRank, HITS): the gaps read against the top score.
+TOP_SCORE_CENTRALIZATION_FORMULA = (
+    "Σ_i (C_max − C_i) / ((n − 1) · C_max) = 1 − mean score of the other nodes ÷ the top score, over the nodes "
+    "with a value; undefined when n < 2 or C_max = 0"
+)
+#: What the network table says, after each centralisation's name, of the index it is.
+CENTRALIZATION_FREEMAN_NOTE = "Freeman"
+CENTRALIZATION_TOP_SCORE_NOTE = "against the top score"
 #: How a partition that leaves some nodes unassigned (label groups, LEIDEN_TEMPORAL's plurality column) is read.
 UNASSIGNED_NODE_RULE = (
     "modularity: each unassigned node is a singleton community; inter-community edge ratio: an edge with an "
@@ -121,9 +130,9 @@ DEAD_LEAF_STATS_RULE = (
 )
 #: Modularity significance (``_modularity_significance``): random graphs per test, the optimiser runs the best
 #: modularity of the data and of each random graph is taken from, and the generator seed. A hundred graphs put
-#: the p-value's floor under 0.01 and the excess modularity within ±0.001; z stays within about a tenth of
-#: itself whatever the number (its error is the null standard deviation's), which is why its standard error
-#: is reported with it.
+#: the p-value's floor under 0.01 and the excess modularity within ±0.001; a large z is known to about
+#: z / √(2K) only, 7% of itself at a hundred (its error is the null standard deviation's), which is why its
+#: standard error is reported with it.
 MODULARITY_NULL_SAMPLES = 100
 MODULARITY_NULL_RUNS = 5
 MODULARITY_NULL_SEED = 42
@@ -277,13 +286,27 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         note="numpy's own default, passed explicitly.",
     ),
     FixedParameter(
-        name="Centralisation formula",
-        value=CENTRALIZATION_FORMULA,
+        name="Centralisation of the degree centralities",
+        value=FREEMAN_CENTRALIZATION_FORMULA,
         scope="community_stats",
-        affects="The centralisation reported for each centrality measure.",
-        source=f"{_SOURCE}: CENTRALIZATION_FORMULA",
-        note="Equals Freeman's (1978) centralisation only when the least-central node can reach 0 (e.g. "
-        "in/out-degree on a star); otherwise a conservative lower bound, hence 'approx.'.",
+        affects="The centralisation of in- and out-degree centrality: Freeman's (1978) index, the gaps between "
+        "the top channel and each of the others over the largest sum any network of that size can give, n − 1 "
+        "for a degree divided by n − 1 (a star).",
+        source=f"{_SOURCE}: FREEMAN_CENTRALIZATION_FORMULA",
+        note="Until 0.31 these two were divided by (n − 1) · C_max like the others: Freeman's value divided by "
+        "the top channel's centrality, hence always above it. Not comparable with earlier exports.",
+    ),
+    FixedParameter(
+        name="Centralisation of PageRank and HITS",
+        value=TOP_SCORE_CENTRALIZATION_FORMULA,
+        scope="community_stats",
+        affects="The centralisation of PageRank and of the HITS scores: how far the other channels stand below "
+        "the top one, 0 when all are equal, 1 when one channel holds everything.",
+        source=f"{_SOURCE}: TOP_SCORE_CENTRALIZATION_FORMULA",
+        note="Not Freeman's (1978) index, which divides by the largest sum any network can give: no such "
+        "maximum is established for these scores, so the gaps are read against the top score observed. A "
+        "network without structure reads well above 0: compare networks, or read it against random ones "
+        "(SIGNIFICANCE), never against published degree centralisations.",
     ),
     FixedParameter(
         name="AMI / NMI normalisation",
@@ -757,21 +780,22 @@ def _subgraph_metrics(
     }
 
 
-def _freeman_centralization(values: list[float]) -> float | None:
-    """Normalized graph-centralization index for a centrality measure, in [0, 1].
+def _centralization(values: list[float], key: str | None = None) -> float | None:
+    """The centralisation of the centrality measure ``key`` over ``values``, in [0, 1].
 
-    Computes ``Σ_i (C_max - C_i) / [(n-1) · C_max]`` — score dispersion around the
-    most-central node, normalized by the ``(n-1)·C_max`` *upper bound* on that sum.
-    This coincides with Freeman's (1978) centralization only when the least-central
-    node can reach 0 (e.g. directed in/out-degree on a star); for measures with a
-    non-zero periphery floor (e.g. PageRank) it is a conservative lower bound
-    on the exact Freeman value, not the published per-measure figure. The exact
-    value needs a measure-specific theoretical maximum that isn't recoverable from
-    the scores alone. Values stay in [0, 1] and monotone, so they remain comparable
-    across graphs for the *same* measure.
+    Freeman's (1978) index is ``Σ_i (C_max − C_i)`` over the largest value that sum can take on any network of
+    the same size. For the two degree centralities (:data:`FREEMAN_CENTRALIZATION_KEYS`) that maximum is known:
+    a star, where the centre's normalised degree is 1 and every other's 0, gives ``n − 1``. They get Freeman's
+    index, :data:`FREEMAN_CENTRALIZATION_FORMULA`.
 
-    Returns None when undefined (fewer than 2 nodes or C_max == 0). None entries in
-    ``values`` are ignored.
+    For PageRank and HITS no such maximum is established, and the scores alone do not give it. Their index
+    (also what any other ``key`` gets) divides by ``(n − 1) · C_max``, the largest the sum can be *given the
+    top score observed*: ``1 − mean of the others ÷ the top score``
+    (:data:`TOP_SCORE_CENTRALIZATION_FORMULA`). It is Freeman's value divided by the top score where both
+    exist, hence at or above it, and well above 0 on a network without structure: it compares networks, and
+    random versions of one network, on one measure; it is not a published per-measure figure.
+
+    ``None`` when undefined (fewer than two values, or a top score of 0). ``None`` entries are ignored.
     """
     clean = [v for v in values if v is not None]
     n = len(clean)
@@ -780,7 +804,10 @@ def _freeman_centralization(values: list[float]) -> float | None:
     c_max = max(clean)
     if c_max == 0:
         return None
-    return sum(c_max - v for v in clean) / ((n - 1) * c_max)
+    spread = sum(c_max - v for v in clean)
+    if key is not None and canonical_measure_key(key) in FREEMAN_CENTRALIZATION_KEYS:
+        return spread / (n - 1)
+    return spread / ((n - 1) * c_max)
 
 
 def _count_channel_types(channel_qs: QuerySet) -> dict[str, int]:
@@ -1211,7 +1238,7 @@ def _modularity_significance(
     - ``modularity_excess`` = tested − mean, the size of the effect in modularity units: steady from one set
       of random graphs to the next (its standard error is sd / √K);
     - ``modularity_z`` = excess / sd, with ``modularity_z_se`` its standard error, √(1/K + z² / (2(K − 1))):
-      the sd is itself estimated from K graphs, so a large z is known to about a tenth of itself only;
+      the sd is itself estimated from K graphs, so a large z is known to about z / √(2K) only;
     - ``modularity_p`` the one-sided add-one Monte-Carlo p-value (#null ≥ tested + 1) / (K + 1).
 
     Run only for the modularity-maximising strategies (``MODULARITY_SIGNIFICANCE_STRATEGIES``). The test is
@@ -1517,7 +1544,7 @@ def compute_community_metrics(
     """Pre-compute all structural metrics needed for community table outputs.
 
     ``measures_labels`` is the list of (node_key, display_label) pairs returned by the
-    apply_* functions; when provided, Freeman centralization is computed for each measure.
+    apply_* functions; when provided, the centralisation of each centrality measure is computed.
     ``status_callback`` is called with a short label after each step completes
     so the caller can emit progress output between steps.
     ``channel_qs`` enables whole-network content originality and amplification ratio metrics.
@@ -1537,14 +1564,14 @@ def compute_community_metrics(
     centralizations: dict[str, tuple[float | None, str]] = {}
     if _grp("CENTRALIZATION") and measures_labels:
         for key, label in measures_labels:
-            # Freeman centralization is only meaningful for genuine centrality
+            # A centralisation is only meaningful for genuine centrality
             # indices; skip audience/activity attributes, local coefficients, and
             # behavioural metrics (see CENTRALITY_MEASURE_KEYS). canonical_measure_key strips a
             # parameter suffix so a parameterised instance still qualifies.
             if canonical_measure_key(key) not in CENTRALITY_MEASURE_KEYS:
                 continue
             values = [node[key] for node in graph_data["nodes"] if key in node]
-            centralizations[key] = (_freeman_centralization(values), label)
+            centralizations[key] = (_centralization(values, key), label)
     network_summary["centralizations"] = centralizations
 
     if _grp("CENTRALIZATION"):
@@ -1563,7 +1590,7 @@ def compute_community_metrics(
             graph,
             dead_leaf_ids(graph),
             statistics=tie_statistics,
-            centralization=_freeman_centralization,
+            centralization=_centralization,
             selected_groups=selected_network_groups,
             centrality_keys=list(centralizations) if _grp("CENTRALIZATION") else [],
         )
@@ -1791,11 +1818,14 @@ def network_summary_rows(summary: dict[str, Any]) -> list[SummaryRow]:
         if summary.get("mean_burt_constraint") is not None:
             _row("Mean Burt's constraint (~0–1)", summary["mean_burt_constraint"], "Centralisation")
         for key, (c_val, c_label) in summary.get("centralizations", {}).items():
-            # "approx." — the generic (n−1)·C_max normaliser is the exact Freeman bound only
-            # for measures with a zero periphery floor (e.g. degree on a star); for measures
-            # with a non-zero floor (e.g. PageRank's teleport term) it is a conservative lower
-            # bound. See _freeman_centralization.
-            _row(f"{c_label} centralisation (approx., 0–1)", c_val, "Centralisation", f"centralization.{key}")
+            # The degree centralities get Freeman's index; PageRank and HITS, which have no established
+            # maximum, are read against the top score observed. See _centralization.
+            how = (
+                CENTRALIZATION_FREEMAN_NOTE
+                if canonical_measure_key(key) in FREEMAN_CENTRALIZATION_KEYS
+                else CENTRALIZATION_TOP_SCORE_NOTE
+            )
+            _row(f"{c_label} centralisation ({how}, 0–1)", c_val, "Centralisation", f"centralization.{key}")
     if _include("Content"):
         if summary.get("network_originality") is not None:
             _row("Content originality (0–1)", summary["network_originality"], "Content")

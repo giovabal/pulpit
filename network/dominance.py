@@ -80,7 +80,8 @@ DEFAULT_MIN_EVENTS = 3
 # Orientation-shuffled permutations behind the SpringRank / transitivity / consistency p-values.
 DEFAULT_PERMUTATIONS = 200
 # An amplifier devoting at least this share of its citing output to one source is that source's
-# *satellite* (the majority criterion — tie-free); a node relying that much on one source is dependent.
+# *satellite* (the majority criterion; at exactly one half a channel can be the satellite of two partners);
+# a node relying that much on one source is dependent.
 SATELLITE_SHARE = 0.5
 # …and the pair must be clearly one-sided (Bascompte asymmetry of the pair at least this much), so
 # that two channels which are each other's main source and outlet read as an alliance, not as two
@@ -134,9 +135,12 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="dominance",
         affects="A directed link is validated when its Benjamini–Hochberg-adjusted hypergeometric p-value is "
         "below this; validation decides each pair's relation (alliance / dependence / unvalidated) and the "
-        "allied role.",
+        "allied role. The adjustment is over every ordered pair of a citing and a cited channel: the pairs "
+        "without a citation and the links under the evidence floor are tests left at p = 1.",
         source=f"{_SOURCE}: DEFAULT_Q_THRESHOLD",
-        note="Statistically validated networks: Tumminello et al. 2011; directed form Hatzopoulos et al. 2015.",
+        note="Statistically validated networks: Tumminello et al. 2011; directed form Hatzopoulos et al. 2015. "
+        "Until 0.31 the adjustment ran over the tested links only, a family picked by the count being tested: "
+        "more links were validated, most networks drawn from the test's own null among them.",
     ),
     FixedParameter(
         name="Satellite share",
@@ -145,7 +149,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="A partner is a channel's satellite when it depends on it for at least this share of its content "
         "or of its reach; a channel relying that much on one partner is dependent.",
         source=f"{_SOURCE}: SATELLITE_SHARE",
-        note="The majority criterion — tie-free (docs/dominance.md).",
+        note="The majority criterion; at exactly one half a channel can be the satellite of two partners "
+        "(docs/dominance.md).",
     ),
     FixedParameter(
         name="Satellite asymmetry",
@@ -236,6 +241,7 @@ def _meta_base(q_threshold: float, min_events: int, permutations: int) -> dict[s
         "total_events": 0,
         "links": 0,
         "tested_links": 0,
+        "tested_family": 0,
         "validated_links": 0,
         "pairs": 0,
         "relations": dict.fromkeys(RELATIONS, 0),
@@ -398,13 +404,19 @@ def compute_dominance(
             "p": None,
             "q": None,
         }
+    # The links at or above the floor are tested. The family their q-values are adjusted over is every ordered
+    # pair of a channel that cites and a channel that is cited: a pair without a citation, or with fewer than
+    # the floor, is a test left at p = 1. Adjusting over the tested links alone picks the family by the very
+    # count being tested — a pair that reaches the floor in a sparse network is already in the tail — and
+    # validated a link in most networks drawn from the test's own null.
     tested = [(uv, c) for uv, c in counts.items() if c >= min_events]
+    family = len(out_count) * len(in_count) - sum(1 for node in out_count if node in in_count)
     if tested:
         k = np.array([c for _, c in tested], dtype=float)
         successes = np.array([in_count[v] for (_, v), _ in tested], dtype=float)
         draws = np.array([out_count[u] for (u, _), _ in tested], dtype=float)
         p_values = np.clip(hypergeom.sf(k - 1, total, successes, draws), 0.0, 1.0)
-        q_values = bh_adjust([float(x) for x in p_values])
+        q_values = bh_adjust([float(x) for x in p_values], family=family)
         for (uv, _c), p, q in zip(tested, p_values, q_values, strict=True):
             link_stats[uv]["p"] = float(p)
             link_stats[uv]["q"] = float(q)
@@ -478,6 +490,7 @@ def compute_dominance(
                 "total_events": int(total),
                 "links": len(link_stats),
                 "tested_links": len(tested),
+                "tested_family": family,
                 "validated_links": sum(1 for st in link_stats.values() if _validated(st)),
                 "pairs": len(pairs),
                 "relations": relations,
@@ -627,6 +640,7 @@ def compute_dominance(
             "total_events": int(total),
             "links": len(link_stats),
             "tested_links": len(tested),
+            "tested_family": family,
             "validated_links": sum(1 for st in link_stats.values() if _validated(st)),
             "pairs": len(pairs),
             "relations": relations,
@@ -689,9 +703,9 @@ NODE_COLUMNS: tuple[tuple[str, Any], ...] = (
     ("Citations received", lambda r: r["cited"]),
     ("Citations made", lambda r: r["citing"]),
     ("Partners", lambda r: r["partners"]),
-    ("Supplies (sum of content shares)", lambda r: r["supplies"]),
+    ("Supplies (sum of content and reach shares)", lambda r: r["supplies"]),
     ("Satellites", lambda r: r["satellites"]),
-    ("Relies (max content share)", lambda r: r["relies"]),
+    ("Relies (largest dependence)", lambda r: r["relies"]),
     ("Reach concentration", lambda r: r["reach_concentration"]),
     ("Validated dependents", lambda r: r["dependents_validated"]),
     ("Validated sources", lambda r: r["sources_validated"]),

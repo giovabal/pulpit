@@ -46,6 +46,7 @@ from network.vacancy_analysis import (
     _scores_origin,
     _scores_style,
     _shift_months,
+    candidate_family,
     candidate_rows,
     closure_of,
     configured_max_candidates,
@@ -1447,8 +1448,8 @@ class VacancyAnalysisView(View):
         except (TypeError, ValueError):
             return JsonResponse({"error": "invalid parameters"}, status=400)
         only_after_vacancy = request.GET.get("only_after_vacancy", "1") != "0"
-        # Same candidate cap as the export's default: the cap is the BH family size, so a
-        # different cap would give different q-values for the very same candidates.
+        # Same candidate cap as the export's default, so the card and the export list the same candidates
+        # (their q-values are adjusted over every channel that could have been one, whatever the cap).
         max_candidates = configured_max_candidates()
 
         # The closure the export uses too: the recorded date, else the day after the channel's last message.
@@ -1507,6 +1508,8 @@ class VacancyAnalysisView(View):
         # and the export agree by construction. ALL candidates are scored — only_after_vacancy
         # filters the response below, not the scoring, so per-candidate scores and the
         # BH-adjusted q-values match the batch export regardless of the toggle.
+        # The q-values are adjusted over every channel that could have been a candidate, as in the export.
+        family = candidate_family(ch.pk, closure_dt, after_end)
         score_map = _scores_abc(
             ch.pk,
             orphaned_pks,
@@ -1515,11 +1518,12 @@ class VacancyAnalysisView(View):
             closure_dt,
             after_end,
             {"AMPLIFIER_JACCARD", "NEW_ADOPTERS", "STRUCTURAL_EQUIV", "BROKERAGE"},
+            family,
         )
-        origin_map = _scores_origin(ch.pk, cand_ids, before_start, closure_dt, after_end)
+        origin_map = _scores_origin(ch.pk, cand_ids, before_start, closure_dt, after_end, family)
         # Writing style: the slowest score (it reads every channel's own posts to find what was pasted), and
         # the one read off the candidate's own words.
-        style_map, style_info = _scores_style(ch.pk, cand_ids, before_start, closure_dt, after_end)
+        style_map, style_info = _scores_style(ch.pk, cand_ids, before_start, closure_dt, after_end, family)
 
         # ── Build candidate list ──────────────────────────────────────────
         candidates = []
@@ -1590,6 +1594,7 @@ class VacancyAnalysisView(View):
             "candidates": candidates,
             "orphaned_count": total_orphaned,
             "style": style_info,
+            "candidate_family": family,
         }
         cache.set(cache_key, payload, self._CACHE_TTL)
         return JsonResponse(payload)

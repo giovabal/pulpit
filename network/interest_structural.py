@@ -5,9 +5,10 @@ communities among a post's forwarders. Telegram exposes only depth-1 forwarding,
 so the true structural-virality (Wiener-index) metric of Goel, Anderson, Hofman &
 Watts (*The structural virality of online diffusion*, Management Science 2016)
 cannot be reconstructed; *C* is a breadth-based proxy in that spirit, **not** that
-metric. Also computes **authority-weighted reach** *D* (Cha, Haddadi, Benevenuto &
-Gummadi, *Measuring user influence in Twitter*, ICWSM 2010, "weighted indegree"
-analogue) by walking the ``(forwarded_from, fwd_from_channel_post)`` join.
+metric. Also computes **authority-weighted reach** *D* — Pulpit's own construction, the
+forwarders of a post each counted by its authority; motivated by Cha, Haddadi, Benevenuto &
+Gummadi (*Measuring user influence in Twitter*, ICWSM 2010), who measure nothing of the kind —
+by walking the ``(forwarded_from, fwd_from_channel_post)`` join.
 
 Output is a JSON-serialisable dict written to
 ``exports/<name>/data/interesting_messages.json`` by

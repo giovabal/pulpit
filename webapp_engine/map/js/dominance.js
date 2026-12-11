@@ -98,7 +98,8 @@ function _renderHierarchy(meta) {
     ];
     var html = "<h2 id=\"hierarchy\">Hierarchy</h2>" +
         "<p class=\"text-muted small mb-2\">Is there a hierarchy? " + fmtInt(h.n_ranked) + " ranked channels, each test against " +
-        fmtInt(h.permutations) + " random orientations of the same pairs.</p>" +
+        fmtInt(h.permutations) + " random orientations of the same pairs" +
+        (h.springrank_nulls && h.springrank_nulls < h.permutations ? " (the SpringRank energy against the first " + fmtInt(h.springrank_nulls) + ")" : "") + ".</p>" +
         "<div class=\"table-responsive\"><table class=\"table table-sm mb-0\"><tbody>";
     rows.forEach(function(r) {
         html += "<tr><th scope=\"row\" class=\"fw-semibold\">" + r[0] + "</th><td>" + r[1] + "</td><td class=\"text-muted small\">" + r[2] + "</td></tr>";
@@ -117,7 +118,8 @@ function _renderPreamble(meta) {
     var rel = meta.relations || {};
     var parts = [
         fmtInt(meta.pairs) + " connected pairs, " + fmtInt(meta.links) + " directed links, " + fmtInt(meta.total_events) + " citation events; " +
-        fmtInt(meta.validated_links) + " links validated at q < " + meta.q_threshold + " (links under " + meta.min_events + " citations are not tested).",
+        fmtInt(meta.validated_links) + " links validated at q < " + meta.q_threshold + " (links under " + meta.min_events + " citations are not tested" +
+        (meta.tested_family ? "; q adjusted over the " + fmtInt(meta.tested_family) + " pairs of a citing and a cited channel" : "") + ").",
         "Roles: " + fmtInt(roles.dominant || 0) + " dominant, " + fmtInt(roles.dependent || 0) + " dependent, " + fmtInt(roles.broker || 0) + " broker, " + fmtInt(roles.allied || 0) + " allied, " + fmtInt(roles.peripheral || 0) + " peripheral.",
         "Pairs: " + fmtInt(rel.dependence || 0) + " dependence, " + fmtInt(rel.alliance || 0) + " alliance, " + fmtInt(rel.unvalidated || 0) + " unvalidated.",
     ];

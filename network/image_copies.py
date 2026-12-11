@@ -43,6 +43,8 @@ IMAGE_COPY_DISTANCE_DEFAULT = 6
 IMAGE_BOILERPLATE_SHARE = 0.2
 #: Channels with fewer image posts keep every image (no boilerplate can be told apart).
 IMAGE_BOILERPLATE_MIN_POSTS = 5
+# An image is boilerplate only from this many of the channel's posts (the share alone is one post of five).
+IMAGE_BOILERPLATE_MIN_OCCURRENCES = 2
 #: Rows per block of the all-pairs Hamming comparison (a block × all-hashes XOR matrix, ~100 MB at 50k hashes).
 _CHUNK = 256
 #: Message ids per database query when the posts of copy links are looked up (``post_keys``).
@@ -86,6 +88,14 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="image_copies",
         affects="Channels with fewer image posts keep all their images.",
         source=f"{_SOURCE}: IMAGE_BOILERPLATE_MIN_POSTS",
+    ),
+    FixedParameter(
+        name="Image copies: boilerplate minimum occurrences",
+        value=IMAGE_BOILERPLATE_MIN_OCCURRENCES,
+        scope="image_copies",
+        affects="An image is a channel's boilerplate only when at least this many of its posts show it, whatever "
+        "the share: with five posts the share alone would be one post.",
+        source=f"{_SOURCE}: IMAGE_BOILERPLATE_MIN_OCCURRENCES",
     ),
 )
 
@@ -171,7 +181,7 @@ def _strip_boilerplate(posts: list[_Post]) -> None:
         counts: collections.Counter[int] = collections.Counter()
         for post in channel_posts:
             counts.update(post.images)
-        floor = max(2, int(np.ceil(IMAGE_BOILERPLATE_SHARE * len(channel_posts))))
+        floor = max(IMAGE_BOILERPLATE_MIN_OCCURRENCES, int(np.ceil(IMAGE_BOILERPLATE_SHARE * len(channel_posts))))
         boilerplate = {image for image, c in counts.items() if c >= floor}
         if boilerplate:
             for post in channel_posts:

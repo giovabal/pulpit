@@ -606,8 +606,8 @@ PANELS: tuple[Panel, ...] = (
         "forwards-history-data",
         "forwards",
         (FORWARDS,),
-        "Number of messages forwarded from other monitored channels each month. A proxy for cross-channel "
-        "amplification activity.",
+        "Number of messages forwarded from a stored channel each month, monitored or not, the channel's own "
+        'included. A proxy for amplification activity; "What the posts are" tells the sources apart.',
     ),
     Panel(
         "post-kinds-history",

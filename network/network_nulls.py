@@ -154,7 +154,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
 )
 
 type StatisticsFn = Callable[[nx.DiGraph, frozenset[str], "frozenset[str] | None"], dict[str, Any]]
-type CentralizationFn = Callable[[list[float]], "float | None"]
+type CentralizationFn = Callable[[list[float], str], "float | None"]
 
 
 def _light_copy(graph: nx.DiGraph) -> nx.DiGraph:
@@ -248,7 +248,7 @@ def _all_statistics(
     values = _flatten(statistics(graph, dead, selected_groups))
     for key in centrality_keys:
         scores = _centrality_values(graph, key, dead)
-        values[f"centralization.{key}"] = centralization(scores) if scores is not None else None
+        values[f"centralization.{key}"] = centralization(scores, key) if scores is not None else None
     return values
 
 

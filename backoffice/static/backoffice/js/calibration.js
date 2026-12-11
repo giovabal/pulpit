@@ -473,7 +473,8 @@
                 title: "Tests on graphs without structure",
                 note: "A calibrated test reads nothing where there is nothing. One that reads high flags " +
                     "structure that is not there: take its borderline results as not significant. One that " +
-                    "reads low misses some: what it flags stands.",
+                    "reads low misses some: what the modularity test flags stands, but a baseline or a " +
+                    "robustness z, read on both sides, then flags too much below random.",
                 headers: ["Test", "Figures", "Reading"],
                 rows: view.tests.map(function(row) { return [row.test, row.detail, info.verdicts[row.verdict]]; }),
                 verdicts: view.tests.map(function(row) { return row.verdict; })

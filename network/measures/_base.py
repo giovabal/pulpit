@@ -56,8 +56,8 @@ def apply_measure(
 ) -> list[tuple[str, str]]:
     """Write a per-node scalar onto every node in ``graph_data``.
 
-    Used by the simple measure-application functions in ``_centrality`` and
-    ``_spreading`` whose only varying bit was the values dict, the key name,
+    Used by the simple measure-application functions in ``_centrality``
+    whose only varying bit was the values dict, the key name,
     and the label — the surrounding ``for node in graph_data["nodes"]: ...``
     loop was repeated identically a dozen times. Nodes absent from
     ``values`` receive ``default``.
@@ -139,8 +139,7 @@ def per_channel_message_counts(
     """Return ``{channel_id: count}`` of messages in ``channel_pks`` honouring the
     date window and each channel's in-target attribution periods.
 
-    ``alive``: when True (default), excludes messages marked as lost. Base node
-    measures pass ``alive=False`` to keep parity with historical totals.
+    ``alive``: when True (default), excludes messages marked as lost.
     ``extra_q``: optional Q filter merged with the base query (e.g. for
     forwarded-only sub-counts).
     ``environment_depth``: the export's environment depth — widens the period

@@ -28,13 +28,13 @@ Every layout answers a different question about the same network. Switching betw
 
 *Channels that cite each other heavily are pulled together; channels that ignore each other are pushed apart — producing spatial blobs that correspond to the ideological communities in the data.*
 
-ForceAtlas2 is a continuous force-directed layout. Every node repels every other node (like charged particles), and every edge pulls its two endpoint nodes together with a force proportional to edge weight — the run's `--edge-weight-strategy` weight, with a mutual tie's two directions added together. The simulation runs until forces balance. Pulpit seeds each run with a Kamada-Kawai initial placement (channels at their shortest-path distance, each edge as long as 1/weight, so strongly tied channels start close), and both passes are seeded, so a map comes out the same on every run.
+ForceAtlas2 is a continuous force-directed layout. Every node repels every other node (like charged particles), and every edge pulls its two endpoint nodes together with a force proportional to edge weight — the run's `--edge-weight-strategy` weight, with a mutual tie's two directions added together. The simulation runs for a fixed number of iterations (`--fa2-iterations`, by default seven per channel and at least 100). Pulpit seeds each run with a Kamada-Kawai initial placement (channels at their shortest-path distance, each edge as long as 1/weight, so strongly tied channels start close), and both passes are seeded, so a map comes out the same on every run.
 
-Pulpit uses **log-linear mode** (`linLogMode`), which replaces the usual linear attraction with a logarithmic one. This is specifically designed for scale-free networks — networks where a small number of hubs have orders of magnitude more connections than the majority of nodes. Without log-linear mode, hubs drag everything so strongly toward themselves that the rest of the network collapses into undifferentiated mass around them. Log-linear mode lets the peripheral channels spread out while still anchoring hubs visually.
+Pulpit uses **log-linear mode** (`linLogMode`), which replaces the usual linear attraction with a logarithmic one (Noack's LinLog energy model). A long tie then pulls little more than a short one, so densely tied groups contract and loosely tied ones drift apart: the clusters a layout shows are close to those a modularity-based detection finds. What ForceAtlas2 designs for networks with a few very large hubs is another setting, also on here: the attraction along a tie is divided by the degree of one of its ends, which pushes hubs to the border of their cluster instead of piling everything around them.
 
 **Reference:** Jacomy, M., Venturini, T., Heymann, S. & Bastian, M. (2014) "ForceAtlas2, a Continuous Graph Layout Algorithm for Handy Network Visualization Designed for the Gephi Software." *PLOS ONE* 9(6). [doi:10.1371/journal.pone.0098679](https://doi.org/10.1371/journal.pone.0098679)
 
-**In practice:** FA2 is the most interpretable general-purpose layout for political Telegram networks. Communities tend to appear as convex spatial blobs, hub channels sit near the dense centres of their clusters, and channels that bridge communities appear between those blobs. The layout is not the same across re-exports — it converges to a similar structure but can rotate or mirror between runs. Use `--layouts-3d FA2` to include it in the 3D viewer's dropdown.
+**In practice:** FA2 is the most interpretable general-purpose layout for political Telegram networks. Communities tend to appear as convex spatial blobs, hub channels sit near the dense centres of their clusters, and channels that bridge communities appear between those blobs. The layout is the same across re-exports of the same network. Use `--layouts-3d FA2` to include it in the 3D viewer's dropdown.
 
 **Example.** A network of ~600 channels produces five FA2 clusters that closely match the five organizations assigned in the admin interface, with two small "bridge" channels sitting in the white space between the far-right and mainstream-right blobs — channels that the algorithm, without any organizational information, identifies as inter-community connectors.
 
@@ -42,15 +42,15 @@ Pulpit uses **log-linear mode** (`linLogMode`), which replaces the usual linear 
 
 ## Kamada-Kawai
 
-*Every pair of channels is placed at a geometric distance proportional to how many hops separate them in the citation network — the most faithful translation of graph topology into spatial coordinates.*
+*Every pair of channels is placed at a geometric distance proportional to the length of the shortest citation path between them, a strong tie counting as a short step — the most faithful translation of graph topology into spatial coordinates.*
 
-The Kamada-Kawai algorithm minimises a **stress function**: the sum of squared differences between the graph-theoretic shortest-path distance and the Euclidean distance for every pair of nodes. When the stress is zero, geometric distance perfectly mirrors network distance. In practice, stress is never zero (embedding a graph into a plane is mathematically impossible without distortion), but the algorithm finds the placement that distorts it least.
+The Kamada-Kawai algorithm minimises a **stress function**: the sum, over every pair of nodes, of the squared difference between the graph-theoretic shortest-path distance and the Euclidean distance, each pair weighted by the inverse square of its path distance so that near pairs count most. The path follows the direction of the citations, each tie as long as 1/weight; a pair with no path either way is set far apart. When the stress is zero, geometric distance perfectly mirrors network distance. In practice, stress is never zero (embedding a graph into a plane is mathematically impossible without distortion), but the algorithm finds the placement that distorts it least.
 
 Pulpit uses KK as the **seed layout for ForceAtlas2** in both 2D and 3D, giving FA2 a principled starting point. KK is also available as a standalone extra layout — it shows you the "ground truth" topology before FA2 applies its aesthetic refinements.
 
 **Reference:** Kamada, T. & Kawai, S. (1989) "An algorithm for drawing general undirected graphs." *Information Processing Letters* 31(1). [doi:10.1016/0020-0190(89)90102-6](https://doi.org/10.1016/0020-0190(89)90102-6)
 
-**In practice:** Kamada-Kawai is slower than FA2 — expect a few seconds for networks above 300 nodes — but gives a purer picture of topological distances. Channels that appear isolated in FA2 because they are attached to a large cluster are placed at their true geodesic distance from other nodes. Use it to double-check whether the spatial separation you see in FA2 is real or a force-balance artefact.
+**In practice:** Kamada-Kawai is slower than FA2 — expect a few seconds for networks above 300 nodes — but gives a purer picture of topological distances. Channels that appear isolated in FA2 because they are attached to a large cluster are placed at their shortest-path distance from other nodes. Use it to double-check whether the spatial separation you see in FA2 is real or a force-balance artefact.
 
 ---
 
@@ -58,9 +58,11 @@ Pulpit uses KK as the **seed layout for ForceAtlas2** in both 2D and 3D, giving 
 
 *Channels are positioned along axes derived from the network's own mathematics — revealing the main structural fault lines.*
 
-Spectral layout places channels using the eigenvectors of the **normalised Laplacian matrix** of the undirected graph. The Laplacian encodes the network's connectivity: its smallest non-trivial eigenvector (the Fiedler vector) cuts the graph into its two most loosely connected halves with the minimum number of edge cuts. Successive eigenvectors reveal progressively finer structure.
+Spectral layout places channels using the eigenvectors of the **Laplacian matrix** (D − A, on the tie weights of the undirected W+Wᵀ graph). The Laplacian encodes the network's connectivity: its smallest non-trivial eigenvector (the Fiedler vector) cuts the graph into its two most loosely connected halves with the minimum number of edge cuts. Successive eigenvectors reveal progressively finer structure.
 
 In 3D, Pulpit uses the three smallest non-trivial eigenvectors as the three spatial coordinates. This is mathematically equivalent to computing the graph's principal spectral decomposition.
+
+The eigenvectors are those of the **largest connected component**. Over a network in several parts the smallest eigenvectors only tell the parts from one another, and say nothing of what is inside each; the channels outside the largest component (those without a tie, small separate groups) are therefore set on a sphere around it, the members of a group side by side.
 
 **Reference:** Koren, Y. (2005) "Drawing graphs by eigenvectors: theory and practice." *Computers & Mathematics with Applications* 49(11–12). [doi:10.1016/j.camwa.2004.08.015](https://doi.org/10.1016/j.camwa.2004.08.015)
 
@@ -74,7 +76,7 @@ In 3D, Pulpit uses the three smallest non-trivial eigenvectors as the three spat
 
 *A force-directed layout that distributes nodes more evenly than ForceAtlas2, trading hub emphasis for visual balance.*
 
-The Fruchterman-Reingold algorithm applies the same attract/repel mechanics as ForceAtlas2 but with linear (rather than log-linear) forces. This means hubs do not disproportionately attract their neighbours — every edge contributes the same attractive force regardless of a node's total degree. The result is a more spatially balanced picture in which peripheral channels are not compressed into the hub's shadow.
+The Fruchterman-Reingold algorithm applies the same attract/repel mechanics as ForceAtlas2 with forces of its own: attraction grows with the square of the distance and repulsion falls with the distance, without ForceAtlas2's logarithmic attraction and degree-weighted repulsion. Hubs do not disproportionately repel their surroundings — every edge pulls by the same rule whatever a node's total degree. The result is a more spatially balanced picture in which peripheral channels are not compressed into the hub's shadow.
 
 In Pulpit, Spring is computed in **3D** with 200 iterations. Because it does not apply log-linear attenuation, it is better suited for networks with flatter degree distributions where no single hub dominates.
 
@@ -98,7 +100,7 @@ The circular layout assigns positions purely by rank along a circle, with no inf
 
 *Channels are placed in concentric rings, one ring per detected community — making community membership the primary organizing principle.*
 
-Community shells uses NetworkX's `shell_layout` algorithm with community assignments as input. The largest community occupies the outermost ring, progressively smaller communities fill inner rings, and isolated nodes sit in the centre. Each ring's nodes are arranged at equal angular intervals around their shell.
+Community shells uses NetworkX's `shell_layout` algorithm with community assignments as input. The largest community occupies the outermost ring and progressively smaller communities fill the inner rings; the smallest sits at the centre when it is a single channel. Channels without a community form a ring of their own, placed by its size like the others. Each ring's nodes are arranged at equal angular intervals around their shell.
 
 Pulpit picks the community strategy in this order of preference: **LEIDEN → LEIDEN_DIRECTED → CONSENSUS → LOUVAIN → first available strategy**. If no community strategy has been computed, it falls back to a plain shell layout without community grouping.
 
@@ -156,9 +158,9 @@ This is an approximation of the exact maximum-likelihood hyperbolic embedding (M
 
 **Reference:** Krioukov, D., Papadopoulos, F., Kitsak, M., Vahdat, A. & Boguñá, M. (2010) "Hyperbolic geometry of complex networks." *Physical Review E* 82. [doi:10.1103/PhysRevE.82.036106](https://doi.org/10.1103/PhysRevE.82.036106)
 
-**In practice:** the hyperbolic layout answers one question particularly clearly: *who is at the centre of the information ecosystem and who merely echoes at its edge?* Channels with many bidirectional citations land near the centre; single-purpose amplifiers with high out-degree but low in-degree land toward the periphery. The radial distance is an independent signal from community membership — a peripheral channel may still belong to a politically central community, and the combination of colour (community) and radial distance (centrality) encodes two structural dimensions simultaneously.
+**In practice:** the hyperbolic layout answers one question particularly clearly: *who is at the centre of the information ecosystem and who merely echoes at its edge?* Channels with many ties, cited or citing, land near the centre; channels with few land toward the periphery. The radius counts both directions together: a channel that forwards from a great many others and is cited by none sits as near the centre as a much-cited source, so read the direction from the map's arrows or the in- and out-degree columns, not from the radius. The radial distance is an independent signal from community membership — a peripheral channel may still belong to a politically central community, and the combination of colour (community) and radial distance (centrality) encodes two structural dimensions simultaneously.
 
-**Example.** In a right-wing Telegram network, the hyperbolic view places three channels at the absolute centre — a news aggregator, a political commentator, and a meme channel — surrounded by rings of regional channels, then single-issue channels, then foreign-language reposters at the outermost edge. The visual immediately answers the editorial question: *which three channels would you need to monitor to track almost all original content entering this ecosystem?*
+**Example.** In a right-wing Telegram network, the hyperbolic view places three channels at the absolute centre — a news aggregator, a political commentator, and a meme channel — surrounded by rings of regional channels, then single-issue channels, then foreign-language reposters at the outermost edge. The visual immediately answers the editorial question: *which three channels are tied to the largest part of this ecosystem?*
 
 ---
 

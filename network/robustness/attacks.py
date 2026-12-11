@@ -65,8 +65,9 @@ import networkx as nx
 import numpy as np
 
 # Ball radius ℓ for the collective-influence scorer.  Morone & Makse (2015)
-# use small radii (ℓ = 2–3, bounded by the network diameter); 2 keeps the
-# per-node cost proportional to the two-hop neighbourhood.
+# test ℓ = 1–5 and find the result settled from ℓ = 3–4 (bounded by the network
+# diameter); 2 is a cheaper approximation, keeping the per-node cost
+# proportional to the two-hop neighbourhood.
 CI_RADIUS = 2
 
 # PageRank attack order (``pagerank`` / ``pagerank_dyn``): networkx's defaults, named and passed
@@ -270,7 +271,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="The collective_influence attacks score a node by (k − 1) times the summed (k − 1) of the nodes "
         "exactly ℓ hops away on the undirected projection.",
         source=f"{_SOURCE}: CI_RADIUS",
-        note="Morone & Makse (2015) use small radii (ℓ = 2–3).",
+        note="Morone & Makse (2015) test ℓ = 1–5 and find the result settled from ℓ = 3–4; 2 is a cheaper "
+        "approximation.",
     ),
     FixedParameter(
         name="PageRank attack: damping factor α",

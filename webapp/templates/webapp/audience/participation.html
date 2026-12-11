@@ -40,8 +40,12 @@
       <i class="bi bi-lightning-charge sc-icon" aria-hidden="true"></i>
       <span class="sc-label">Hyperactive accounts</span>
       <div class="sc-value-row"><span class="sc-value">{{ overall.hyperactive.accounts|thousands }}</span><span class="sc-note">{{ overall.hyperactive.account_share|pct:1 }} of accounts</span></div>
+      {% if overall.hyperactive.min_replies %}
       <span class="sc-secondary">writing <strong>{{ overall.hyperactive.reply_share|pct }}</strong> of replies</span>
       <span class="sc-secondary"><strong>{{ overall.hyperactive.min_replies|thousands }}</strong> or more replies each</span>
+      {% else %}
+      <span class="sc-secondary">The rule cannot tell here: at least three accounts in four wrote the same number of replies.</span>
+      {% endif %}
     </div>
   </div>
 

@@ -617,12 +617,12 @@
                 <label class="ops-flag">
                   <input type="radio" name="edge_weight_strategy" value="PARTIAL_REFERENCES" {% if ad.SA_EDGE_WEIGHT_STRATEGY == "PARTIAL_REFERENCES" %}checked{% endif %}>Partial references
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                     title="count / forwarded-or-citing messages from source (default)"></i>
+                     title="count / the citing channel's forwarding-or-citing messages (default)"></i>
                 </label>
                 <label class="ops-flag">
                   <input type="radio" name="edge_weight_strategy" value="PARTIAL_MESSAGES" {% if ad.SA_EDGE_WEIGHT_STRATEGY == "PARTIAL_MESSAGES" %}checked{% endif %}>Partial messages
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                     title="count / total messages from source channel"></i>
+                     title="count / the citing channel's total messages"></i>
                 </label>
                 <label class="ops-flag">
                   <input type="radio" name="edge_weight_strategy" value="TOTAL" {% if ad.SA_EDGE_WEIGHT_STRATEGY == "TOTAL" %}checked{% endif %}>Total count

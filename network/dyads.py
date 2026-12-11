@@ -35,8 +35,9 @@ import networkx as nx
 DYADS_DIR = "dyads"
 
 WAVE_ACTOR_RULE = (
-    "waves cover the observed channels (dead leaves excluded) of every timeline period's graph; a channel absent "
-    "from a period's graph is marked absent in waves/presence.csv and has an empty row and column that period"
+    "waves cover the observed channels (dead leaves excluded) of every timeline period's graph; a channel not "
+    "observed in a period — absent from its graph, or only cited there — is marked 0 in waves/presence.csv and "
+    "its row and column are all 0 that period: recode them as missing (structural zeros)"
 )
 EVENT_RULE = (
     "one row per forward, mention, near-copy and image copy counted on an edge of the exported graph, at the "
@@ -316,7 +317,8 @@ def write_dyadic_bundle(
         waves_row = (
             "| `waves/wave_<period>.csv` | Binary adjacency of each timeline period over the union of the periods' "
             "observed channels (row = citing, column = cited) |\n"
-            "| `waves/presence.csv` | 1 when the channel is part of that period's graph, 0 when not |\n"
+            "| `waves/presence.csv` | 1 when the channel is observed in that period, 0 when it is absent from "
+            "its graph or only cited there (its row and column are then all 0: recode as missing) |\n"
         )
     elif waves_skipped:
         waves_row = (

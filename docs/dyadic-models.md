@@ -18,7 +18,7 @@ Every ordered pair of channels (i, j) is one observation, and two outcomes are m
 | Dependent variable | Meaning |
 | :-- | :-- |
 | **Tie (0/1)** | Does i cite j at all? A linear probability model: a coefficient is a change in the probability of a tie. |
-| **log(1 + citations)** | How intensely: the raw forwards + mentions (+ near-copies) from i to j, whatever `--edge-weight-strategy`. |
+| **log(1 + citations)** | How intensely: the raw forwards + mentions (+ near-copies and image copies, when those edges are on) from i to j, whatever `--edge-weight-strategy`. |
 
 | Predictor | Meaning |
 | :-- | :-- |
@@ -29,7 +29,7 @@ Every ordered pair of channels (i, j) is one observation, and two outcomes are m
 
 **Actors.** The observed channels — dead leaves are left out, since their own citations were never read and their row of the dyad matrix is unknown — that hold a label in every partition group used. A group is used when it has at least two labels among the observed channels and labels at least half of them; a sparser group is left out (and named in the output) rather than dropping every channel it does not label. A predictor constant across all pairs is dropped. Above 3,000 actors the regression is skipped: the dyad table grows with the square.
 
-**Inference.** Dyads are not independent — every row and every column of the matrix shares a channel — so the ordinary standard errors (and the t-statistics' textbook p-values) are wrong. Pulpit uses the multiple-regression quadratic assignment procedure with **double semi-partialling** (Dekker, Krackhardt & Snijders 2007): for each predictor, its residual on all the other predictors is permuted — rows and columns together, by one random relabelling of the channels — and the model refitted; the observed |t| is compared with the permuted ones. Of the permutation schemes for MRQAP, it is the one that keeps its size under the collinearity and the row / column autocorrelation network data has (Dekker et al. 2007), where Krackhardt's (1988) original Y-permutation does not. `--mrqap-permutations` (default 1000, panel *MRQAP permutations*) sets the relabellings per predictor; the p-value is two-sided add-one, so its floor is 1/(N+1). Each permutation is evaluated through the Frisch–Waugh–Lovell identity, at the cost of a regression on one column.
+**Inference.** Dyads are not independent — every row and every column of the matrix shares a channel — so the ordinary standard errors (and the t-statistics' textbook p-values) are wrong. Pulpit uses the multiple-regression quadratic assignment procedure with **double semi-partialling** (Dekker, Krackhardt & Snijders 2007): for each predictor, its residual on all the other predictors is permuted — rows and columns together, by one random relabelling of the channels — and the model refitted; the observed |t| is compared with the permuted ones. Of the permutation schemes for MRQAP, it is one of the two that keep their size under the collinearity and the row / column autocorrelation network data has (Dekker et al. 2007; the other is Freedman–Lane semi-partialling), where permuting the raw data, or the partialling of Krackhardt (1988), does not. `--mrqap-permutations` (default 1000, panel *MRQAP permutations*) sets the relabellings per predictor; the p-value is two-sided add-one, so its floor is 1/(N+1). Each permutation is evaluated through the Frisch–Waugh–Lovell identity, at the cost of a regression on one column.
 
 **Reported** — in the network table's *Dyadic regression (MRQAP)* section, the `MRQAP models` and `MRQAP coefficients` sheets of `network_table.xlsx` and `data/mrqap.json` (and per timeline period): for each model R², the intercept, and per predictor the coefficient, the **standardised β** (in standard deviations of predictor and outcome, so predictors compare), t and the permutation p.
 
@@ -43,7 +43,8 @@ Every ordered pair of channels (i, j) is one observation, and two outcomes are m
 ### Guardrails
 
 - **Reverse tie is endogenous.** It is a control, not a cause: i and j citing each other may share a third reason. Read the other coefficients *given* reciprocity.
-- **The tie model is linear.** Predicted probabilities can leave [0, 1]; the signs and relative sizes of the coefficients are what to read, and the log-citation model is the check on intensity.
+- **The tie model is linear.** Predicted probabilities can leave [0, 1]; the signs and relative sizes of the coefficients are what to read, and the log-citation model is the check on intensity. The simulations behind double semi-partialling (Dekker et al. 2007) cover continuous and count outcomes: for a binary tie on a sparse network the size of the test is not established, another reason to read the two models together.
+- **A network without a tie between its actors** (a sparse period) is not fitted: there is nothing to regress.
 - **One window, one boundary.** The model describes ties inside the export's in-target scope and date window; channels outside it, or ties lost to deleted messages, are not in the data (coverage is a floor — see [the measures catalogue](network-measures.md#coverage-is-a-floor-not-a-census)).
 - **No dependence terms.** MRQAP corrects the inference for network dependence but does not model it: triadic closure, popularity snowballing or the timing of citations belong to ERGMs, SAOMs and relational event models — hence the export below.
 
@@ -73,7 +74,7 @@ Every ordered pair of channels (i, j) is one observation, and two outcomes are m
 | `--mrqap-permutations N` | *MRQAP permutations* | `[computation].mrqap_permutations` | 1000 |
 | `--dyadic-export` | Outputs → *Dyadic export* | `[outputs].dyadic_export` | off |
 
-Both run on the full range and, with `--timeline-step year`, on every year (the regression per year in `data_YYYY/mrqap.json`; the bundle's waves from the year graphs). The fixed parameters behind them — actor and predictor rules, seed, the actor limit — are listed in each export's `PARAMETERS.md`.
+Both run on the full range and, with `--timeline-step`, on every period (the regression per period in `data_<period>/mrqap.json`; the bundle's waves from the period graphs, which need disjoint periods: none under `--timeline-window`). The fixed parameters behind them — actor and predictor rules, seed, the actor limit — are listed in each export's `PARAMETERS.md`.
 
 ---
 

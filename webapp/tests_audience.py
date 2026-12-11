@@ -159,6 +159,23 @@ class ParticipationTests(_Corpus):
         self.assertAlmostEqual(row["gini"], 0.0)
         self.assertAlmostEqual(row["effective_number"], audience.MIN_CONCENTRATION_COMMENTERS)
 
+    def test_no_fence_when_the_quartiles_coincide(self) -> None:
+        # Eight accounts in ten wrote one reply: Q1 = Q3 = 1, and the fence would be 1 whatever the skew.
+        counts = [1] * 80 + [2] * 10 + [5] * 6 + [40] * 4
+        fences = audience.adjusted_fences(counts)
+        self.assertEqual((fences["iqr"], fences["upper"], fences["lower"]), (0.0, None, None))
+        for sender, n in enumerate(counts):
+            self.reply(self.post_b, 100 + sender, n=n)
+        overall = audience.participation()["overall"]
+        hyper = overall["hyperactive"]
+        # Nothing is told: the figures are empty, and the twenty accounts that came back are not "hyperactive".
+        self.assertEqual(
+            (hyper["accounts"], hyper["account_share"], hyper["reply_share"], hyper["min_replies"]),
+            (None, None, None, None),
+        )
+        rows = {row["channel_id"]: row for row in audience.participation()["channels"]}
+        self.assertIsNone(rows[self.b.pk]["hyperactive_reply_share"])
+
     def test_hyperactive_accounts_are_the_adjusted_boxplot_outliers(self) -> None:
         for sender in range(30):
             self.reply(self.post_b, 100 + sender, n=1 + sender % 3)

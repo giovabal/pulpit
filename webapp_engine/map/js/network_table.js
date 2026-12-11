@@ -133,7 +133,7 @@ var METRIC_TOOLTIPS = {
     "Assortativity out→out": "Pearson correlation of out-degree between citing and cited channels; +1 = heavy citers cite heavy citers.",
     "Transitivity": "Share of connected triples that close into triangles: the global clustering coefficient, which complements mean clustering (an average of the channels' own coefficients). Luce & Perry 1949; Watts & Strogatz 1998.",
     "Global efficiency": "Mean reciprocal directed shortest-path length over all ordered pairs of channels; unreachable pairs count 0. How efficiently information can flow between any two channels, without restricting to a component. Latora & Marchiori 2001.",
-    "Algebraic connectivity": "Second-smallest eigenvalue of the undirected Laplacian (Fiedler value): zero for a disconnected network; larger values signal stronger cohesion and greater resistance to fragmentation. Fiedler 1973.",
+    "Algebraic connectivity": "Second-smallest eigenvalue of the weighted Laplacian (Fiedler value) of the largest connected component: larger values signal stronger cohesion and greater resistance to fragmentation; it depends on the edge weighting. Fiedler 1973.",
     "In-degree CV": "Coefficient of variation (σ/μ) of the in-degrees. Low = citations spread evenly; high = a few hubs absorb most of them.",
     "Out-degree CV": "Coefficient of variation (σ/μ) of the out-degrees. Low = channels cite equally; high = a few channels make most citations.",
     "Mean Burt's constraint": "Mean of the channels' Burt constraint; lower = more brokerage across structural holes.",
@@ -150,7 +150,7 @@ var HOMOPHILY_TOOLTIPS = {
 
 // Column headers of the significance block: the baselines a whole-network row is tested against.
 var SIGNIFICANCE_TOOLTIPS = {
-    "configuration": "Random networks with every channel's in/out-degree (and, approximately, strength): z and two-sided p of the statistic against them. Degree statistics are held fixed by construction.",
+    "configuration": "Random networks with every channel's in/out-degree and its own tie weights (out-strength exact, in-strength left to chance): z and two-sided p of the statistic against them. Degree statistics are held fixed by construction.",
     "reciprocal": "As the configuration baseline, also keeping every channel's reciprocated ties: a deviation that survives is not explained by mutual citation alone.",
     "random": "A random network with the same channels and number of ties (channels that are only cited never cite) — the baseline for the degree statistics.",
     "label_permutation": "The labels shuffled over the same channels, the network fixed.",
@@ -191,7 +191,7 @@ var STRATEGY_COL_TOOLTIPS = {
     "Modularity": "Newman & Girvan (2004): share of the ties that fall within communities minus the share expected at random. Range −0.5–1. A high value alone is not evidence of communities — sparse random networks reach 0.3–0.8 too (Guimerà et al. 2004); read it with the z column.",
     "Random networks": "Best modularity the method's optimiser reaches on random networks, mean ± standard deviation. Each keeps every channel's in- and out-degree, its mutual and one-way ties and its weights, dealt as the channel deals them among more and less cited channels; only who is tied to whom is redrawn. Shown for the modularity-maximising methods (Leiden, Leiden directed, Louvain) only.",
     "Excess": "Best modularity the optimiser reaches on this network minus the random networks' mean, both with the same number of runs: how much more modular the network is than chance makes it. The steadiest reading of the test. The partition reported in the Modularity column is the best of many more runs, so its value can be a little higher.",
-    "Modularity z": "The excess in standard deviations of the random networks, ± its standard error (the deviation is itself estimated from a limited number of networks, so a large z is known to about a tenth of itself). Large and positive → real community structure; near 0 or negative → no more modular than chance.",
+    "Modularity z": "The excess in standard deviations of the random networks, ± its standard error (the deviation is itself estimated from a limited number of networks, so a large z is known to about 7% of itself with 100 networks). Large and positive → real community structure; near 0 or negative → no more modular than chance.",
     "p (random)": "One-sided Monte-Carlo p-value: (number of random networks at least as modular as this one + 1) / (random networks + 1). Its floor is set by the number of random networks.",
     "Inter-community ratio": "Share of all directed ties whose two channels belong to different communities. 0 = every tie internal; 1 = every tie crosses a community boundary. High values indicate a fragmented, competitive structure.",
     "Mean E-I index": "Weighted mean of community E-I indices (Krackhardt & Stern 1988): (external − internal) / (external + internal) per community, aggregated by connection volume. Range −1 (fully cohesive) to +1 (fully competitive).",
@@ -253,7 +253,13 @@ function _render_summary(data) {
         var tip = _metric_tooltip(baseLabel);
         if (!tip) {
             var m = baseLabel.match(/^(.*)\s+centralisation$/);
-            if (m) tip = "Freeman (1978) network centralisation of " + m[1] + "; 0 = evenly spread, 1 = a star.";
+            // The degree centralities get Freeman's index; PageRank and HITS, and every centralisation of an
+            // export made before 0.32 ("approx."), are read against the top score observed.
+            if (m && /\(Freeman,/.test(row.label)) {
+                tip = "Freeman (1978) centralisation of " + m[1] + ": the gaps between the top channel and each of the others, over the largest sum a network of this size can give (a star). 0 = evenly spread, 1 = a star.";
+            } else if (m) {
+                tip = "How far the other channels' " + m[1] + " stands below the top channel's: 1 − their mean ÷ the top score. 0 = all equal, 1 = one channel holds everything. Not Freeman's index: a network without structure reads well above 0.";
+            }
         }
         if (!tip && row.group === "Homophily") tip = HOMOPHILY_TOOLTIPS[baseLabel.replace(/^.*?:\s*/, "")];
         if (tip) td1.title = tip;

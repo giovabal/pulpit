@@ -31,15 +31,15 @@ The hot layer answers: **did this post outperform other posts on the same channe
 
 Raw views, forwards, and reactions favour large channels by construction: a channel with 10× the subscribers will tend to have 10× the engagement on every post. Ranking globally by raw counts therefore reproduces the channel-size ranking, which is rarely the question the analyst is asking.
 
-The cleanest fix in the social-media-analytics literature is to z-score each facet *inside its own channel*: subtract the channel's mean for that facet and divide by the channel's standard deviation. The resulting number is comparable across channels of any size — *"this post was 3.2 standard deviations above what this channel usually gets"*.
+The fix Pulpit uses is to z-score each facet *inside its own channel*: subtract the channel's mean for that facet and divide by the channel's standard deviation. The resulting number is comparable across channels of any size — *"this post was 3.2 standard deviations above what this channel usually gets"*.
 
-**Reference:** Salganik, M. J., Dodds, P. S. & Watts, D. J. (2006) "Experimental study of inequality and unpredictability in an artificial cultural market." *Science* 311(5762). [doi:10.1126/science.1121066](https://doi.org/10.1126/science.1121066)
+**Background:** Salganik, M. J., Dodds, P. S. & Watts, D. J. (2006) "Experimental study of inequality and unpredictability in an artificial cultural market." *Science* 311(5762). [doi:10.1126/science.1121066](https://doi.org/10.1126/science.1121066) — why raw popularity is a poor guide to what a post is worth: success compounds on earlier success. The per-channel z-score is Pulpit's own normalisation, not a method of that paper.
 
-**In practice:** on a real dev-DB channel of 105,825 alive messages, the z-scored facets land on a textbook distribution (mean ≈ 0, stddev ≈ 1 by construction). The top message scored z_views ≈ 121 — twelve dozen standard deviations above the channel's own baseline. That kind of post is what the analyst wants to find; raw-view sorting would have buried it under a hundred routine posts from the largest in-target channel.
+**In practice:** on a real dev-DB channel of 105,825 alive messages, the z-scored facets land on a textbook distribution (mean ≈ 0, stddev ≈ 1 by construction). The top message scored z_views ≈ 121 — a hundred and twenty standard deviations above the channel's own baseline. That kind of post is what the analyst wants to find; raw-view sorting would have buried it under a hundred routine posts from the largest in-target channel.
 
 ### How the composite works
 
-A single number is more useful than three. The composite blends the three facet z-scores with literature-default weights:
+A single number is more useful than three. The composite blends the three facet z-scores with Pulpit's own default weights:
 
 ```
 interest_score = 0.5 · z(reactions) + 0.3 · z(forwards) + 0.2 · z(views)
@@ -47,13 +47,15 @@ interest_score = 0.5 · z(reactions) + 0.3 · z(forwards) + 0.2 · z(views)
 
 The weighting puts deliberate engagement (reactions, which require a tap) above rebroadcast intent (forwards, which require some judgement) above passive exposure (views, which are nearly automatic).
 
-**References:**
+The weights themselves are a judgement of that order, not an estimate from the literature: change them with `--weights` if your question orders the facets differently. The two papers below are background on why the facets differ, and neither proposes weights or a composite.
+
+**Background:**
 - Suh, B., Hong, L., Pirolli, P. & Chi, E. H. (2010) "Want to be retweeted? Large scale analytics on factors impacting retweet in Twitter network." *SocialCom* 2010. [doi:10.1109/SocialCom.2010.33](https://doi.org/10.1109/SocialCom.2010.33)
 - Cha, M., Haddadi, H., Benevenuto, F. & Gummadi, K. P. (2010) "Measuring user influence in Twitter: the million follower fallacy." *ICWSM* 2010. [aaai.org/ojs/index.php/ICWSM/article/view/14033](https://ojs.aaai.org/index.php/ICWSM/article/view/14033)
 
 **Partial renormalisation for missing facets.** Not every Telegram message carries all three counters. Sticker posts often lack `views`. Old crawls sometimes recorded `forwards = NULL`. When a facet is missing for a *specific* message, that facet is dropped from the formula and the remaining weights are rescaled to sum to 1 — so a media-only post is not penalised against a text post just because Telegram never reported its view count. `interest_score` is `NULL` only when *all three* facets are NULL.
 
-**Cold-start floor.** Channels with fewer than 30 alive messages receive `NULL` z-scores: the per-channel standard deviation is too noisy below that threshold to baseline anything meaningfully. These channels still appear in the standard message browser; they are simply absent from the "Top messages" rankings. The threshold is a defensible literature default — small enough to keep most active channels in scope, large enough that one anomalously popular post can't dominate a thin baseline.
+**Cold-start floor.** A facet with fewer than 30 alive messages carrying a value in the channel receives `NULL` z-scores, and so does one whose values are all equal (its weight then goes to the other facets): the per-channel standard deviation is too noisy below that threshold to baseline anything meaningfully. These channels still appear in the standard message browser; they are simply absent from the "Top messages" rankings. The threshold is Pulpit's own default (thirty is the usual rule of thumb for a mean and a standard deviation to be worth reading) — small enough to keep most active channels in scope, large enough that one anomalously popular post can't dominate a thin baseline.
 
 ### When the scores get refreshed
 
@@ -91,7 +93,7 @@ Enable with `--interest-structural` on `structural_analysis`. Both options below
 
 *"How many distinct communities did this post's forwards reach?"*
 
-For each origin message, Pulpit walks the set of in-target channels that forwarded it (the `forwarded_from = origin.channel, fwd_from_channel_post = origin.telegram_id` join), looks up each forwarder's community label from the chosen partition (default `LEIDEN_DIRECTED`, matching the [within-module role measure](network-measures.md#within-module-role) default), and counts the distinct labels. A post that ricochets inside its origin community scores `C = 1`; a post picked up across the religious-conservative, economic-nationalist, *and* libertarian clusters scores `C = 3`.
+For each origin message, Pulpit walks the set of in-target channels that forwarded it (the `forwarded_from = origin.channel, fwd_from_channel_post = origin.telegram_id` join), looks up each forwarder's community label from one partition — the first computed of `LEIDEN_DIRECTED`, `LEIDEN`, `LEIDEN_CPM`, any other detected partition, then a label group; there is no option to choose it —, and counts the distinct labels. The origin's own community is not looked at: a post forwarded inside one community only scores `C = 1`, whether that community is its own or another; a post picked up across the religious-conservative, economic-nationalist, *and* libertarian clusters scores `C = 3`.
 
 **Reference (adapted):** Goel, S., Anderson, A., Hofman, J. & Watts, D. J. (2016) "The structural virality of online diffusion." *Management Science* 62(1). [doi:10.1287/mnsc.2015.2158](https://doi.org/10.1287/mnsc.2015.2158)
 
@@ -103,11 +105,11 @@ Goel et al.'s structural-virality measure is the Wiener index of the diffusion t
 
 *"How prestigious were the channels that forwarded this post?"*
 
-Same downstream-forwarder set as C, but instead of counting distinct communities Pulpit sums each forwarder's authority centrality. The default authority is PageRank (computed via the existing [PAGERANK measure](network-measures.md#pagerank)), with a fallback chain to HITS authority and then to the **In-strength** column (`in_deg`, always populated by `apply_base_node_measures` regardless of `--measures`) based on what `--measures` selected. The in-strength fallback is the closest match to Cha et al.'s original "weighted indegree" — the raw count of incoming citations, tie-strength-weighted — and is preferred over the unweighted, normalised [in-degree centrality](network-measures.md#in-degree-centrality), which would treat one forward and a hundred forwards from the same channel identically.
+Same downstream-forwarder set as C, but instead of counting distinct communities Pulpit sums each forwarder's authority centrality. The default authority is PageRank (computed via the existing [PAGERANK measure](network-measures.md#pagerank)), with a fallback chain to HITS authority and then to the **In-strength** column (`in_deg`, always populated by `apply_base_node_measures` regardless of `--measures`) based on what `--measures` selected. The in-strength fallback — the raw count of incoming citations, tie-strength-weighted — is preferred over the unweighted, normalised [in-degree centrality](network-measures.md#in-degree-centrality), which would treat one forward and a hundred forwards from the same channel identically.
 
 **Reference:** Cha, M., Haddadi, H., Benevenuto, F. & Gummadi, K. P. (2010) "Measuring user influence in Twitter: the million follower fallacy." *ICWSM* 2010. [aaai.org/ojs/index.php/ICWSM/article/view/14033](https://ojs.aaai.org/index.php/ICWSM/article/view/14033)
 
-D is essentially Cha et al.'s *weighted indegree* applied at message-level instead of channel-level: a forward from a 30-PageRank channel counts an order of magnitude more than a forward from a 0.001-PageRank channel, so a post that got picked up by three hub channels can outrank a post forwarded by twenty marginal ones.
+D is Pulpit's own construction: the forwarders of a post, each counted by its authority. Cha et al. (2010) are its motivation, not its source — they show that an account's audience, retweets and mentions rank accounts differently, and measure none of them this way. A forward from a channel whose PageRank is 0.03 counts thirty times one from a channel at 0.001, so a post that got picked up by three hub channels can outrank a post forwarded by twenty marginal ones.
 
 **In practice:** D is most informative when read *alongside* the in-target forwarder count. A high D with a low forwarder count means *one or two hub channels* picked the post up — a structurally significant signal even though the absolute reach is small. A high D with a high forwarder count means broad pickup *including* hubs — the strongest possible diffusion outcome.
 
@@ -118,9 +120,9 @@ The structural layer encodes a few deliberate exclusions, each documented inline
 - **Self-forwards** are excluded. A channel rebroadcasting its own post inflates both C and D without saying anything about reach.
 - **Out-of-target forwarders** are dropped from the C / D calculation (community labels are only defined for in-target nodes per `graph_builder.build_graph`), but their count is emitted as a parallel `forwarder_count_out_of_target` field for transparency. The split lets you tell whether a post broke out of the in-target subset entirely or stayed within it.
 - **What counts as in-target** follows the run, not the channel's whole history. The in-target forwarders, and the origins, are the channels the run analyses: the graph's in-target nodes, plus its environment nodes when `--environment-depth` is set. A forward counts on the in-target side only when it was posted inside its channel's in-target periods, the same rule that decides which forwards become graph edges. A channel that was in target in 2022 and forwards a post in 2023 is an out-of-target forwarder for that post. So is a channel left out by `--filter-labels` or `--channel-types`. A channel that forwarded the same post both inside and outside its periods is counted once, as in-target.
-- **Window filter.** Forwards more than `--interest-window-days` days after the origin post are dropped (default 30, matching `--diffusion-window`). The window excludes anniversary or archival re-shares from the structural-reach figure. Pass `--interest-window-days 0` to disable.
+- **Window filter.** Forwards more than `--interest-window-days` days after the origin post are dropped (default 30, matching `--diffusion-window`). An origin whose own row is not stored has no date: the window cannot be applied to it, and every forward of it counts. The window excludes anniversary or archival re-shares from the structural-reach figure. Pass `--interest-window-days 0` to disable.
 - **Mentions** (the `Message.references` M2M) are *not* counted toward C or D, even though Pulpit elsewhere treats forwards and mentions symmetrically as edges in the graph. Telegram's `references` is a *message → channel* relation: when a post contains a t.me link to channel B, that creates a Message.references entry for B, not for any specific post of B. The relation doesn't carry message-level identity, so a faithful translation to *who mentioned this specific post* would require separate design. The `--interest-include-mentions` flag is accepted for forward compatibility and emits a warning when set; it is currently a no-op.
-- **Lost messages** (`is_lost=True`) are excluded on both sides of the join.
+- **Lost messages** (`is_lost=True`) are excluded on the forwarders' side. An origin that has since been deleted is still listed: its forwards happened.
 
 ### When the results are interpretable
 
@@ -149,7 +151,7 @@ Five new nullable columns on `Message`:
 
 | Column | Type | Meaning |
 | :----- | :--- | :------ |
-| `z_views` | `FloatField(null=True)` | Per-channel z-score of `views`. NULL when the channel is cold-start or the value itself was NULL. |
+| `z_views` | `FloatField(null=True)` | Per-channel z-score of `views`. NULL when the channel has under 30 messages with a view count, when they are all equal, or when the value itself was NULL. |
 | `z_forwards` | `FloatField(null=True)` | Same for `forwards`. |
 | `z_reactions` | `FloatField(null=True)` | Same for `total_reactions`. |
 | `interest_score` | `FloatField(null=True, db_index=True)` | Weighted composite. Indexed standalone and via the composite `(channel, interest_score)` for the per-channel sort. |
@@ -196,7 +198,7 @@ The file honours the same `_sanitize_nan_inf` + `allow_nan=False` discipline as 
 
 ### Timeline export
 
-When `--timeline-step year` is active alongside `--interest-structural`, the structural layer runs once on the global graph *and* once per calendar year — per-year payloads land in `data_YYYY/interesting_messages.json`. The hot layer is global only: per-channel z-scores are computed against the channel's all-time (or `--recency-days`) baseline regardless of timeline slicing, so an unusually engaging post stays an unusually engaging post no matter which year-slice you read it from.
+When `--timeline-step` is active alongside `--interest-structural`, the structural layer runs once on the global graph *and* once per period — per-period payloads land in `data_<period>/interesting_messages.json`. The interest score follows the dates too: in a period's file, and in the full-range file of a run bounded by `--startdate` / `--enddate`, it is recomputed against the channel's messages *inside those dates* (the file says so in `hot_layer_scope`), so a post is read against what its channel got in that period; a channel with fewer than 30 messages there, or an origin posted before it, has no score. Only an export without date bounds carries the all-time score stored on the message.
 
 ---
 

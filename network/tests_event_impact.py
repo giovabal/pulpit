@@ -7,7 +7,7 @@ from django.test import TestCase, override_settings
 
 from events.models import Event, EventType
 from network import event_impact
-from network.event_impact import _fit_at, _nw_lag, _ols_hac, compute_event_impact
+from network.event_impact import _fit_at, _nw_lag, _ols_hac, _placebo_p, _placebo_weeks, compute_event_impact
 from network.graph_builder import build_graph
 from webapp.models import Message
 from webapp.test_helpers import attribute, label_group, make_channel, make_label
@@ -55,6 +55,37 @@ class OlsHacTests(TestCase):
         comparison = trend + shock + rng.normal(scale=0.005, size=60)
         fit = _fit_at(30, 26, {"affected": affected, "comparison": comparison}, "share")
         self.assertAlmostEqual(fit["level"][0], 0.15, delta=0.02)
+
+    def test_placebos_are_cut_as_the_event_is(self) -> None:
+        # 100 weeks, window 26. An event with its whole window in the data is compared with every week that has
+        # one too, half a window away from it; one 10 weeks from the end, with the weeks that leave 26 weeks
+        # before and 10 after — never with a full window, whose effects vary far less.
+        self.assertEqual(_placebo_weeks((26, 26), 100, [50], 13.0), [*range(26, 37), *range(64, 75)])
+        cut = _placebo_weeks((26, 10), 100, [90], 13.0)
+        self.assertEqual(cut, list(range(26, 77)))
+        noise = np.random.default_rng(3).normal(size=100)
+        event = _fit_at(90, 26, {"network": noise}, "share")
+        self.assertEqual((event["lo"], event["hi"]), (64, 100))
+        placebo = _fit_at(40, 26, {"network": noise}, "share", (26, 10))
+        self.assertEqual((placebo["lo"], placebo["hi"], placebo["n_pre"], placebo["n_post"]), (14, 50, 26, 10))
+        self.assertIsNone(_fit_at(95, 26, {"network": noise}, "share", (26, 10)))  # the shape leaves the data
+
+    def test_an_event_near_the_end_of_the_data_is_not_flagged_on_noise(self) -> None:
+        # Pure noise, the event 10 weeks before the end: its slope change is read on ten weeks. Against
+        # placebos cut the same way it is unusual about one time in twenty; against full windows it was
+        # one time in two.
+        rng = np.random.default_rng(8)
+        flagged = {"same shape": 0, "full windows": 0}
+        runs = 300
+        for _ in range(runs):
+            series = {"network": rng.normal(size=130)}
+            slope = _fit_at(120, 26, series, "share")["slope"][0]
+            for name, shape in (("same shape", (26, 10)), ("full windows", (26, 26))):
+                weeks = _placebo_weeks(shape, 130, [120], 13.0)
+                placebos = [_fit_at(c, 26, series, "share", shape)["slope"][0] for c in weeks]
+                flagged[name] += _placebo_p(slope, placebos) <= 0.05
+        self.assertLess(flagged["same shape"] / runs, 0.10)
+        self.assertGreater(flagged["full windows"] / runs, 0.30)
 
     def test_too_few_weeks_is_insufficient(self) -> None:
         y = np.full(60, np.nan)

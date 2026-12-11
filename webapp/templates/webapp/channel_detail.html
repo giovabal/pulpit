@@ -434,7 +434,9 @@
     _style = data.style || null;
     _note = 'Based on ' + data.orphaned_count + ' amplifier' + (data.orphaned_count !== 1 ? 's' : '') +
             ' active in the ' + data.months_before + ' months before and ' +
-            data.months_after + ' months after the closure date.';
+            data.months_after + ' months after the closure date.' +
+            (data.candidate_family ? ' The q-values are adjusted over the ' + data.candidate_family +
+              ' channels that could have been candidates.' : '');
     if (!_data.length) {
       results.innerHTML = '<p class="vacancy-meta">' + _note + '</p><p class="vacancy-empty">No replacement candidates found for this window.</p>';
       return;

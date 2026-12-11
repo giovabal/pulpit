@@ -1,11 +1,11 @@
 """Per-channel engagement scoring for ``Message`` rows.
 
 Computes the *hot* layer of the message-interestingness pipeline: z-scores of
-views / forwards / reactions normalised inside each channel (Salganik, Dodds &
-Watts, *Experimental study of inequality and unpredictability in an artificial
-cultural market*, Science 2006) plus a weighted composite ``interest_score``
-with literature defaults (Suh, Hong, Pirolli & Chi 2010; Cha, Haddadi,
-Benevenuto & Gummadi 2010).
+views / forwards / reactions normalised inside each channel, plus a weighted
+composite ``interest_score``. The normalisation and the weights are Pulpit's
+own: the literature it draws on (Salganik, Dodds & Watts 2006 on why raw
+popularity misleads; Suh, Hong, Pirolli & Chi 2010 and Cha, Haddadi,
+Benevenuto & Gummadi 2010 on how the facets differ) proposes neither.
 
 The structural layer (cross-community reach, authority-weighted reach) lives
 in ``network/`` because it depends on community labels and centrality scores
@@ -23,9 +23,9 @@ from django.utils import timezone
 
 from webapp.models import Message
 
-# Weighting follows Suh et al. 2010 / Cha et al. 2010: reactions weigh
-# heaviest (deliberate engagement), forwards next (rebroadcast intent), views
-# least (passive exposure).
+# Pulpit's own default weights: reactions weigh heaviest (deliberate
+# engagement), forwards next (rebroadcast intent), views least (passive
+# exposure). A judgement of that order, not an estimate from the literature.
 DEFAULT_WEIGHTS: dict[str, float] = {"reactions": 0.5, "forwards": 0.3, "views": 0.2}
 # Channels with fewer than this many alive messages get NULL interest scores
 # (cold-start: per-channel std becomes too noisy to z-score against).

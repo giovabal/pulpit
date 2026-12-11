@@ -23,7 +23,8 @@ heteroskedasticity- and autocorrelation-consistent ones (Bartlett kernel, lag �
 West 1987, 1994), computed within each stacked series. And because short, bursty series strain any
 distributional assumption, each effect also gets an **in-time placebo** p-value (Abadie, Diamond &
 Hainmueller 2015; Bernal et al. 2018): the same model refitted with the break at every other admissible
-week — its whole window inside the data and more than half a window from any recorded event — and the
+week — the same window as the event's inside the data (an event near an edge of the data is fitted on a
+short side, and so are its placebos) and more than half a window from any recorded event — and the
 share of placebo effects at least as large as the observed one. Benjamini–Hochberg q-values control the
 false-discovery rate across events × metrics, per effect.
 
@@ -76,7 +77,8 @@ CROSS_LABEL_PREFIX = "cross_label:"
 
 WEEK_RULE = "Monday–Sunday weeks of local calendar days (TIME_ZONE); the event's own week counts as post"
 PLACEBO_RULE = (
-    "every week whose full ±window lies inside the data and that is more than half a window from every recorded event"
+    "every week that has the event's own window inside the data — as many weeks before and after as the event's fit, "
+    "cut short where the event's is — and is more than half a window from every recorded event"
 )
 MEMBERSHIP_RULE = (
     "a channel is affected by a scoped event when it holds one of the event's labels — or a child of a container "
@@ -114,7 +116,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="event_impact",
         affects="The in-time placebo distribution each effect's empirical p-value is read from.",
         source=f"{_SOURCE}: PLACEBO_RULE",
-        note="In-time placebo: Abadie, Diamond & Hainmueller (2015).",
+        note="In-time placebo: Abadie, Diamond & Hainmueller (2015). Until 0.31 every placebo had a full window: "
+        "an event near an edge of the data, fitted on fewer weeks, then read as unusual far too often.",
     ),
     FixedParameter(
         name="Event impact: affected channels",
@@ -199,7 +202,9 @@ class _Records:
         self.observed = sorted(int(n) for n in graph if n not in dead)
         observed_set = set(self.observed)
         # Messages: (channel, local day, week, is forward, forward source in scope).
-        self.messages: list[tuple[int, datetime.date, datetime.date, bool, bool]] = []
+        #: (channel, day, week, has a forward header, the source: True = another observed channel, False =
+        #: outside the scope, None = the channel itself — a re-post of its own, imported from nowhere).
+        self.messages: list[tuple[int, datetime.date, datetime.date, bool, bool | None]] = []
         for channel_id, moment, source_id, is_forward in (
             Message.objects.alive()
             .filter(make_date_q(start_date, end_date), channel_cutoff_q(environment_depth=environment_depth))
@@ -215,7 +220,7 @@ class _Records:
                     day,
                     day - datetime.timedelta(days=day.weekday()),
                     bool(is_forward),
-                    source_id in observed_set and source_id != channel_id,
+                    None if source_id == channel_id else source_id in observed_set,
                 )
             )
         # In-scope citations: (citer, cited, local day, week), self-citations excluded.
@@ -315,6 +320,7 @@ def _series(records: _Records, groups: list[tuple[int, str, LabelMembership]], k
     messages = np.zeros(n)
     forwards = np.zeros(n)
     imported = np.zeros(n)
+    own = np.zeros(n)  # forwards of the channel's own posts: neither imported nor from the scope
     active: list[set] = [set() for _ in range(n)]
     new = np.zeros(n)
     for channel_id, day, week, is_forward, in_scope in records.messages:
@@ -325,7 +331,9 @@ def _series(records: _Records, groups: list[tuple[int, str, LabelMembership]], k
         active[i].add(channel_id)
         if is_forward:
             forwards[i] += 1
-            if not in_scope:
+            if in_scope is None:
+                own[i] += 1
+            elif not in_scope:
                 imported[i] += 1
     seen_new: set[int] = set()
     for channel_id, day, week, _f, _s in records.messages:
@@ -354,7 +362,8 @@ def _series(records: _Records, groups: list[tuple[int, str, LabelMembership]], k
                 if a != b:
                     cross[gid][i] += 1
     with np.errstate(invalid="ignore", divide="ignore"):
-        imported_share = np.where(forwards >= MIN_SHARE_DENOMINATOR, imported / forwards, np.nan)
+        of_others = forwards - own
+        imported_share = np.where(of_others >= MIN_SHARE_DENOMINATOR, imported / of_others, np.nan)
         hhi = np.array(
             [
                 sum((c / citations[i]) ** 2 for c in received[i].values())
@@ -384,7 +393,8 @@ def _series(records: _Records, groups: list[tuple[int, str, LabelMembership]], k
 
 
 def _nw_lag(n: int) -> int:
-    """Newey & West's (1994) automatic lag: ⌊4 (T/100)^(2/9)⌋."""
+    """The fixed lag ⌊4 (T/100)^(2/9)⌋: a rule of thumb taken from Newey & West's (1994) lag-selection
+    parameter (their automatic lag is estimated from the data)."""
     return int(math.floor(4 * (n / 100) ** (2 / 9))) if n > 0 else 0
 
 
@@ -425,19 +435,27 @@ def _fit_at(
     window: int,
     series: dict[str, np.ndarray],
     kind: str,
+    shape: tuple[int, int] | None = None,
 ) -> dict[str, Any] | None:
     """Fit the (comparative) ITS with the break at week index ``center``; ``None`` when data are insufficient.
 
     ``series`` holds ``"network"`` (unscoped) or ``"affected"`` + ``"comparison"`` arrays over all weeks. The
     window is cut at the edges of the data (``lo`` / ``hi`` in the result); each side still needs
-    ``MIN_WEEKS_PER_SIDE`` non-missing weeks.
+    ``MIN_WEEKS_PER_SIDE`` non-missing weeks. ``shape`` = the weeks taken ``(before, after)`` the break in
+    place of ``window`` on each side: a placebo is fitted on the shape of the event it is compared with
+    (:func:`_placebo_weeks`), and ``None`` is returned where that shape does not fit in the data.
     """
     comparative = "affected" in series
     names = ("affected", "comparison") if comparative else ("network",)
     t_all, y_all, g_all = [], [], []
     counts = {"pre": [], "post": []}
     size = series[names[0]].size
-    lo, hi = max(0, center - window), min(size, center + window)
+    if shape is None:
+        lo, hi = max(0, center - window), min(size, center + window)
+    else:
+        lo, hi = center - shape[0], center + shape[1]
+        if lo < 0 or hi > size:
+            return None
     for gi, name in enumerate(names):
         values = series[name]
         t = np.arange(lo, hi) - center
@@ -474,6 +492,20 @@ def _hac_p(coef: float, se: float) -> float | None:
     if not se or not np.isfinite(se):
         return None
     return math.erfc(abs(coef / se) / math.sqrt(2))
+
+
+def _placebo_weeks(shape: tuple[int, int], size: int, event_centers: list[int], exclusion: float) -> list[int]:
+    """The weeks a placebo break can be set at for an event whose window holds ``shape`` = ``(before, after)``
+    weeks: every week with that same window inside the data, more than ``exclusion`` weeks from every recorded
+    event.
+
+    The placebos must be cut as the event is. An event near the start or the end of the data is fitted on a
+    short side, and an effect estimated from few weeks varies much more than one estimated from a full window:
+    ranked against full-window placebos, a slope change read on ten weeks of pure noise came out "significant"
+    about half the time.
+    """
+    before, after = shape
+    return [c for c in range(before, size - after + 1) if all(abs(c - e) > exclusion for e in event_centers)]
 
 
 def _placebo_p(observed: float, placebos: list[float]) -> float | None:
@@ -554,11 +586,7 @@ def compute_event_impact(
     }
     exclusion = window * PLACEBO_EXCLUSION_FRACTION
     all_event_centers = [c for c in event_weeks.values() if c is not None]
-    candidates = [
-        c
-        for c in range(window, len(records.weeks) - window + 1)
-        if all(abs(c - e) > exclusion for e in all_event_centers)
-    ]
+    candidates: dict[tuple[int, int], list[int]] = {}  # the placebo weeks of each window shape
 
     for event in events:
         center = event_weeks[event["id"]]
@@ -597,10 +625,13 @@ def compute_event_impact(
                 continue
             placebo_level: list[float] = []
             placebo_slope: list[float] = []
-            for c in candidates:
+            shape = (center - fit["lo"], fit["hi"] - center)
+            if shape not in candidates:
+                candidates[shape] = _placebo_weeks(shape, len(records.weeks), all_event_centers, exclusion)
+            for c in candidates[shape]:
                 if c == center:
                     continue
-                placebo = _fit_at(c, window, series, kind)
+                placebo = _fit_at(c, window, series, kind, shape)
                 if placebo is not None:
                     placebo_level.append(placebo["level"][0])
                     placebo_slope.append(placebo["slope"][0])

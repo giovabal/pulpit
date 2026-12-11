@@ -90,8 +90,8 @@ NODE_RULE = (
     "self-loops excluded"
 )
 UNIT_RULE = (
-    "ties = distinct citing → cited channel pairs; citations = the raw forwards + mentions (+ near-copies) on "
-    "them, whatever --edge-weight-strategy"
+    "ties = distinct citing → cited channel pairs; citations = the raw forwards + mentions (+ near-copies and "
+    "image copies, when those edges are on) on them, whatever --edge-weight-strategy"
 )
 NULL_RULE = "labels shuffled over the labelled channels with the graph fixed (node-label permutation, QAP)"
 FLOW_REFERENCE_RULE = (
@@ -166,8 +166,9 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         name="Label flows: tested deviation",
         value=FLOW_DEVIATION_RULE,
         scope="homophily",
-        affects="The z of a flow. Its p is the share of shuffled labellings whose flow lies as far from its own "
-        "expectation, computed the same way; the z is never read against a normal curve.",
+        affects="The z of a flow. Its p is twice the share of shuffled labellings whose z, computed the same "
+        "way, lies at least as far on the same side (add-one, at most 1); the z is never read against a normal "
+        "curve.",
         source=f"{_SOURCE}: FLOW_DEVIATION_RULE",
         note="Pulpit's own construction. The spread formula stood within 8% of the spread across the random "
         "graphs for nine flows in ten on a real corpus.",
@@ -312,12 +313,14 @@ class _Tally:
         return z
 
     def p(self) -> np.ndarray:
-        """Two-sided add-one p (the :func:`empirical_p` convention), NaN without draws."""
+        """Two-sided add-one p (the :func:`empirical_p` convention); NaN without draws, and without an observed
+        value — nothing is tested then, and no comparison with it holds, which would otherwise read as the
+        smallest p there is and take a place in the family the q-values are adjusted over."""
         with np.errstate(invalid="ignore", divide="ignore"):
             low = (self.le + 1.0) / (self.n + 1.0)
             high = (self.ge + 1.0) / (self.n + 1.0)
             p = np.minimum(1.0, 2.0 * np.minimum(low, high))
-        p[self.n == 0] = np.nan
+        p[(self.n == 0) | ~np.isfinite(self.observed)] = np.nan
         return p
 
 

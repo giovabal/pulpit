@@ -16,8 +16,10 @@ errors are wrong. Inference is by the multiple-regression quadratic assignment p
 semi-partialling** (Dekker, Krackhardt & Snijders 2007): for each predictor, its residual on the other
 predictors is permuted (rows and columns together, by one random relabelling of the channels) and the
 model refitted; the observed t-statistic is compared with the permuted ones (two-sided add-one p). It
-is robust to the collinearity and the row/column autocorrelation of network data where the plain QAP
-of Krackhardt (1988) is not. Each permutation is evaluated by the Frisch–Waugh–Lovell update, in O(n·p).
+is one of the two schemes Dekker et al. find robust to the collinearity and the row/column autocorrelation
+of network data (the other is Freedman–Lane semi-partialling), where permuting the raw data, or the
+partialling of Krackhardt (1988), is not; their simulations cover continuous and count outcomes, not a
+binary one like ``tie``. Each permutation is evaluated by the Frisch–Waugh–Lovell update, in O(n·p).
 
 Actors are the observed channels (dead leaves' own citations are never read, so their row of the matrix
 is unknown) holding a label in every partition group used. The ``tie`` model is a linear probability
@@ -246,6 +248,8 @@ def compute_mrqap(
     full = np.column_stack([np.ones(n_dyads), design.predictors])
     if np.linalg.matrix_rank(full) < full.shape[1]:
         return {"skipped": "the predictors are perfectly collinear", "models": []}
+    if all(float(np.ptp(design.dependents[key])) == 0.0 for key, _label in DEPENDENTS):
+        return {"skipped": "no tie between the actors", "models": []}
     permutations = max(int(permutations), 0)
     n_actors = len(design.actors)
 
@@ -300,7 +304,13 @@ def compute_mrqap(
                     "coef": _r(beta[k + 1], 6),
                     "beta": _r(std_beta, 4),
                     "t": _r(t[k + 1], 2),
-                    "p": _r((exceed[key][k] + 1) / (permutations + 1), 4) if permutations else None,
+                    # No t, no test: a dependent variable that does not vary (no two actors tied) compares
+                    # nothing, and the count of permutations exceeding it would read as the smallest p.
+                    "p": (
+                        _r((exceed[key][k] + 1) / (permutations + 1), 4)
+                        if permutations and np.isfinite(t[k + 1])
+                        else None
+                    ),
                 }
             )
         models.append(

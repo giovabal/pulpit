@@ -555,8 +555,9 @@ def empirical_p(observed: float, null_samples: list[float]) -> float:
     two-sided p doubles the smaller tail (capped at 1).  The +1 keeps the
     p-value from ever reaching zero — with K draws the smallest reportable
     two-sided value is ``2 / (K + 1)``, which is the honest resolution of
-    the simulation (K = 20 bottoms out at ≈ 0.095; publication-grade claims
-    at α = 0.05 need K ≥ 79).
+    the simulation (K = 20 bottoms out at ≈ 0.095; the floor reaches 0.05 at
+    K = 39, 79 leave room for one draw beyond the observed value, and a
+    q-value over a grid of cells needs many more).
 
     Unlike :func:`z_score` this makes no normality assumption and stays
     defined when the null distribution has zero variance (all draws equal):
@@ -573,7 +574,7 @@ def empirical_p(observed: float, null_samples: list[float]) -> float:
     return min(1.0, 2.0 * min(p_low, p_high))
 
 
-def bh_adjust(pvals: list[float]) -> list[float]:
+def bh_adjust(pvals: list[float], family: int | None = None) -> list[float]:
     """Benjamini-Hochberg adjusted p-values (q-values), order-preserving.
 
     Standard step-up FDR control (Benjamini & Hochberg 1995): ``q_(i) = min``
@@ -582,8 +583,14 @@ def bh_adjust(pvals: list[float]) -> list[float]:
     p-values, so each reported q accounts for how many attack/metric cells
     were tested at once — the same correction the vacancy analysis already
     uses across its candidate list.  ``nan`` inputs are carried through
-    unchanged (a strategy with no null variance has no p to adjust) and are
-    excluded from the test count ``m``.
+    unchanged and excluded from the test count ``m`` (the robustness runner
+    gives none: a null without variance still has an empirical p, 1 or the
+    floor, which counts).
+
+    ``family`` is the number of tests in the family when ``pvals`` are only those worth computing and every
+    other test stands at ``p = 1`` (a pair that could not be flagged, a link under an evidence floor): the
+    q-values are then those of the whole family. Leaving such tests out of ``m`` would pick the family by the
+    result, and the adjustment would hold no error rate.
 
     Reference:
         Benjamini, Y. & Hochberg, Y. (1995). Controlling the false discovery
@@ -591,13 +598,14 @@ def bh_adjust(pvals: list[float]) -> list[float]:
         57(1), 289-300. https://doi.org/10.1111/j.2517-6161.1995.tb02031.x
     """
     finite = [i for i, p in enumerate(pvals) if not np.isnan(p)]
-    m = len(finite)
+    given = len(finite)
     adjusted = list(pvals)
-    if m == 0:
+    if given == 0:
         return adjusted
+    m = max(given, int(family)) if family is not None else given
     order = sorted(finite, key=lambda i: pvals[i])
-    running_min = 1.0
-    for rank in range(m - 1, -1, -1):
+    running_min = 1.0  # the tests left at p = 1 rank last, and their own q is 1
+    for rank in range(given - 1, -1, -1):
         i = order[rank]
         running_min = min(running_min, pvals[i] * m / (rank + 1))
         adjusted[i] = running_min

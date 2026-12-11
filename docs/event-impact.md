@@ -17,7 +17,7 @@ Weeks run Monday to Sunday in local calendar days (`TIME_ZONE`), the convention 
 | Active channels | channels posting that week | log(1 + count) |
 | New channels | channels posting their first in-scope message | log(1 + count) |
 | In-scope citations | forwards (and, with `--mentions`, `t.me/` links and @handles) between observed channels — the events the citation graph is built from | log(1 + count) |
-| Imported share | forwards whose source is outside the scope | share |
+| Imported share | forwards whose source is outside the scope, among the forwards of another channel's posts (a channel re-posting itself counts on neither side) | share |
 | Citation concentration | Herfindahl index of the week's citations over the cited channels (1 = every citation to one channel) | share |
 | Cross-label share (one per partition label group) | citations whose citing and cited channels hold different labels in the group at that date — e.g. the cross-border share for a Nation group | share |
 
@@ -33,14 +33,14 @@ with t in weeks from the event's week. **β₂** is the level change at the even
 
 **Scoped event — comparative ITS** (Linden 2015). The *affected* series covers the channels holding one of the event's labels at each message's date (a container label — e.g. a continent — counts through its child labels); the *comparison* series covers every other observed channel. Both are stacked, with the group and its interactions added; the effects are the group × post terms. A movement-wide shift that moves both groups alike cancels out, so what is left is the change specific to the affected channels.
 
-The window is cut at the edges of the data; each side needs at least 8 non-missing weeks, else the metric is reported as *not enough weeks*.
+The window is cut at the edges of the data; each side needs at least 8 non-missing weeks, else the metric is reported as *not enough weeks*. An effect read on a cut window rests on fewer weeks and is less precise: its placebos are cut the same way (see below), so its placebo p still means what it says, but a real effect is harder to tell.
 
 ## Inference
 
 Weekly series are autocorrelated — a busy week tends to follow a busy week — so ordinary standard errors are too small. Pulpit reports two p-values per effect:
 
-- **p (HAC)** — from Newey–West heteroskedasticity- and autocorrelation-consistent standard errors (Bartlett kernel, lag ⌊4(T/100)^{2/9}⌋; Newey & West 1987, 1994), computed within each stacked series.
-- **p (placebo)** — an *in-time placebo* (Abadie, Diamond & Hainmueller 2015; Bernal et al. 2018): the same model refitted with the break at every other admissible week — its whole window inside the data, more than half a window away from every recorded event — and the share of placebo effects at least as large as the observed one, (#|β̂_placebo| ≥ |β̂| + 1)/(K + 1). It needs no assumption about the shape of the errors and asks the right question for bursty data: *is this week's break unusual for this series?* With fewer than 19 admissible dates it is flagged as too coarse to read.
+- **p (HAC)** — from Newey–West heteroskedasticity- and autocorrelation-consistent standard errors (Bartlett kernel, fixed lag ⌊4(T/100)^{2/9}⌋, the usual rule of thumb from Newey & West 1987, 1994), computed within each stacked series. Where a share metric has weeks under its floor, those weeks are left out and the others closed up, so a lag there spans the gap.
+- **p (placebo)** — an *in-time placebo* (the falsification check of Abadie, Diamond & Hainmueller 2015; see also Bernal et al. 2018; forming a p-value over every admissible week is Pulpit's own use of it): the same model refitted with the break at every other admissible week — the same window as the event's inside the data (as many weeks before and after: an event near the end of the data, fitted on a short side, is compared with breaks fitted on that short side, since an effect read on ten weeks varies far more than one read on twenty-six), more than half a window away from every recorded event — and the share of placebo effects at least as large as the observed one, (#|β̂_placebo| ≥ |β̂| + 1)/(K + 1). It needs no assumption about the shape of the errors and asks the right question for bursty data: *is this week's break unusual for this series?* It is approximate all the same: placebo windows a week apart share nearly all their weeks, so K dates are worth far fewer independent comparisons, about the length of the data in windows. On pure noise it flags a slope change 10–14% of the time at the 5% level with about two years of weeks, and about 6% from three and a half years on. With fewer than 19 admissible dates it is flagged as too coarse to read; with a short series, read a placebo p near 0.05 as weak.
 
 **q** — Benjamini–Hochberg false-discovery control of the placebo p-values across all events × metrics, separately for the level and the slope effects.
 

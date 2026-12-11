@@ -1052,7 +1052,7 @@ class Command(BaseCommand):
             default=None,
             metavar="BITS",
             help=(
-                "Largest pHash Hamming distance (0–64 bits) at which two images count as the same (0 = same "
+                "Largest pHash Hamming distance at which two images count as the same (even numbers 0–62; 0 = same "
                 "Telegram photo or identical hash). Defaults to [edges].image_copy_distance in "
                 f"configuration/.operations-structural, else {IMAGE_COPY_DISTANCE_DEFAULT}."
             ),
@@ -1408,7 +1408,8 @@ class Command(BaseCommand):
             default=None,
             metavar="N",
             help=(
-                "Maximum replacement candidates scored per vacancy — the BH family size of every q-value. "
+                "Maximum replacement candidates scored and shown per vacancy (the q-values are adjusted over "
+                "every channel that could have been a candidate, whatever the cap). "
                 "Default: [vacancy].max_candidates in .operations-structural (30), the cap the "
                 "channel page's Vacancy Analysis card also uses."
             ),
@@ -1470,8 +1471,8 @@ class Command(BaseCommand):
             help=(
                 "Number of weight-rewiring null-model simulations per strategy. "
                 "0 disables the null model (no z-scores or empirical p-values computed). "
-                "The smallest reportable two-sided p is 2/(K+1), so use 79+ for claims at "
-                "alpha = 0.05. Default: 20."
+                "The smallest reportable two-sided p is 2/(K+1): it reaches 0.05 at 39, and a q-value over "
+                "the grid of cells needs several hundred. Default: 20."
             ),
         )
         parser.add_argument(
@@ -1482,8 +1483,9 @@ class Command(BaseCommand):
             help=(
                 "Comma-separated list of attack strategies to run. Any of: "
                 "random, in_strength, out_strength, pagerank, betweenness, subscribers, "
-                "and the dynamic variants in_strength_dyn, out_strength_dyn, pagerank_dyn, "
-                "betweenness_dyn. Use ALL for every strategy. "
+                "collective_influence, and the dynamic variants in_strength_dyn, out_strength_dyn, "
+                "pagerank_dyn, betweenness_dyn, collective_influence_dyn, fragmentation_dyn. "
+                "Use ALL for every strategy. "
                 "Default: random,in_strength,out_strength,pagerank,betweenness. "
                 "At least one strategy must be selected."
             ),
@@ -1617,7 +1619,8 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Compute per-message cross-community reach (Goel et al. 2016 adapted to "
-                "Telegram's depth-1 forwarding) and authority-weighted reach (Cha et al. 2010). "
+                "Telegram's depth-1 forwarding) and authority-weighted reach (Pulpit's own: the forwarders "
+                "of a post, each counted by its authority). "
                 "Writes data/interesting_messages.json. Requires at least one community "
                 "strategy and ideally PAGERANK in --measures (falls back to HITSAUTH then "
                 "in-degree)."
@@ -2934,9 +2937,11 @@ class Command(BaseCommand):
         # Per-year coordination layer: same thresholds as the full range, seeded
         # from the full-range coordination layout so years keep a stable
         # orientation (mirroring the reference-seeding scheme of the main map).
-        # A year's ties are a subset of the full range's (counts only grow with
-        # a wider window), so the reference covers every per-year node; the
-        # Kamada-Kawai fallback below is defensive only.
+        # A period's ties are nearly always among the full range's, whose layout then covers
+        # its channels. Not always: only a channel's earliest forward of an origin inside the
+        # dates counts, so a re-share in step with another channel can make a tie in a period
+        # that the full range, where the earlier share counts, does not have. Those channels
+        # start from the Kamada-Kawai positions below.
         has_coordination = False
         coordination_nodes = 0
         coordination_ties = 0
@@ -4254,9 +4259,8 @@ class Command(BaseCommand):
                     "do_interest_structural": opts.do_interest_structural,
                     "interest_window_days": opts.interest_window_days,
                     "interest_include_mentions": opts.interest_include_mentions,
-                    # Only when the full range produced ties: a year's ties are a
-                    # subset of the full range's, so an empty full range means
-                    # every per-year run would come back empty too.
+                    # Only when the full range produced ties: the period maps hang off the
+                    # full-range coordination page, which is not written without one.
                     "do_coordination": opts.do_coordination and coordination_written,
                     "do_coordination_3d": opts.do_coordination_3d,
                     "coordination_window": opts.coordination_window,

@@ -18,7 +18,7 @@ python manage.py hash_media --rehash    # all of them again
 
 …or tick **Index → Hash stored images** on the Crawl card (`crawl_channels --hash-images`), which runs the same step after each crawl. Each stored picture file — one per Telegram photo id, so a forward shares its source's fingerprint — gets two 64-bit perceptual hashes (`webapp.models.ImageFingerprint`):
 
-- **pHash** (Zauner 2010): the image reduced to 32 × 32 grayscale, its 2-D discrete cosine transform, and the 8 × 8 lowest frequencies (the DC term left out) compared with their median. Robust to re-encoding, resizing and mild colour or contrast changes; this is the hash the matching uses.
+- **pHash**, a DCT hash after Zauner (2010): the image reduced to 32 × 32 grayscale, its 2-D discrete cosine transform, and the 8 × 8 lowest frequencies (the DC term left out) compared with their median. Zauner's own version smooths the image first and takes 64 coefficients; Pulpit's has 63 and one constant bit, so exactly 31 bits are set in every hash and the distance between two is always an **even** number, from 0 to 62 (a distance of 7 acts as 6). Its hashes are not interchangeable with the pHash library's. Robust to re-encoding, resizing and mild colour or contrast changes; this is the hash the matching uses.
 - **dHash**: a 9 × 8 gradient-sign hash, kept for audits.
 
 A near-uniform image (a blank, a flat colour) gets no fingerprint — its bits are noise and it would match every other flat image — and neither does an unreadable file. Hashing takes about 10 ms per picture; *Maintenance → Orphan media* also drops the fingerprints of photos no message references any more.
@@ -30,14 +30,14 @@ A near-uniform image (a blank, a flat colour) gets no fingerprint — its bits a
 - **Unit = a post.** An album (one Telegram media group) is one post, however many pictures it holds, so a re-posted five-photo album counts once. A post's date is its first message's.
 - **Only posts without a forward header take part.** A forward is a citation already; a forward of a picture keeps the photo id, so it never counts twice.
 - **Same image** = the same Telegram photo id (a server-side re-post; distance 0), or pHashes differing in at most `--image-copy-distance` of 64 bits (default **6**; panel *Image-copy distance ≤*). Re-encoded and resized copies sit well inside 6; distinct images differ in about 32 bits. A picture not fingerprinted yet matches by photo id only.
-- **Boilerplate**: an image on at least 20 % of a channel's picture posts (its logo, a banner, a watermark template) is ignored for that channel, once it has at least 5 picture posts.
+- **Boilerplate**: an image on at least 20 % of a channel's picture posts, and on at least two of them (its logo, a banner, a watermark template), is ignored for that channel, once it has at least 5 picture posts.
 - **Earliest origin**: each post points to the earliest post, by date then id, that shows one of its images — in any channel in scope, its own included (a *self-copy*, which follows `--self-references` like a self-forward). Origins are searched over the channels' whole in-target history; only the copy has to fall inside the date window.
 
 Matching is exact: every pair of distinct hashes is compared (XOR and bit count, in blocks), which takes seconds for tens of thousands of pictures.
 
 ## What it changes
 
-Each copy is one citation event copier → origin:
+Each copy is one citation event copier → origin, counted under its own type (a post that copies an image and a text of the same channel, or that also links it, counts under each on the edge, and once in the denominator and in the measures):
 
 | Where | Effect |
 | :-- | :-- |

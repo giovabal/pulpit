@@ -29,8 +29,8 @@ from network.community import (
 )
 from network.community_stats import (
     PARTITION_COMPARISON_METRICS,
+    _centralization,
     _compare_partitions,
-    _freeman_centralization,
     _network_summary,
     compute_community_metrics,
     network_summary_rows,
@@ -1519,9 +1519,11 @@ class CommunityFixedParametersTests(TestCase):
         for call in [*flat.call_args_list[:flat_sbm_fits], *nested.call_args_list]:
             self.assertEqual(call.kwargs["state_args"]["deg_corr"], c.SBM_DEGREE_CORRECTED)
             self.assertEqual(call.kwargs["multilevel_mcmc_args"], fit_args)
+        # The planted partition names its model too (the non-uniform one, graph-tool's default) at every step.
+        model = {"uniform": c.PP_UNIFORM}
         for call in flat.call_args_list[flat_sbm_fits:]:
             self.assertIs(call.kwargs["state"], gt.PPBlockState)
-            self.assertEqual(call.kwargs["multilevel_mcmc_args"], fit_args)
+            self.assertEqual(call.kwargs["multilevel_mcmc_args"], {**fit_args, "entropy_args": model})
         # Every flat-SBM fit is refined by SBM_REFINE_SWEEPS zero-temperature sweeps (nested states sweep through
         # their own class, so only the flat fits reach the recorded BlockState method).
         refine = {"beta": c.SBM_FIT_BETA, "niter": c.SBM_REFINE_NITER}
@@ -1531,12 +1533,16 @@ class CommunityFixedParametersTests(TestCase):
         self.assertEqual(equilibration["wait"], c.SBM_MCMC_WAIT)
         self.assertEqual(equilibration["nbreaks"], c.SBM_MCMC_NBREAKS)
         self.assertEqual(equilibration["epsilon"], c.SBM_MCMC_EPSILON)
-        self.assertEqual(sampling["force_niter"], c.SBM_MCMC_SAMPLES)
+        # One iteration more than the samples: mcmc_equilibrate ends before the callback of its last one.
+        self.assertEqual(sampling["force_niter"], c.SBM_MCMC_SAMPLES + 1)
         for kwargs in (equilibration, sampling):
             self.assertEqual(kwargs["multiflip"], c.SBM_MCMC_MULTIFLIP)
             self.assertEqual(kwargs["mcmc_args"], mcmc_args)
         self.assertEqual(mode.call_args.kwargs, {"relabel": c.SBM_MODE_RELABEL, "converge": c.SBM_MODE_CONVERGE})
-        self.assertEqual(greedy_sweeps, [{"beta": c.PP_GREEDY_BETA, "niter": c.PP_GREEDY_NITER}] * c.SBM_FIT_RESTARTS)
+        self.assertEqual(
+            greedy_sweeps,
+            [{"beta": c.PP_GREEDY_BETA, "niter": c.PP_GREEDY_NITER, "entropy_args": model}] * c.SBM_FIT_RESTARTS,
+        )
 
     def test_statistics_pass_the_declared_constants(self) -> None:
         from network import community as c, community_stats as cs
@@ -5142,33 +5148,68 @@ class WriteCoordinationOutputsTests(TestCase):
 
 
 # ---------------------------------------------------------------------------
-# community_stats.py — _freeman_centralization
+# community_stats.py — _centralization
 # ---------------------------------------------------------------------------
 
 
-class FreemanCentralizationTests(TestCase):
+class CentralizationTests(TestCase):
     def test_returns_none_for_empty_list(self) -> None:
-        self.assertIsNone(_freeman_centralization([]))
+        self.assertIsNone(_centralization([]))
 
     def test_returns_none_for_single_value(self) -> None:
-        self.assertIsNone(_freeman_centralization([0.5]))
+        self.assertIsNone(_centralization([0.5]))
 
     def test_returns_none_when_all_zero(self) -> None:
-        self.assertIsNone(_freeman_centralization([0.0, 0.0, 0.0]))
+        self.assertIsNone(_centralization([0.0, 0.0, 0.0]))
 
     def test_returns_zero_for_equal_values(self) -> None:
-        result = _freeman_centralization([0.5, 0.5, 0.5])
-        self.assertAlmostEqual(result, 0.0)
+        for key in (None, "pagerank", "in_degree_centrality"):
+            self.assertAlmostEqual(_centralization([0.5, 0.5, 0.5], key), 0.0)
 
     def test_returns_one_for_star_pattern(self) -> None:
-        # One node with max centrality, all others at zero → centralization = 1.0
-        result = _freeman_centralization([1.0, 0.0, 0.0])
-        self.assertAlmostEqual(result, 1.0)
+        # One node with max centrality, all others at zero → centralization = 1.0, whichever the index.
+        for key in (None, "hits_authority", "out_degree_centrality"):
+            self.assertAlmostEqual(_centralization([1.0, 0.0, 0.0], key), 1.0)
 
     def test_none_entries_ignored(self) -> None:
         # None entries should be filtered; result same as [1.0, 0.0, 0.0]
-        result = _freeman_centralization([1.0, None, 0.0, None, 0.0])
+        result = _centralization([1.0, None, 0.0, None, 0.0])
         self.assertAlmostEqual(result, 1.0)
+
+    def test_the_degree_centralities_get_freemans_index(self) -> None:
+        # The gaps to the top channel sum to 1.0. Freeman divides by the largest sum a network of four can
+        # give, n − 1 = 3 (a star); read against the top score observed (0.5) the same gaps give twice that.
+        values = [0.5, 0.25, 0.0, 0.25]
+        self.assertAlmostEqual(_centralization(values, "in_degree_centrality"), 1 / 3)
+        self.assertAlmostEqual(_centralization(values, "out_degree_centrality"), 1 / 3)
+        for key in ("pagerank", "hits_hub", "hits_authority", None):
+            self.assertAlmostEqual(_centralization(values, key), 2 / 3)
+
+    def test_freemans_index_on_a_graph(self) -> None:
+        # Freeman (1978) for directed in-degree, in raw degrees: Σ (d_max − d_i) / (n − 1)².
+        graph = nx.gnp_random_graph(30, 0.15, seed=4, directed=True)
+        degrees = [d for _n, d in graph.in_degree()]
+        n = len(degrees)
+        freeman = sum(max(degrees) - d for d in degrees) / (n - 1) ** 2
+        centralities = list(nx.in_degree_centrality(graph).values())
+        self.assertAlmostEqual(_centralization(centralities, "in_degree_centrality"), freeman)
+        # The index of the other measures is that value over the top channel's centrality: always above it.
+        self.assertAlmostEqual(_centralization(centralities), freeman / max(centralities))
+
+    def test_the_network_table_names_each_index(self) -> None:
+        from network.community_stats import network_summary_rows
+
+        summary = {
+            "_selected_groups": frozenset({"CENTRALIZATION"}),
+            "path_on_full": True,
+            "centralizations": {
+                "in_degree_centrality": (0.2, "In-degree centrality"),
+                "pagerank": (0.7, "PageRank"),
+            },
+        }
+        labels = [row[0] for row in network_summary_rows(summary)]
+        self.assertIn("In-degree centrality centralisation (Freeman, 0–1)", labels)
+        self.assertIn("PageRank centralisation (against the top score, 0–1)", labels)
 
 
 # ---------------------------------------------------------------------------
@@ -8476,6 +8517,33 @@ class ComputeDominanceTests(TestCase):
         loose = compute_dominance(*self._fixture(), min_events=1, permutations=0)
         self.assertEqual(self._pair(loose, "a", "S")["relation"], "alliance")
 
+    def test_q_values_are_adjusted_over_every_pair_of_a_citing_and_a_cited_channel(self) -> None:
+        from network.dominance import compute_dominance
+        from network.robustness import bh_adjust
+
+        payload = compute_dominance(*self._fixture(), permutations=0)
+        # Seven channels cite and five are cited, four of them both: 7 × 5 − 4 ordered pairs. The 23 without
+        # a tested link are tests left at p = 1: the family is not picked by the count being tested.
+        self.assertEqual(payload["meta"]["tested_family"], 31)
+        links = [
+            link for pair in payload["pairs"] for link in (pair["ds"], pair["sd"]) if link and link["p"] is not None
+        ]
+        self.assertEqual(len(links), payload["meta"]["tested_links"])
+        p_values = [link["p"] for link in links]
+        for link, q, alone in zip(links, bh_adjust(p_values, family=31), bh_adjust(p_values), strict=True):
+            self.assertAlmostEqual(link["q"], q, places=12)
+            self.assertGreaterEqual(link["q"], alone)
+
+    def test_bh_over_a_family_larger_than_the_p_values_given(self) -> None:
+        from network.robustness import bh_adjust
+
+        self.assertEqual(bh_adjust([0.01, 0.04]), [0.02, 0.04])
+        # Ten tests, eight of them left at p = 1: p × 10 / rank.
+        for q, expected in zip(bh_adjust([0.01, 0.04], family=10), [0.1, 0.2], strict=True):
+            self.assertAlmostEqual(q, expected)
+        self.assertEqual(bh_adjust([0.01, 0.04], family=1), [0.02, 0.04])  # never fewer than the tests given
+        self.assertEqual(bh_adjust([0.5, 0.9], family=10), [1.0, 1.0])
+
     def test_relations_and_meta_counts(self) -> None:
         from network.dominance import compute_dominance
 
@@ -9413,3 +9481,99 @@ class EquivalenceMatrixTests(TestCase):
         nodes = [{"id": n} for n in ["x", "y", "p", "q"]]
         cells = _compute_structural_equivalence(graph, {"nodes": nodes}, [])["cells_lower"]
         self.assertEqual(cells[1][0], 1.0)
+
+
+# ---------------------------------------------------------------------------
+# network/layout.py — the SPECTRAL extra layout
+# ---------------------------------------------------------------------------
+
+
+class SpectralLayoutTests(TestCase):
+    """The eigenvectors are those of the largest component: over a graph in several parts they only tell the parts
+    from one another, and with four parts or more every channel of the main one landed on one point."""
+
+    @staticmethod
+    def _graph(isolated: int = 0, pair: bool = False) -> nx.DiGraph:
+        import numpy as np
+
+        rng = np.random.default_rng(3)
+        graph = nx.DiGraph()
+        names = [f"n{i:02d}" for i in range(25)]
+        for i, name in enumerate(names):  # a ring, so the component is connected, and ties at random
+            graph.add_edge(name, names[(i + 1) % len(names)], weight=1.0)
+        for _ in range(40):
+            a, b = rng.choice(len(names), 2, replace=False)
+            graph.add_edge(names[a], names[b], weight=float(1 + rng.integers(5)))
+        graph.add_nodes_from(f"lonely{i}" for i in range(isolated))
+        if pair:
+            graph.add_edge("pair_a", "pair_b", weight=2.0)
+        return graph
+
+    def test_channels_without_a_tie_do_not_collapse_the_main_component(self) -> None:
+        from network import layout
+
+        import numpy as np
+
+        graph = self._graph(isolated=4, pair=True)
+        positions = layout.spectral_positions(graph)
+        self.assertEqual(set(positions), set(graph))
+        main = np.array([positions[n] for n in graph if n.startswith("n")])
+        self.assertTrue((main.std(axis=0) > 1.0).all(), main.std(axis=0))  # spread on every axis
+        # The channels outside it sit around it, further out than any of its own, within the layouts' span.
+        outside = np.array([positions[n] for n in graph if not n.startswith("n")])
+        self.assertGreater(np.linalg.norm(outside, axis=1).min(), np.linalg.norm(main, axis=1).max())
+        self.assertLessEqual(np.abs(np.array(list(positions.values()))).max(), layout._EXTRA_LAYOUT_SCALE + 1e-9)
+        # The two channels of a small component are side by side, far from the channels without a tie.
+        pair_apart = np.linalg.norm(np.subtract(positions["pair_a"], positions["pair_b"]))
+        lonely_apart = np.linalg.norm(np.subtract(positions["pair_a"], positions["lonely0"]))
+        self.assertLess(pair_apart, lonely_apart / 3)
+        self.assertEqual(positions, layout.spectral_positions(graph))  # nothing random
+
+    def test_the_main_component_is_drawn_as_it_is_alone(self) -> None:
+        from network import layout
+
+        import numpy as np
+
+        connected = self._graph()
+        alone = layout.spectral_positions(connected)
+        expected = nx.spectral_layout(connected, weight="weight", scale=layout._EXTRA_LAYOUT_SCALE, dim=3)
+        for node in connected:
+            np.testing.assert_allclose(alone[node], expected[node])
+        # With channels outside it the component keeps its shape, at a smaller scale. An eigenvector is known
+        # up to its sign, and the eigensolver need not give the same one twice: axis by axis, either way.
+        among = layout.spectral_positions(self._graph(isolated=5))
+        shape = np.array([among[n] for n in connected])
+        whole = np.array([alone[n] for n in connected])
+        for axis in range(3):
+            match = abs(np.corrcoef(shape[:, axis], whole[:, axis])[0, 1])
+            self.assertAlmostEqual(match, 1.0, places=6, msg=f"axis {axis}")
+
+    def test_tiny_graphs_are_placed_in_three_dimensions(self) -> None:
+        from network import layout
+
+        graph = nx.DiGraph()
+        graph.add_edge("a", "b", weight=1.0)
+        graph.add_edge("b", "c", weight=1.0)
+        graph.add_nodes_from(["x", "y"])
+        positions = layout.spectral_positions(graph)
+        self.assertEqual({len(point) for point in positions.values()}, {3})
+        self.assertEqual(len({tuple(round(v, 6) for v in point) for point in positions.values()}), 5)
+
+
+class CommunityShellLayoutTests(TestCase):
+    def test_the_largest_community_is_on_the_outermost_ring(self) -> None:
+        import math
+
+        from network import layout
+
+        graph = nx.DiGraph()
+        members = {"big": [f"b{i}" for i in range(12)], "mid": [f"m{i}" for i in range(5)], "small": ["s0", "s1"]}
+        community_map = {node: name for name, nodes in members.items() for node in nodes}
+        graph.add_nodes_from(community_map)
+        graph.add_node("unassigned")
+        positions = layout.community_shell_positions(graph, {"leiden": (community_map, {})})
+        radius = {name: math.hypot(*positions[nodes[0]]) for name, nodes in members.items()}
+        self.assertLess(radius["small"], radius["mid"])
+        self.assertLess(radius["mid"], radius["big"])
+        # The channel without a community is the smallest group: a single channel, at the centre.
+        self.assertAlmostEqual(math.hypot(*positions["unassigned"]), 0.0)

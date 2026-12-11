@@ -6,7 +6,7 @@ If network measures score individual channels, whole-network statistics score th
 
 <figure>
 <img src="../webapp_engine/static/screenshot_04.jpg" alt="Whole-network statistics table">
-<figcaption><em>Whole-network statistics table: density, reciprocity, clustering, Freeman centralisation, E-I index, and more.</em></figcaption>
+<figcaption><em>Whole-network statistics table: density, reciprocity, clustering, centralisation, E-I index, and more.</em></figcaption>
 </figure>
 <br>
 
@@ -23,7 +23,7 @@ Metrics are organized into selectable groups. Controlled via `--network-stat-gro
 | `COHESION` | Transitivity, global efficiency, algebraic connectivity, degree CV | High |
 | `COMPONENTS` | Weakly and strongly connected components, and the share of the channels in the largest of each | Low |
 | `DEGCORRELATION` | Directed assortativity (4 coefficients) | Low |
-| `CENTRALIZATION` | Freeman centralisation per measure, Mean Burt's Constraint | Low–Medium |
+| `CENTRALIZATION` | Centralisation per centrality measure, Mean Burt's Constraint | Low–Medium |
 | `CONTENT` | Content Originality, Amplification Ratio | Low |
 | `HOMOPHILY` | Per partition label group: assortativity, E-I against its expectation, inbreeding homophily and net-exporter index per label, label → label citation flows set against random graphs that keep every channel's ties — all tested against label permutations | Moderate (about a minute and a half on a few hundred channels, per timeline period in proportion) |
 | `SIGNIFICANCE` | z and p of the other selected groups' tie statistics against three random-graph baselines | High (minutes); **not included in `ALL`** |
@@ -36,7 +36,7 @@ Metrics are organized into selectable groups. Controlled via `--network-stat-gro
 
 ### Channels and ties
 
-The raw count of channels (nodes) and directed connections (edges) in the graph. An edge from A to B means A has forwarded content from B or referenced B's username, weighted by frequency relative to A's total output. These counts depend on the `DRAW_DEAD_LEAVES` setting and any date range filters applied at export time.
+The raw count of channels (nodes) and directed connections (edges) in the graph. An edge from A to B means A has forwarded content from B or referenced B's username at least once, weighted by `--edge-weight-strategy`. These counts depend on whether dead leaves are drawn (`--draw-dead-leaves`) and on any date range filters applied at export time.
 
 **Dead leaves.** With dead leaves drawn, a **Dead leaves (own citations not observed)** row counts them. A dead leaf is in the graph only because a monitored channel cited it; its own messages are never read, so its outgoing citations are unknown rather than absent. The statistics that read a channel's own citations — **Reciprocity**, **Average Clustering**, **Transitivity**, the **out-degree CV** and the **degree assortativity** coefficients — therefore describe the observed channels only (reciprocity on the subgraph among them, clustering and transitivity over the triangles centred on them, assortativity over the ties between them). Counting dead leaves would add one-way ties and zero out-degrees by construction. Path lengths, efficiency, components and density keep every node. Self-citations (`--self-references`) never enter these statistics either.
 
@@ -76,7 +76,7 @@ The longest directed shortest path in the largest strongly connected component.
 
 ### Reciprocity
 
-The fraction of edges that are mutual — if A→B exists, does B→A also exist? Computed as (number of mutual pairs) / (total number of edges), over the ties between observed channels (dead leaves and self-citations excluded — see [Dead leaves](#channels-and-ties)).
+The fraction of edges that are mutual — if A→B exists, does B→A also exist? Computed as (ties that are returned) / (ties) — twice the number of mutual pairs over the number of edges —, over the ties between observed channels (dead leaves and self-citations excluded — see [Dead leaves](#channels-and-ties)).
 
 **In practice:** reciprocity measures how symmetric information exchange is. A low reciprocity means the network is predominantly hierarchical: content flows from producers to distributors in one direction. A high reciprocity suggests peer-like mutual amplification. In political networks, high reciprocity within a community usually signals tight ideological cohesion; it is also a natural place to *look* for arranged mutual amplification, though the static graph alone cannot tell arrangement from affinity — that distinction lives in message-level timing, which the [coordination analysis](coordination-analysis.md) tests directly.
 
@@ -114,13 +114,13 @@ The mean reciprocal directed shortest-path length over all ordered pairs of chan
 
 ### Algebraic connectivity (Fiedler value)
 
-The second-smallest eigenvalue λ₂ of the graph Laplacian, computed on the undirected projection. This is the *Fiedler value* (Fiedler 1973). It equals 0 exactly when the graph is disconnected. For connected graphs it is strictly positive; larger values indicate stronger cohesion. Approximated using the trace-minimization algorithm (`tracemin_pcg`).
+The second-smallest eigenvalue λ₂ of the graph Laplacian — the *Fiedler value* (Fiedler 1973) — of the **largest connected component** of the undirected W+Wᵀ projection, on its tie weights. Over a whole graph λ₂ is 0 exactly when the graph is disconnected, which a network with one channel without a tie already is; taken on the largest component it is always positive, and says how firmly that component holds together (the table marks the row † when the component is not the whole network). Larger values indicate stronger cohesion. Being weighted, the value depends on `--edge-weight-strategy` and is comparable only between networks weighted the same way. Approximated using the trace-minimization algorithm (`tracemin_pcg`).
 
 Two fundamental properties make λ₂ particularly meaningful:
-- **Cheeger inequality:** λ₂/2 ≤ edge expansion ≤ √(2λ₂) — it lower-bounds the edge connectivity (minimum cut)
+- **Cheeger inequality:** λ₂/2 ≤ edge expansion ≤ √(2·d_max·λ₂), d_max the largest weighted degree — it lower-bounds the edge expansion, hence the weight of the cheapest cut (the form λ₂/2 ≤ h ≤ √(2λ₂) is that of the *normalised* Laplacian)
 - **Spectral gap:** λ₂ determines the mixing time of a random walk — how quickly a random walker forgets its starting position. Larger λ₂ → faster mixing → a more integrated topology.
 
-**In practice:** algebraic connectivity answers *how robustly cohesive is this network?* A value near 0 means the network is on the verge of fragmentation. Unlike component counts (which detect existing disconnection), λ₂ detects *imminent* fragmentation — a network can have a single component yet be close to breaking apart.
+**In practice:** algebraic connectivity answers *how robustly cohesive is this network?* A value near 0 means the network is on the verge of fragmentation. Unlike component counts (which detect existing disconnection), λ₂ detects *imminent* fragmentation of the main component — it can be in one piece yet close to breaking apart.
 
 **Example.** Before a platform content-moderation wave: Fiedler value = 0.14. After: 0.03. The network is now one targeted removal away from splitting into disconnected fragments.
 
@@ -169,7 +169,7 @@ Assortativity measures whether channels tend to connect to channels with similar
 
 Values range from −1 (disassortative: high-degree nodes connect to low-degree nodes) to +1 (assortative: high-degree nodes connect to high-degree nodes).
 
-**Reference:** Newman, M.E.J. (2003) "Mixing patterns in networks." *Physical Review E* 67. [doi:10.1103/PhysRevE.67.026126](https://doi.org/10.1103/PhysRevE.67.026126)
+**References:** Newman, M.E.J. (2003) "Mixing patterns in networks." *Physical Review E* 67. [doi:10.1103/PhysRevE.67.026126](https://doi.org/10.1103/PhysRevE.67.026126) — the degree correlation coefficient; Foster, J.G., Foster, D.V., Grassberger, P. & Paczuski, M. (2010) "Edge direction and the structure of networks." *PNAS* 107(24):10815–10820. [doi:10.1073/pnas.0912671107](https://doi.org/10.1073/pnas.0912671107) — the four directed coefficients (in or out degree of the source × in or out degree of the target).
 
 **In practice:** most information networks are disassortative on in-degree — popular channels (high in-degree) tend to be referenced by channels that are themselves not widely referenced. Strong disassortativity on out→in (high-out-degree channels point to low-in-degree targets) can indicate hub-and-spoke amplification of marginal content. Positive assortativity on out→out means the busiest citers tend to cite one another — a distribution layer that watches itself; whether by arrangement or by shared habit is a timing question the static graph does not settle.
 
@@ -177,17 +177,27 @@ Values range from −1 (disassortative: high-degree nodes connect to low-degree 
 
 ## CENTRALIZATION
 
-### Freeman centralisation (per measure)
+### Centralisation (per centrality measure)
 
-For each configured node-level measure, Freeman centralisation summarises how unequally that centrality is distributed across the network:
+A centralisation summarises how unequally a centrality is distributed across the network: the gaps between the top channel and each of the others, added up and divided by the largest value that sum could take. It is computed for the five centrality measures selected in the run — in-degree centrality, out-degree centrality, PageRank, HITS hub and HITS authority —, in one of two ways, named on each row of the table.
 
-> H = Σᵢ (C_max − Cᵢ) / [(n − 1) · C_max]
+**In- and out-degree centrality: Freeman's index.** The largest sum any network of n channels can give is known: a star, where one channel is cited by (or cites) every other and the others by no one, gives n − 1.
 
-A value of 1 means all centrality is concentrated in a single channel (star graph); a value of 0 means all channels share the same score.
+> C = Σᵢ (C_max − Cᵢ) / (n − 1)
+
+This is Freeman's (1978) centralisation, comparable with the degree centralisations published for other networks. 1 is a star; 0 means every channel has the same degree. With dead leaves drawn, n counts them, and since they cannot cite the in-degree side stays below 1.
+
+**PageRank and HITS: against the top score.** For these scores no such maximum is established, so the gaps are read against the top score observed:
+
+> H = Σᵢ (C_max − Cᵢ) / [(n − 1) · C_max] = 1 − (mean score of the other channels) / (top score)
+
+1 means one channel holds everything, 0 that all channels share the same score. It is **not** Freeman's index: dividing by the top score observed where Freeman divides by the largest possible one makes it larger, and a network without any structure reads well above 0 (a random graph of 200 channels reads about 0.5 on the same formula applied to its degrees, against a Freeman value of 0.06). Use it to compare networks, periods, or a network with random versions of itself ([SIGNIFICANCE](#significance)); do not set it beside a published centralisation.
+
+Until 0.31 the two degree centralities were computed the second way too, and labelled *approx.*: their values in earlier exports are Freeman's divided by the top channel's centrality, and not comparable with the present ones.
 
 **Reference:** Freeman, L.C. (1978) "Centrality in social networks: Conceptual clarification." *Social Networks* 1(3). [doi:10.1016/0378-8733(78)90021-7](https://doi.org/10.1016/0378-8733(78)90021-7)
 
-**In practice:** Freeman centralisation transforms a channel ranking into a single network-level verdict. High PageRank centralisation signals a network controlled by a small number of agenda-setting channels; low centralisation indicates a more distributed information ecosystem. A separate score is computed for every active measure.
+**In practice:** a centralisation turns a channel ranking into a single network-level verdict. High PageRank centralisation signals a network controlled by a small number of agenda-setting channels; low centralisation indicates a more distributed information ecosystem.
 
 ### Mean Burt's constraint
 
@@ -215,7 +225,7 @@ The total number of forwards received by in-target channels, divided by the tota
 
 *Do citations stay inside the analyst's labels — nation, region, organisation — more than the labels' sizes predict?*
 
-The raw readings of that question mislead whenever the labels differ in size. A label holding half the channels keeps about half its ties inside by pure chance, so its E-I looks inward-looking; a label of one channel cannot cite inside at all, so its E-I is +1 by construction. The `HOMOPHILY` group answers the question for **every partition label group** (no `LABELGROUP<id>` strategy has to be selected) with statistics that carry their own chance baseline, and tests each against one null: **label permutation**. The labels are shuffled over the labelled channels while the graph stays fixed (the node-label permutation of the quadratic assignment procedure; Hubert & Schultz 1976; Krackhardt 1988; the test Krackhardt & Stern 1988 propose for E-I). Group sizes and every channel's ties are kept, so all the citations of a channel move together, and the test asks only whether *which label a channel carries* predicts whom it cites. 10,000 permutations per group, two-sided add-one p (floor ≈ 0.0002), Benjamini–Hochberg q within the group. A statistic at the floor is reported with its z, which says how far beyond it the data lie.
+The raw readings of that question mislead whenever the labels differ in size. A label holding half the channels keeps about half its ties inside by pure chance, so its E-I looks inward-looking; a label of one channel cannot cite inside at all, so its E-I is +1 by construction. The `HOMOPHILY` group answers the question for **every partition label group** (no `LABELGROUP<id>` strategy has to be selected) with statistics that carry their own chance baseline, and tests each against one null: **label permutation**. The labels are shuffled over the labelled channels while the graph stays fixed (the node-label permutation of the quadratic assignment procedure; Hubert & Schultz 1976; Krackhardt 1988; the test Krackhardt & Stern 1988 propose for E-I). Group sizes and every channel's ties are kept, so all the citations of a channel move together, and the test asks only whether *which label a channel carries* predicts whom it cites. 10,000 permutations per group, two-sided add-one p (floor ≈ 0.0002), Benjamini–Hochberg q within the group (over the sides that can be tested: a label that sends, or receives, no tie to a labelled channel has no share on that side, and no test). A statistic at the floor is reported with its z, which says how far beyond it the data lie.
 
 What the permutations do not give is an expected count that knows the channels. Their mean for the ties from one label to another follows the two labels' sizes and nothing else. Assortativity, E-I and inbreeding homophily carry their own size baseline, and are read against the permutations as they are. The [flows between labels](#citation-flows-between-labels) are first set against what the channels' own activity and popularity give.
 
@@ -243,7 +253,7 @@ The label × label matrix of ties (and citations), each flow next to the ties **
 
 **Expected ties.** The ties between the labelled channels are rewired 200 times, each from the data, so that every channel sends and receives as many ties as it does, as many of them mutual: the random graphs of the [modularity test](#modularity-significance), with the citation counts as weights. The expected ties of a flow are its mean over them, the expected citations likewise (each channel keeps its own counts, handed back onto its new ties in the order of their targets' in-degree). Every label keeps the ties it sends and receives, so the rows and columns of the expected matrix add up to those of the observed one. Label groups that label the same channels share the random graphs.
 
-**The test.** For each flow, z = (ties − expected) / spread. The spread comes from how often each pair of channels is tied across the random graphs: the sum over the pairs of the flow of f × (1 − f), narrowed by the two margins the random graphs hold fixed, (1 − the citing label's share of all ties sent) × (1 − the cited label's share of all ties received). On a real corpus it stood within 8% of the spread measured directly across the random graphs for nine flows in ten. It is a formula so that it can be computed again under any labelling, which the p-value needs: **the z is not read against a normal curve**. Its p is the share of the 10,000 shuffled labellings whose own z, for the same flow against the same random graphs, lies at least as far from zero. A flow is flagged when the labels as they are put it further from what the degrees give than labels dealt at random do. The z is Pulpit's own construction; the two parts it joins are standard (degree-preserving random graphs for the expectation, label permutation for the test).
+**The test.** For each flow, z = (ties − expected) / spread. The spread comes from how often each pair of channels is tied across the random graphs: the sum over the pairs of the flow of f × (1 − f), narrowed by the two margins the random graphs hold fixed, (1 − the citing label's share of all ties sent) × (1 − the cited label's share of all ties received). On a real corpus it stood within 8% of the spread measured directly across the random graphs for nine flows in ten. It is a formula so that it can be computed again under any labelling, which the p-value needs: **the z is not read against a normal curve**. Its p is twice the share of the 10,000 shuffled labellings whose own z, for the same flow against the same random graphs, lies at least as far on the same side of them (add-one, capped at 1; the shuffled z's are skewed, so the two sides are not alike). A flow is flagged when the labels as they are put it further from what the degrees give than labels dealt at random do. The z is Pulpit's own construction; the two parts it joins are standard (degree-preserving random graphs for the expectation, label permutation for the test).
 
 Why both parts: a flow can lie far from the random graphs because of what a few channels do whichever label they hold, which the permutations know and a normal curve does not; and a count is exchangeable under shuffled labels only around the labels' sizes, so permuting it tests the wrong expectation.
 
@@ -263,7 +273,7 @@ Dividing by the spread is what keeps the test indifferent to how the family is d
 
 **Among the ties that leave a label.** A second reading of every flow between two labels. Every label's ties are fixed, so those it keeps inside are missing from all its other flows: on a real corpus half the ties stayed inside the labels of a group where the degrees gave 29%, and the flows between different labels stood at 0.71 of their expected ties on average. A flow under its expected ties may then say only that its two labels keep to themselves. The second reading takes that as given: it is the quasi-independence of a mobility table (Goodman 1968: the diagonal set aside), with the channels' degrees in place of equal odds and random graphs in place of a fitted table. Its random graphs leave every tie inside a label where it is and rewire the ties between labels among themselves: every channel keeps the ties it sends and receives outside its label, as many of them mutual, and only which other label a tie reaches is redrawn. The expected ties of a flow are its mean over 200 such graphs, its spread their standard deviation, and z = (ties − expected) / spread. They reach the sheet and the CSV as the columns marked *(leaving)*, and the page as a second matrix, *Where the ties that leave a label go*.
 
-Its p is the share of the 10,000 shuffled labellings whose own flow lies at least as far from its expected ties *in the first reading*. Under shuffled labels no label keeps to itself, so of a shuffled labelling the two readings ask the same thing; and the random graphs of this reading belong to the labelling at hand, so they cannot be built for each of the 10,000. The tested flows are those between two labels in the family above that expect at least 3 ties in this reading too, with a Benjamini–Hochberg correction of their own. The floor on the expected ties is there because the comparison is between two different z: where this reading expects next to nothing, two or three ties lie many spreads out, which the shuffled labellings' deviations do not reproduce (without it, the third kind of graph below read 12% under the 37-label group). The calibration adds a third kind of graph, in which the labels keep to themselves exactly as in the data and the ties that leave them go by the degrees alone. Share of graphs with at least one flow between two labels flagged, 150 graphs per case, label groups of 37, 7 and 4 labels:
+Its p is twice the share of the 10,000 shuffled labellings whose own flow lies at least as far, on the same side, from its expected ties *in the first reading*. Under shuffled labels no label keeps to itself, so of a shuffled labelling the two readings ask the same thing; and the random graphs of this reading belong to the labelling at hand, so they cannot be built for each of the 10,000. The tested flows are those between two labels in the family above that expect at least 3 ties in this reading too, with a Benjamini–Hochberg correction of their own. The floor on the expected ties is there because the comparison is between two different z: where this reading expects next to nothing, two or three ties lie many spreads out, which the shuffled labellings' deviations do not reproduce (without it, the third kind of graph below read 12% under the 37-label group). The calibration adds a third kind of graph, in which the labels keep to themselves exactly as in the data and the ties that leave them go by the degrees alone. Share of graphs with at least one flow between two labels flagged, 150 graphs per case, label groups of 37, 7 and 4 labels:
 
 | Reading | Labels shuffled | Ties by the degrees alone | Labels keep to themselves, the rest by the degrees |
 | :-- | --: | --: | --: |
@@ -356,7 +366,7 @@ The data and each random network get the same effort: the best of 5 runs of the 
 
 In-strengths are left to chance, and so is everything above the pair. A significant result therefore says the network is more modular than its channels' degrees, reciprocity and citing habits make it, pair by pair: that there are groups.
 
-**Reading it.** Quote the excess with the random networks' mean (*Q = 0.62 against 0.41 for random networks*), and z as an order of magnitude. z divides by a standard deviation that is itself estimated from 100 networks, so a large z is known to about a tenth of itself, whatever the number of networks: that is its standard error, √(1/K + z²/(2(K−1))). A non-significant result on a small graph, such as a single early year with a few dozen channels, says little: the test has few ties to work with.
+**Reading it.** Quote the excess with the random networks' mean (*Q = 0.62 against 0.41 for random networks*), and z as an order of magnitude. z divides by a standard deviation that is itself estimated from 100 networks, so a large z is known to about z/√(2K) — 7% of itself with the 100 networks used, 14% with 30 —: that is its standard error, √(1/K + z²/(2(K−1))). A non-significant result on a small graph, such as a single early year with a few dozen channels, says little: the test has few ties to work with.
 
 **How the null was checked.** A test of this kind is only as good as its null, and this one is not an off-the-shelf model: the swaps within mutual and one-way ties are those of the reciprocal configuration model (Squartini & Garlaschelli 2011), keeping each channel's weights with it is the local weight reshuffle of Opsahl et al. (2008), and the order and the classes in which the weights are dealt are Pulpit's own. Its warrant is a calibration. Graphs were built with the degrees and weights of a real corpus of 388 channels and **no groups**, under different rules for where the heavier weights go, and tested; a calibrated test reads z ≈ 0 on them. Fifty graphs per row, each tested against 30 random networks, with which about 3% are flagged at p < 0.05 by chance:
 
@@ -404,7 +414,7 @@ where E = external ties (to non-members) and I = internal ties (between members)
 
 **Reference:** Krackhardt, D. & Stern, R.N. (1988) "Informal networks and organizational crises: An experimental simulation." *Social Psychology Quarterly* 51(2). [doi:10.2307/2786835](https://doi.org/10.2307/2786835)
 
-**In practice:** E-I index directly captures the cohesion-versus-competition distinction at the community level. A community with E-I ≈ −1 is self-referential; a community with E-I ≈ +1 is outward-facing. The mean E-I across all communities summarises the overall balance.
+**In practice:** E-I index directly captures the cohesion-versus-competition distinction at the community level. A community with E-I ≈ −1 is self-referential; a community with E-I ≈ +1 is outward-facing. The mean E-I across all communities, each weighted by its ties (so the figure is Σ(E − I) / Σ(E + I)), summarises the overall balance.
 
 **Label groups.** For a label-group partition this E-I counts every tie to a channel without a label in the group — including dead leaves and out-of-target sources — as external, and it is not corrected for the label's size. For "how inward-looking is this nation?", read the [HOMOPHILY](#homophily) statistics instead: labelled ties only, the size discounted, a permutation test attached.
 
@@ -461,7 +471,7 @@ The heatmap colours cells from white (low similarity) to steel-blue (high simila
 
 Generated with `--behavioural-equivalence`. Available as a standalone page `behavioural_equivalence.html` (see [Export formats](export-formats.md#behavioural_equivalencehtml--behavioural-equivalence-matrix)).
 
-Each cell (i, j) shows the **Gower similarity** (Gower 1971) between channels i and j's **behavioural-measure profiles** — built from the behavioural measures that were computed: amplification factor, content originality, diffusion lag, plus audience/activity volume (followers, message count).
+Each cell (i, j) shows the **Gower similarity** (Gower 1971) between channels i and j's **behavioural-measure profiles** — built from the behavioural measures that were computed: amplification factor, content originality, visual originality, diffusion lag, plus audience/activity volume (followers, message count).
 
 > **What this measures.** Two channels score 1.0 when they *behave* alike — originate vs amplify, fast vs slow, narrow vs wide reach, similar audience size — regardless of their position in the citation network. It is the behavioural counterpart of structural equivalence: a channel can be structurally equivalent to another (same neighbours) yet behaviourally very different, or vice versa.
 

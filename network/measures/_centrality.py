@@ -292,7 +292,8 @@ def apply_in_degree_centrality(graph_data: GraphData, graph: nx.DiGraph) -> list
     `docs/network-measures.md#in-degree-centrality` for the prose write-up.
 
     Self-loops are left out (a channel citing itself is not one of its citers), so the star bound
-    stays exact.
+    stays exact. With dead leaves drawn, ``n`` counts them although they never cite: the value an
+    observed channel can reach is then below 1.
 
     Refs: Freeman 1978, *Social Networks* 1(3); Wasserman & Faust 1994 §5.
     """
@@ -351,8 +352,9 @@ def apply_burt_constraint(graph_data: GraphData, graph: nx.DiGraph) -> list[tupl
     with *indirect* investment via shared neighbours q; the total is small when
     ego's contacts are mutually disjoint (the structural-hole / broker regime) and
     large when they cite each other (the embedded / redundant regime). Typical
-    range is [0, 1]. With equal tie weights the highest value is 1.125, a closed
-    triad (Burt 1992 ch. 2; Borgatti 1997); unequal weights can take it higher.
+    range is [0, 1]. With equal *mutual* weights the highest value is 1.125, a closed
+    triad (Burt 1992 ch. 2; Borgatti 1997); unequal weights take it higher, and so does a
+    mix of mutual and one-way ties, a mutual tie weighing twice a one-way one.
 
     **Direction.** ``nx.constraint`` symmetrises the directed graph internally:
     the mutual weight of (u, v) is ``w(u→v) + w(v→u)`` and ``N(v) =
@@ -385,10 +387,10 @@ def apply_local_clustering(graph_data: GraphData, graph: nx.DiGraph) -> list[tup
     """Add Fagiolo (2007) directed local clustering coefficient to each node.
 
     ``nx.clustering`` on a ``DiGraph`` implements Fagiolo's "total" directed clustering:
-    ``c^D(u) = T^D(u) / [2 · (d^tot · (d^tot − 1) − 2 d^↔)]``, the count of directed
-    triangles through ``u`` summed over the four pattern types (cycle, middleman,
-    in-triangle, out-triangle) divided by the maximum allowed by ``u``'s degree
-    configuration. Score is in ``[0, 1]``; 0 for isolated nodes and for nodes with
+    ``c^D(u) = (A + Aᵀ)³_uu / [2 · (d^tot · (d^tot − 1) − 2 d^↔)]``: the directed triangles
+    through ``u`` over the four pattern types (cycle, middleman, in-triangle, out-triangle;
+    Fagiolo's ``t^D = (A + Aᵀ)³_uu / 2``) divided by the maximum allowed by ``u``'s degree
+    configuration. A one-way tie between two contacts closes half the triangles a mutual one does. Score is in ``[0, 1]``; 0 for isolated nodes and for nodes with
     total degree < 2 (no triangle geometrically possible). Called *without* a
     ``weight=`` argument, so it is unweighted — ``--edge-weight-strategy`` does not
     affect the ranking. The formula sums all 8 directed triangle orientations
@@ -405,7 +407,8 @@ def apply_local_clustering(graph_data: GraphData, graph: nx.DiGraph) -> list[tup
 
 
 def apply_reciprocity(graph_data: GraphData, graph: nx.DiGraph) -> list[tuple[str, str]]:
-    """Add node-level reciprocity: the share of a channel's citation partners that are mutual.
+    """Add node-level reciprocity: the share of a channel's citation ties, in and out, that are returned
+    (a mutual partner counts twice, a one-way partner once — not the share of partners that are mutual).
 
     ``r(v) = 2 · |pred(v) ∩ succ(v)| / (|pred(v)| + |succ(v)|)``, self-loops excluded —
     the node-level counterpart of the whole-network *Reciprocity* statistic and of the
@@ -490,7 +493,7 @@ def apply_independent_amplifiers(graph_data: GraphData, graph: nx.DiGraph) -> li
 
 def h_degrees(graph: nx.DiGraph) -> dict[Any, int]:
     """In-side h-degree of every node: the largest h such that h distinct channels each cited it at least h times
-    (Zhao, Rousseau & Ye 2011, after Hirsch 2005), on raw citation counts (:data:`H_DEGREE_COUNT_RULE`) and
+    (the h-degree of Zhao, Rousseau & Ye 2011 on the incoming ties, as in Zhao & Ye 2012; after Hirsch 2005), on raw citation counts (:data:`H_DEGREE_COUNT_RULE`) and
     self-citations aside; 0 for a node nobody cites."""
     values: dict[Any, int] = {}
     for node in graph.nodes():

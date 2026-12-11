@@ -116,7 +116,8 @@ class RobustnessConfig:
     ``reach_sample``    source-sample size for ``"REACH"`` curves on graphs
                         larger than this many nodes
     ``n_rewire_swaps``  per-null-simulation swap budget; ``None`` lets the
-                        null model use its own default of ``10·|E|``
+                        null model use its own default (``10·|E|``, ``50·|E|``
+                        under the reciprocal null)
     ``alpha_grid``      optional list of disparity-filter α values for the
                         backbone-sensitivity sweep (R per strategy×metric at
                         each α, no null/efficiency/modular); ``0`` in the list
@@ -489,7 +490,7 @@ class Battery:
             # Benjamini-Hochberg FDR correction across the whole (strategy × metric)
             # grid of empirical p-values — the runner tests |resolved|×4 hypotheses
             # at once, so a per-cell p overstates significance.  q is written
-            # alongside p in each cell (nan p → nan q, e.g. degenerate nulls).
+            # alongside p in each cell (a degenerate null has a p too, 1 or the floor).
             _grid = [(canonical, m) for canonical in resolved for m in _METRICS]
             _ps = [strategy_results[c]["null"][f"r_{m}"]["p"] for c, m in _grid]
             for (canonical, m), q in zip(_grid, bh_adjust(_ps), strict=True):

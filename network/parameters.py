@@ -1338,7 +1338,8 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                         "Candidate cap",
                         format_value(opts.vacancy_max_candidates),
                         _code("--vacancy-max-candidates"),
-                        "Maximum candidates scored per vacancy — also the BH family size of every q-value.",
+                        "Maximum candidates scored and shown per vacancy; the q-values are adjusted over every "
+                        "channel that could have been a candidate, whatever the cap.",
                     ),
                 ],
             )

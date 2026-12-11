@@ -12,9 +12,11 @@ either side, i.e. ``min(α_in, α_out) < threshold``.
 
 Nodes with a single edge in a given direction have no distribution to test
 against; their incident edge gets ``α = 0`` from that side and is kept by
-convention.  This is the standard "keep the single edge" rule used in the
-backbone-extraction literature: discarding the only incident edge of a node
-would isolate it from the network entirely.
+convention: discarding the only incident edge of a node would isolate it from
+the network entirely.  This is Pulpit's own variant, not the paper's rule:
+Serrano et al. (2009, footnote 1) keep such an edge only when it passes the test
+at its *other* end, which gives a smaller backbone (several times smaller on a
+sparse graph, where many nodes have a single edge in one direction).
 
 When **every edge carries the same weight** (``--edge-weight-strategy NONE``,
 or a ``TOTAL`` graph whose ties are all single citations) the filter carries no

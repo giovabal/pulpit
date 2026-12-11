@@ -122,6 +122,27 @@ class LabelMixingTests(TestCase):
         self.assertIsNone(row_c["ih_out"])
         self.assertIsNone(row_c["ih_in_q"])
 
+    def test_a_label_with_no_share_to_test_stays_out_of_the_correction(self) -> None:
+        """A label of two channels that cite nobody has no share of sent ties inside: nothing is tested on that
+        side, so it gives no p-value to the Benjamini–Hochberg family of the other labels."""
+        from network.robustness import bh_adjust
+
+        labels = {"a1": 1, "a2": 1, "a3": 1, "b1": 2, "b2": 2, "b3": 2, "c1": 3, "c2": 3}
+        # C is cited (by a3 and b3) and cites nobody.
+        edges = [("a1", "a2"), ("a2", "a3"), ("a3", "a1"), ("b1", "b2"), ("b2", "b3"), ("a3", "c1"), ("b3", "c2")]
+        result = _mixing(_labelled_graph(edges, labels), labels, permutations=400)
+        rows = {row["label"]: row for row in result["rows"]}
+        self.assertIsNone(rows["C"]["h_out"])
+        self.assertIsNone(rows["C"]["ih_out_p"])
+        self.assertIsNone(rows["C"]["ih_out_q"])
+        tested = [(name, side) for name in "ABC" for side in ("out", "in") if rows[name][f"ih_{side}_p"] is not None]
+        self.assertEqual(len(tested), 5)  # every side of every label but C's sent ties
+        # The q-values are the Benjamini–Hochberg adjustment of the p-values reported, and of no other.
+        # (Both are rounded to four decimals in the rows: compared to three.)
+        expected = bh_adjust([rows[name][f"ih_{side}_p"] for name, side in tested])
+        for (name, side), q in zip(tested, expected, strict=True):
+            self.assertAlmostEqual(rows[name][f"ih_{side}_q"], q, places=3)
+
     def test_row_layouts_match_their_columns(self) -> None:
         edges = [("a1", "a2"), ("a1", "b1"), ("b1", "b2")]
         payload = {"permutations": 50, "groups": [_mixing(_labelled_graph(edges, self.labels), self.labels, 50)]}
@@ -457,7 +478,7 @@ class NetworkNullsTests(TestCase):
             self.graph,
             self.dead,
             statistics=community_stats.tie_statistics,
-            centralization=community_stats._freeman_centralization,
+            centralization=community_stats._centralization,
             selected_groups=frozenset({"PATHS", "COHESION", "CENTRALIZATION"}),
             centrality_keys=["pagerank", "in_degree_centrality"],
             samples=15,
@@ -485,7 +506,7 @@ class NetworkNullsTests(TestCase):
                 self.graph,
                 self.dead,
                 statistics=community_stats.tie_statistics,
-                centralization=community_stats._freeman_centralization,
+                centralization=community_stats._centralization,
                 selected_groups=frozenset({"PATHS", "CENTRALIZATION"}),
                 centrality_keys=["pagerank", "hits_authority"],
                 samples=4,
@@ -564,6 +585,20 @@ class MrqapTests(TestCase):
         for k, coefficient in enumerate(model["coefficients"]):
             self.assertAlmostEqual(coefficient["coef"], round(beta[k + 1], 6))
             self.assertIsNone(coefficient["p"])
+
+    def test_no_tie_between_the_actors_is_not_fitted(self) -> None:
+        # Labelled channels whose only citations go to a dead leaf: every dependent variable is constant.
+        # Each predictor then read p = 1/(N + 1), the smallest there is, beside a coefficient of 0.
+        graph, graph_data = self._planted()
+        graph.remove_edges_from(list(graph.edges()))
+        graph.add_node("leaf", data={"group_partitions": {}})
+        graph.add_edges_from((n, "leaf") for n in list(graph) if n != "leaf")
+        nx.set_edge_attributes(graph, 1.0, "weight")
+        nx.set_edge_attributes(graph, 1.0, "weight_forwards")
+        graph.graph["dead_leaves"] = {"leaf"}
+        graph_data["nodes"].append({"id": "leaf", "messages_count": 0, "fans": 0})
+        result = mrqap.compute_mrqap(graph, graph_data, permutations=50)
+        self.assertEqual(result, {"skipped": "no tie between the actors", "models": []})
 
     def test_skips_tiny_graphs(self) -> None:
         graph = nx.DiGraph([("1", "2")])

@@ -35,16 +35,16 @@ VALID_MEASURES: frozenset[str] = frozenset(
 ALL_MEASURES: list[str] = sorted(VALID_MEASURES)
 
 # Node-attribute keys that are genuine centrality indices — the only measures for
-# which a Freeman-style centralization (score concentration around the max) is
+# which a centralisation (score concentration around the max) is
 # meaningful. Excludes audience/activity attributes (fans, messages_count), local
 # coefficients (burt_constraint, local_clustering, reciprocity), the within-module
 # role scores (within_module_z, participation — no star-based maximum), and
 # behavioural metrics (amplification_factor, content_originality, visual_originality, diffusion_lag). The weighted in/out
 # *strength* columns (in_deg, out_deg) are also excluded: strength has no
-# star-based theoretical maximum, so the generic (n−1)·C_max normaliser is too
-# loose to be a useful Freeman approximation. The unweighted, normalised
-# in_degree_centrality / out_degree_centrality (for which the star bound is exact)
-# stay in.
+# star-based theoretical maximum. The unweighted, normalised
+# in_degree_centrality / out_degree_centrality, whose maximum is a star's, get
+# Freeman's index; PageRank and HITS are read against the top score observed
+# (community_stats._centralization).
 CENTRALITY_MEASURE_KEYS: frozenset[str] = frozenset(
     {
         "pagerank",

@@ -328,7 +328,7 @@ PARAMETERISED_STRATEGIES: dict[str, StrategySpec] = {
                 SBM_DEFAULT_REFINE,
                 choices=("MCMC",),
                 label="Refine",
-                help="Empty = single greedy fit. MCMC equilibrates the fit and samples the posterior, "
+                help="Empty = the best of the fits (a point estimate). MCMC equilibrates it and samples the posterior, "
                 "reporting each channel's most probable community plus a per-channel "
                 "assignment-confidence column (share of posterior samples agreeing).",
             ),
@@ -762,6 +762,9 @@ SBM_MCMC_REPORTED = "posterior max-marginal"
 PP_GREEDY_NITER = 1000
 #: Inverse temperature of the planted-partition greedy fit (∞ = zero temperature).
 PP_GREEDY_BETA = math.inf
+#: Which planted-partition model is fitted: False = the non-uniform one of Zhang & Peixoto (2020, §III.A), a
+#: within-community rate for each community and one rate between communities; True = one within rate for all.
+PP_UNIFORM = False
 
 _SOURCE = "network/community.py"
 _LEIDENALG_STRATEGIES = ("LEIDEN", "LEIDEN_DIRECTED", "LEIDEN_CPM", "LEIDEN_TEMPORAL", "CONSENSUS")
@@ -893,7 +896,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="strategy:LEIDEN_TEMPORAL",
         affects="Turns the relative ω of every LEIDEN_TEMPORAL token into the absolute identity-link weight, so "
         "the same ω couples the periods equally strongly under every --edge-weight-strategy (the absolute weight "
-        "used is recorded in summary.json community_resolutions).",
+        "used is recorded in summary.json community_fits, as interslice_weight).",
         source=f"{_SOURCE}: TEMPORAL_INTERSLICE_SCALE_RULE",
     ),
     FixedParameter(
@@ -1095,6 +1098,16 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "fits are compared.",
         source=f"{_SOURCE}: PP_GREEDY_NITER",
         note="The value in graph-tool's PPBlockState documentation example.",
+    ),
+    FixedParameter(
+        name="Planted-partition model",
+        value=PP_UNIFORM,
+        scope="strategy:SBM_ASSORTATIVE",
+        affects="False = the non-uniform planted partition (Zhang & Peixoto 2020, §III.A): a within-community "
+        "rate for each community and one rate between communities, degree-corrected. True would fit a single "
+        "within-community rate. The fits, their description lengths and the posterior all use it.",
+        source=f"{_SOURCE}: PP_UNIFORM",
+        note="graph-tool's PPBlockState default (uniform=False), passed explicitly.",
     ),
     FixedParameter(
         name="Planted-partition inverse temperature β",
@@ -2291,9 +2304,9 @@ def detect_louvain(
     studies that report Louvain partitions. **For Pulpit's own analyses prefer**
     ``LEIDEN`` — or ``LEIDEN_DIRECTED`` when citation direction matters — since
     Leiden adds a refinement step that guarantees every community is internally
-    well-connected, fixing the two Louvain weaknesses: occasionally disconnected
-    communities, and a sharper exposure to the modularity resolution limit
-    (Fortunato & Barthélemy 2007).
+    well-connected, where Louvain can return a disconnected community, and reaches
+    higher modularity. Both share the modularity resolution limit in full
+    (Fortunato & Barthélemy 2007): it belongs to the objective, not the optimiser.
 
     Edge weights from ``--edge-weight-strategy`` shape the partition; citation
     direction is dropped by the symmetrisation (so it shares
@@ -2533,8 +2546,11 @@ class SbmModel:
         """One complete fit: the multilevel minimisation and its zero-temperature refinement."""
         fit_args = {"niter": SBM_FIT_NITER, "beta": SBM_FIT_BETA}
         if self.strategy == "SBM_ASSORTATIVE":
-            fitted = gt.minimize_blockmodel_dl(gt_graph, state=gt.PPBlockState, multilevel_mcmc_args=fit_args)
-            fitted.multiflip_mcmc_sweep(beta=PP_GREEDY_BETA, niter=PP_GREEDY_NITER)
+            entropy_args = {"uniform": PP_UNIFORM}
+            fitted = gt.minimize_blockmodel_dl(
+                gt_graph, state=gt.PPBlockState, multilevel_mcmc_args={**fit_args, "entropy_args": entropy_args}
+            )
+            fitted.multiflip_mcmc_sweep(beta=PP_GREEDY_BETA, niter=PP_GREEDY_NITER, entropy_args=entropy_args)
             return fitted
         if self.nested:
             fitted = gt.minimize_nested_blockmodel_dl(gt_graph, state_args=state_args, multilevel_mcmc_args=fit_args)
@@ -2543,6 +2559,12 @@ class SbmModel:
         for _ in range(SBM_REFINE_SWEEPS):
             fitted.multiflip_mcmc_sweep(beta=SBM_FIT_BETA, niter=SBM_REFINE_NITER)
         return fitted
+
+    def description_length(self, fitted: Any) -> float:
+        """The description length the fits are compared by, under the model fitted."""
+        if self.strategy == "SBM_ASSORTATIVE":
+            return float(fitted.entropy(uniform=PP_UNIFORM))
+        return float(fitted.entropy())
 
     def blocks(self, fitted: Any) -> Any:
         """The node-level partition of a fitted state (the bottom level of a nested one)."""
@@ -2562,7 +2584,7 @@ def sbm_fit(model: SbmModel, index: int) -> tuple[float, Any]:
     with _seeded_graph_tool(gt, SBM_SEED + index):
         gt_graph, state_args = model.build(gt)
         fitted = model.fit(gt, gt_graph, state_args)
-        return float(fitted.entropy()), np.asarray(model.blocks(fitted).a).copy()
+        return model.description_length(fitted), np.asarray(model.blocks(fitted).a).copy()
 
 
 def _sbm_runs(model: SbmModel, fits: "list[Any] | None") -> list[tuple[float, Any]]:
@@ -2622,7 +2644,9 @@ def _mcmc_partition_mode(
     agreeing with that block."""
     import numpy as np
 
-    mcmc_args = {"niter": SBM_MCMC_SWEEP_NITER, "beta": SBM_MCMC_BETA}
+    mcmc_args: dict[str, Any] = {"niter": SBM_MCMC_SWEEP_NITER, "beta": SBM_MCMC_BETA}
+    if isinstance(state, gt.PPBlockState):
+        mcmc_args["entropy_args"] = {"uniform": PP_UNIFORM}
     gt.mcmc_equilibrate(
         state,
         wait=SBM_MCMC_WAIT,
@@ -2637,9 +2661,11 @@ def _mcmc_partition_mode(
     def _collect(s: Any) -> None:
         partitions.append(np.asarray(sample_blocks(s).a).copy())
 
+    # One iteration more than the samples wanted: mcmc_equilibrate ends before the callback of its last one.
     gt.mcmc_equilibrate(
-        state, force_niter=SBM_MCMC_SAMPLES, multiflip=SBM_MCMC_MULTIFLIP, mcmc_args=mcmc_args, callback=_collect
+        state, force_niter=SBM_MCMC_SAMPLES + 1, multiflip=SBM_MCMC_MULTIFLIP, mcmc_args=mcmc_args, callback=_collect
     )
+    del partitions[SBM_MCMC_SAMPLES:]  # should a later graph-tool call it on every iteration
     pmode = gt.PartitionModeState(partitions, relabel=SBM_MODE_RELABEL, converge=SBM_MODE_CONVERGE)
     marginals = pmode.get_marginal(gt_graph)
     b_max = pmode.get_max(gt_graph)

@@ -25,10 +25,12 @@ from network.vacancy_analysis import (
     MIN_ORPHANED_AMPLIFIERS,
     _bh_adjust,
     _hypergeom_sf,
+    _scores_abc,
     _scores_origin,
     _scores_style,
     _shift_months,
     _successor_ranks,
+    candidate_family,
     closure_after,
     closure_of,
     compute_vacancy_analysis,
@@ -99,14 +101,18 @@ class BhAdjustTests(TestCase):
 
 
 class SuccessorRanksTests(TestCase):
-    def test_competition_rank_with_ties_and_nulls(self) -> None:
+    def test_tied_candidates_share_the_mean_of_their_places(self) -> None:
         candidates = [
             {"pk": 1, "scores": {"A": 0.9, "B": None}},
             {"pk": 2, "scores": {"A": 0.5, "B": 0.4}},
             {"pk": 3, "scores": {"A": 0.5, "B": 0.7}},
         ]
-        self.assertEqual(_successor_ranks(candidates, 2, {"A", "B"}), {"A": 2, "B": 2})
-        self.assertEqual(_successor_ranks(candidates, 3, {"A", "B"}), {"A": 2, "B": 1})
+        # On A candidates 2 and 3 tie for places 2 and 3: each stands at 2.5, neither is "second".
+        self.assertEqual(_successor_ranks(candidates, 2, {"A", "B"}), {"A": 2.5, "B": 2})
+        self.assertEqual(_successor_ranks(candidates, 3, {"A", "B"}), {"A": 2.5, "B": 1})
+        # A measure that tells nobody apart puts the successor in the middle of the list, not first.
+        flat = [{"pk": pk, "scores": {"A": 0.0}} for pk in range(1, 6)]
+        self.assertEqual(_successor_ranks(flat, 4, {"A"}), {"A": 3})
         # Unscored measure and absent successor → None ranks.
         self.assertEqual(_successor_ranks(candidates, 1, {"B"}), {"B": None})
         self.assertEqual(_successor_ranks(candidates, 99, {"A"}), {"A": None})
@@ -253,21 +259,24 @@ class ComputeVacancyAnalysisTests(VacancyScorerFixture):
     def test_amplifier_significance(self) -> None:
         # Active-amplifier universe = {o1, o2, o3, c1} (c1 forwards s1), marked = 3 orphans.
         # c1: overlap 2 of a 2-set → p = C(3,2)/C(4,2) = 0.5; c2: 1 of 1 → p = 3/4.
-        # BH over [0.5, 0.75] → both q = 0.75.
+        # The family is every channel that could have been a candidate — the in-target channels forwarded by
+        # an in-target one after the closure: c1, c2 and s1 — so BH over [0.5, 0.75] in a family of 3:
+        # 0.75 × 3/2 and 0.5 × 3/1, both capped at 1.
+        self.assertEqual(self.vac["candidate_family"], 3)
         sig1 = self.by_pk[self.c1.pk]["significance"]["amplifiers"]
         sig2 = self.by_pk[self.c2.pk]["significance"]["amplifiers"]
         self.assertAlmostEqual(sig1["p"], 0.5)
         self.assertAlmostEqual(sig2["p"], 0.75)
-        self.assertAlmostEqual(sig1["q"], 0.75)
-        self.assertAlmostEqual(sig2["q"], 0.75)
+        self.assertAlmostEqual(sig1["q"], 1.0)
+        self.assertAlmostEqual(sig2["q"], 1.0)
 
     def test_source_significance(self) -> None:
         # Source universe = {vacancy, s1, s2, c1, c2}; vacancy sources = 2.
         # c1 draws {s1, vacancy} (2 draws, 1 hit) → p = 1 − C(3,2)/C(5,2) = 0.7,
-        # sole test → q = p.
+        # the one test made in a family of 3 → q = 0.7 × 3, capped at 1.
         sig1 = self.by_pk[self.c1.pk]["significance"]["sources"]
         self.assertAlmostEqual(sig1["p"], 0.7)
-        self.assertAlmostEqual(sig1["q"], 0.7)
+        self.assertAlmostEqual(sig1["q"], 1.0)
         # c2 has no sources: no data ≠ evidence, so it is not tested.
         self.assertIsNone(self.by_pk[self.c2.pk]["significance"]["sources"])
 
@@ -276,13 +285,16 @@ class ComputeVacancyAnalysisTests(VacancyScorerFixture):
         succ = self.vac["successor"]
         self.assertEqual(succ["pk"], self.c1.pk)
         self.assertTrue(succ["in_candidates"])
-        # Writing style has no text to read in this fixture: the successor is unscored there, a miss.
-        self.assertEqual(succ["ranks"], {**dict.fromkeys(ALL_VACANCY_MEASURES, 1), "STYLE": None})
+        # Writing style has no text to read in this fixture: the successor is unscored there, a miss. On
+        # New-adopter Coverage it ties with the other candidate (1/3 each): places 1 and 2, so 1.5 — not first.
+        self.assertEqual(succ["ranks"], {**dict.fromkeys(ALL_VACANCY_MEASURES, 1), "NEW_ADOPTERS": 1.5, "STYLE": None})
         validation = self.payload["validation"]
         self.assertEqual(validation["n_labelled"], 1)
-        for m in set(ALL_VACANCY_MEASURES) - {"STYLE"}:
+        for m in set(ALL_VACANCY_MEASURES) - {"STYLE", "NEW_ADOPTERS"}:
             self.assertEqual(validation["per_measure"][m]["hits_at_1"], 1)
             self.assertEqual(validation["per_measure"][m]["mrr"], 1.0)
+        tied = validation["per_measure"]["NEW_ADOPTERS"]
+        self.assertEqual((tied["hits_at_1"], tied["hits_at_3"], tied["mrr"]), (0, 1, 0.667))
         self.assertEqual(validation["per_measure"]["STYLE"]["hits_at_5"], 0)
         self.assertEqual(self.vac["style"]["words"], 0)
 
@@ -360,13 +372,14 @@ class VacancyAnalysisCardTests(VacancyScorerFixture):
 
     @override_settings(SA_VACANCY_MAX_CANDIDATES=1)
     def test_card_uses_configured_candidate_cap(self) -> None:
-        # The cap is the BH family size: the card used to hard-code 30 candidates, so
-        # with any other configured cap its q-values disagreed with the export's. With
-        # a cap of 1 only c1 (2 orphaned amplifiers) is scored, and its amplifier q is
-        # its raw p = 0.5 (a family of one) — not the 0.75 a 2-candidate family gives.
+        # The card and the export keep the same list (the card used to hard-code 30 candidates). With a cap of
+        # 1 only c1 (2 orphaned amplifiers) is scored — and its q is still adjusted over the three channels
+        # that could have been candidates, not over the one kept: 0.5 × 3, capped at 1. The cap decides what is
+        # shown, never how strict the adjustment is.
         data = self._get(only_after_vacancy="0")
         self.assertEqual([c["pk"] for c in data["candidates"]], [self.c1.pk])
-        self.assertAlmostEqual(data["candidates"][0]["q_amp"], 0.5)
+        self.assertAlmostEqual(data["candidates"][0]["q_amp"], 1.0)
+        self.assertEqual(data["candidate_family"], 3)
         self.assertEqual(data["max_candidates"], 1)
         export = compute_vacancy_analysis(selected_measures=set(ALL_VACANCY_MEASURES))
         self.assertEqual(export["max_candidates"], 1)
@@ -542,7 +555,8 @@ class LostVacancySourceNullTests(SmallFixture, TestCase):
         self.assertEqual(cand["pk"], self.c.pk)
         sig = cand["significance"]["sources"]
         self.assertAlmostEqual(sig["p"], 0.6667)
-        self.assertAlmostEqual(sig["q"], 0.6667)
+        # Two channels could have been candidates (c, and the source c forwards): 0.6667 × 2, capped at 1.
+        self.assertAlmostEqual(sig["q"], 1.0)
 
 
 class ScoresOriginTests(TestCase):
@@ -969,3 +983,105 @@ class EnoughDataTests(TestCase):
         self.assertFalse(rows[self.thin.pk]["data"]["enough"])
         self.assertTrue(rows[self.recorded_lost.pk]["closure_derived"])
         self.assertEqual(rows[self.recorded_lost.pk]["closure_date"], datetime.date(2023, 10, 2))
+
+
+class CandidateFamilyTests(VacancyScorerFixture):
+    """The q-values are adjusted over every channel that could have been a candidate, not over the list kept."""
+
+    def test_bh_over_a_family_larger_than_the_candidates_kept(self) -> None:
+        self.assertEqual(_bh_adjust([0.01, 0.2]), [0.02, 0.2])
+        # Ten channels could have been candidates; the eight left out are tests at p = 1.
+        for q, expected in zip(_bh_adjust([0.01, 0.2], family=10), [0.1, 1.0], strict=True):
+            self.assertAlmostEqual(q, expected)
+        self.assertEqual(_bh_adjust([0.01, 0.2], family=1), [0.02, 0.2])  # never fewer than the tests made
+        self.assertEqual(_bh_adjust([], family=5), [])
+
+    def test_the_family_is_the_in_target_channels_forwarded_after_the_closure(self) -> None:
+        closure = datetime.datetime(2024, 1, 1, tzinfo=UTC)
+        after_end = datetime.datetime(2025, 12, 31, 23, 59, tzinfo=UTC)
+        # c1 (by o1, o2), c2 (by o3) and s1 (by c1); the vacancy itself, forwarded by c1, is not one.
+        self.assertEqual(candidate_family(self.vacancy_ch.pk, closure, after_end), 3)
+        # An out-of-target channel forwarded by an orphan cannot be a candidate, and is not counted.
+        outside = make_channel(telegram_id=90, label=make_label(name="Elsewhere", is_in_target=False))
+        Message.objects.create(
+            telegram_id=50, channel=self.o1, forwarded_from=outside, date=datetime.datetime(2024, 3, 1, tzinfo=UTC)
+        )
+        self.assertEqual(candidate_family(self.vacancy_ch.pk, closure, after_end), 3)
+
+    def test_the_cap_does_not_loosen_the_adjustment(self) -> None:
+        before = datetime.datetime(2023, 1, 1, tzinfo=UTC)
+        closure = datetime.datetime(2024, 1, 1, tzinfo=UTC)
+        after_end = datetime.datetime(2025, 12, 31, 23, 59, tzinfo=UTC)
+        orphans = {self.o1.pk, self.o2.pk, self.o3.pk}
+        args = (before, closure, after_end, {"AMPLIFIER_JACCARD"})
+        both = _scores_abc(self.vacancy_ch.pk, orphans, [self.c1.pk, self.c2.pk], *args)
+        alone = _scores_abc(self.vacancy_ch.pk, orphans, [self.c1.pk], *args)
+        q_both = both[self.c1.pk]["_extras"]["significance"]["amplifiers"]["q"]
+        q_alone = alone[self.c1.pk]["_extras"]["significance"]["amplifiers"]["q"]
+        # Kept alone, c1 used to read q = p = 0.5: a family of one, picked for having the largest overlap.
+        self.assertEqual(q_alone, 1.0)
+        self.assertEqual(q_both, 1.0)
+
+
+class VacancyOutOfTargetTests(SmallFixture, TestCase):
+    """Any stored channel can be a vacancy. One that never was in target has no period for its posts to fall in:
+    its own side of the scores is read from all its stored posts, not from none."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        org = make_label(name="Org")
+        elsewhere = make_label(name="Elsewhere", is_in_target=False)
+        cls.vacancy_ch = make_channel(telegram_id=1, label=elsewhere, title="Never in target")
+        cls.o1 = make_channel(telegram_id=2, label=org, title="Orphan")
+        cls.cand = make_channel(telegram_id=3, label=org, title="Candidate")
+        cls.source = make_channel(telegram_id=4, label=org, title="Source")
+
+        def at(*args):
+            return datetime.datetime(*args, tzinfo=UTC)
+
+        Message.objects.create(telegram_id=1, channel=cls.o1, forwarded_from=cls.vacancy_ch, date=at(2023, 6, 15))
+        # The vacancy's own side: a source it forwarded, and a post it wrote.
+        Message.objects.create(telegram_id=1, channel=cls.vacancy_ch, forwarded_from=cls.source, date=at(2023, 5, 1))
+        Message.objects.create(telegram_id=2, channel=cls.vacancy_ch, date=at(2023, 11, 15))
+        # After the closure the orphan forwards the candidate, which forwards the same source and the vacancy's post.
+        Message.objects.create(telegram_id=2, channel=cls.o1, forwarded_from=cls.cand, date=at(2024, 2, 1))
+        Message.objects.create(telegram_id=1, channel=cls.cand, forwarded_from=cls.source, date=at(2024, 2, 10))
+        Message.objects.create(
+            telegram_id=2,
+            channel=cls.cand,
+            forwarded_from=cls.vacancy_ch,
+            date=at(2024, 2, 12),
+            fwd_from_channel_post=2,
+            fwd_from_date=at(2023, 11, 15),
+        )
+        ChannelVacancy.objects.create(channel=cls.vacancy_ch, closure_date=datetime.date(2024, 1, 1))
+
+    def test_its_own_posts_are_read(self) -> None:
+        payload = compute_vacancy_analysis(selected_measures={"STRUCTURAL_EQUIV", "ORIGIN_OVERLAP"})
+        (candidate,) = payload["vacancies"][0]["candidates"]
+        self.assertEqual(candidate["pk"], self.cand.pk)
+        # Both halves of Neighbour-set Equivalence: the orphan (1 of 1) and the shared source (1 of the
+        # candidate's two: the source and the vacancy) — ½·1 + ½·1/√2. Read from none of the vacancy's posts,
+        # the second half was 0 and the score could not pass 0.5.
+        self.assertAlmostEqual(candidate["scores"]["STRUCTURAL_EQUIV"], round(0.5 + 0.5 / 2**0.5, 3))
+        self.assertIsNotNone(candidate["significance"]["sources"])
+        # The post it wrote is in its content universe, and the candidate forwards it.
+        self.assertEqual(candidate["archive_forward_count"], 1)
+        self.assertEqual(candidate["scores"]["ORIGIN_OVERLAP"], 1.0)
+
+    def test_a_vacancy_with_in_target_periods_is_read_inside_them(self) -> None:
+        # In target from 2023-06 only: the source it forwarded in May falls outside, as for any channel.
+        ChannelVacancy.objects.all().delete()
+        org = make_label(name="Org 2")
+        partly = make_channel(telegram_id=9, label=org, attribution_start=datetime.date(2023, 6, 1), title="Partly")
+        Message.objects.create(
+            telegram_id=1, channel=partly, forwarded_from=self.source, date=datetime.datetime(2023, 5, 1, tzinfo=UTC)
+        )
+        Message.objects.create(
+            telegram_id=5, channel=self.o1, forwarded_from=partly, date=datetime.datetime(2023, 7, 1, tzinfo=UTC)
+        )
+        ChannelVacancy.objects.create(channel=partly, closure_date=datetime.date(2024, 1, 1))
+        payload = compute_vacancy_analysis(selected_measures={"STRUCTURAL_EQUIV"})
+        (candidate,) = payload["vacancies"][0]["candidates"]
+        self.assertEqual(candidate["scores"]["STRUCTURAL_EQUIV"], 0.5)  # the orphan half only
+        self.assertIsNone(candidate["significance"]["sources"])

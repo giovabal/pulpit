@@ -1236,6 +1236,7 @@ _HIERARCHY_LABELS = {
     "total_events": "Citation events",
     "links": "Directed links",
     "tested_links": "Links tested",
+    "tested_family": "Pairs the q-values are adjusted over",
     "validated_links": "Links validated",
     "pairs": "Connected pairs",
     "share_basis": "Share basis",

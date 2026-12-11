@@ -112,6 +112,8 @@ FIT_RESAMPLES = 200
 HABIT_ROUNDS = 4
 HABIT_STEPS = 16
 HABIT_RANGE = 12.0
+#: How far from the data's a habit of the structure-free graphs may end before the log says so.
+HABIT_MISSED = 0.1
 #: The rule is fitted on as many rewirings as hold this many ties between them, three at least: on a small
 #: network a habit read off three graphs is too rough, and the rule would fit their chance.
 HABIT_TIES = 20_000
@@ -768,10 +770,18 @@ def measure_habits(graph: nx.DiGraph) -> Habits:
 def _scores(ties: _Ties, coefficients: Sequence[float], noise: np.ndarray, shared: np.ndarray) -> np.ndarray:
     """The score every tie is dealt its weight by: ``coefficients`` weigh how cited the target is (its rank by
     in-degree among the channel's targets, at unit variance), being returned, and ``shared``, a draw common to
-    the two ties of a mutual pair; ``noise`` is the tie's own."""
+    the two ties of a mutual pair — which a negative third coefficient sets against each other, for a network
+    that answers a heavy tie with a light one; ``noise`` is the tie's own."""
     cited = np.where(np.isfinite(ties.cited), (ties.cited - 0.5) * math.sqrt(12.0), 0.0)
     popularity, mutual, answer = coefficients
-    return popularity * cited + mutual * ties.mutual + answer * np.where(ties.mutual, shared, 0.0) + noise
+    # One tie of a mutual pair takes the shared draw as it is; its answer takes it as it is too under a positive
+    # part and reversed under a negative one. The habit then rises with the part all along its range: taken as
+    # it is by both whatever the sign, c and −c gave the same habit and a search for a habit at or below zero
+    # ran to the end of the range.
+    answering = np.where(ties.source > ties.target, math.copysign(1.0, answer), 1.0)
+    return (
+        popularity * cited + mutual * ties.mutual + abs(answer) * answering * np.where(ties.mutual, shared, 0.0) + noise
+    )
 
 
 def _dealt(ties: _Ties, scores: np.ndarray) -> np.ndarray:
@@ -837,6 +847,17 @@ def fit_habits(
                 else:
                     high = coefficients[part]
     return [round(value, 4) for value in coefficients], shown(coefficients)
+
+
+def missed_habits(target: Habits, shown: Habits) -> list[str]:
+    """The habits the fitted graphs show more than :data:`HABIT_MISSED` away from the data's: a habit stronger
+    than any rule of this kind gives (the search then ends at :data:`HABIT_RANGE`)."""
+    pairs = zip(target.as_dict().items(), shown.as_dict().values(), strict=True)
+    return [
+        name
+        for (name, goal), value in pairs
+        if goal is not None and (value is None or abs(value - goal) > HABIT_MISSED)
+    ]
 
 
 @dataclass(frozen=True)
@@ -1064,7 +1085,7 @@ def _unit_baselines(kind_key: str, index: int) -> dict[str, Any]:
         graph,
         _SHARED["dead"],
         statistics=community_stats.tie_statistics,
-        centralization=community_stats._freeman_centralization,
+        centralization=community_stats._centralization,
         selected_groups=None,
         centrality_keys=list(BASELINE_CENTRALITIES),
         samples=int(_SHARED["effort"]["nulls"]),
@@ -1219,7 +1240,9 @@ def _flagged_verdict(share: dict[str, Any]) -> str:
 
 def test_verdict(summary: dict[str, Any], flagged: dict[str, Any] | None = None) -> str:
     """How a test reads on graphs without structure: ``calibrated``, ``liberal`` (reads structure that is not
-    there), ``cautious`` (reads low: what it flags stands, what it misses may be there) or ``unclear``.
+    there), ``cautious`` (reads low: a test read on one side, the modularity test, misses some and what it
+    flags stands; one read on both sides, the baselines and the robustness z, flags on the low side what is not
+    there) or ``unclear``.
 
     ``summary`` is :func:`_mean_z`'s, ``flagged`` :func:`_share`'s for the test's own p below 0.05. The test is
     off when its mean z lies beyond :data:`Z_TOLERANCE` by more than two of its standard errors, or when it
@@ -1630,7 +1653,11 @@ def calibrate(
             for baseline, reciprocity in (("configuration", False), ("reciprocal", True)):
                 fitted, shown = fit_habits(graph, target, rng, reciprocity=reciprocity)
                 coefficients[f"{name}/{baseline}"] = fitted
-                entry["graphs"][baseline] = {"shown": shown.as_dict(), "coefficients": fitted}
+                entry["graphs"][baseline] = {
+                    "shown": shown.as_dict(),
+                    "coefficients": fitted,
+                    "missed": missed_habits(target, shown),
+                }
             shown = entry["graphs"]["reciprocal"]["shown"]
             say(
                 f"Weights of the structure-free graphs ({GRAPH_LABELS[name].lower()}): "
@@ -1639,6 +1666,12 @@ def calibrate(
                     for habit in ("popularity", "mutual", "answer")
                 )
             )
+            missed = sorted({habit for fit in entry["graphs"].values() for habit in fit["missed"]})
+            if missed:
+                say(
+                    f"  The graphs could not be given the data's {' and '.join(missed)} habit "
+                    f"({GRAPH_LABELS[name].lower()}): the kinds dealt as in the data differ from it there."
+                )
         if graphs.facts["uniform_weights"]:
             kinds = [kind for kind in KINDS if not kind.habits]
 
@@ -1750,7 +1783,9 @@ def _suggested_together(suggestions: Sequence[Any], *, more_is_safer: bool = Tru
     largest is enough on all of them. Otherwise no value is known to be, and the answer must not read as one:
     it is put in words — ``"more than N"`` when the largest value known is one that is not enough, ``"at least
     N"`` when it is one that is enough somewhere — which :func:`proposed_values` does not take for a value.
-    Where a larger value is not a safer one (``more_is_safer`` false) nothing is suggested then.
+    Where a larger value is not a safer one (``more_is_safer`` false: the weight classes) nothing is suggested
+    then; and when every network names a number there, the largest is only the value to try next — enough on
+    the network that named it, not known to be on the others — which checking the saved calibration settles.
     """
     if not suggestions:
         return None
@@ -2037,7 +2072,11 @@ def _flows_conclusion(rows: list[dict[str, Any]], reference_graphs: int) -> dict
     if not rows:
         return {"verdict": "skipped", "suggested": None, "detail": "Not checked."}
     off = [row for row in rows if row["verdict"] == "liberal"]
-    at = f"with {reference_graphs} reference graphs"
+    in_use = label_mixing.FLOW_REFERENCE_GRAPHS
+    # A lower effort reads fewer reference graphs than an analysis uses: the verdict is about that number.
+    at = f"with {reference_graphs} reference graphs" + (
+        f" (an analysis uses {in_use})" if reference_graphs != in_use else ""
+    )
     if off:
         worst = max(off, key=lambda row: row["share"])
         return {
@@ -2050,7 +2089,14 @@ def _flows_conclusion(rows: list[dict[str, Any]], reference_graphs: int) -> dict
         [True] * sum(row["flagged"] for row in rows) + [False] * sum(row["graphs"] - row["flagged"] for row in rows)
     )
     read = f"{together['flagged']} of the {together['graphs']} readings of a graph flag a flow"
-    if _flagged_verdict(together) != "calibrated":
+    taken_together = _flagged_verdict(together)
+    if taken_together == "liberal":  # no reading is off alone, all of them together are
+        return {
+            "verdict": "raise",
+            "suggested": None,
+            "detail": f"Flows are flagged where none should be, {at}: {read}, more than chance gives.",
+        }
+    if taken_together != "calibrated":
         return {"verdict": "unclear", "suggested": None, "detail": f"Too few graphs to tell, {at}: {read}."}
     return {
         "verdict": "holds",

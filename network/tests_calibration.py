@@ -166,6 +166,48 @@ class StructureFreeGraphTests(TestCase):
             mean = float(np.mean([getattr(habits, name) for habits in read]))
             self.assertAlmostEqual(mean, getattr(target, name), delta=0.12, msg=name)
 
+    def test_the_answer_habit_rises_with_its_part_all_along_the_range(self) -> None:
+        rng = np.random.default_rng(0)
+        rewired = [calibration._Ties.of(calibration._rewired(self.base, True, rng)) for _ in range(20)]
+        ties = calibration._Ties.union(rewired)
+        noise, shared = calibration._draws(ties, rng)
+        shown = [
+            calibration._habits_of(
+                ties, calibration._dealt(ties, calibration._scores(ties, (0.0, 0.0, part), noise, shared))
+            ).answer
+            for part in (-12.0, -3.0, -1.0, 0.0, 1.0, 3.0, 12.0)
+        ]
+        self.assertEqual(shown, sorted(shown))
+        self.assertLess(shown[0], -0.3)
+        self.assertGreater(shown[-1], 0.3)
+
+    def test_a_heavy_tie_answered_by_a_light_one_is_fitted_too(self) -> None:
+        # The weights of a mutual pair set against each other, loosely: the heavier one way, the lighter the other.
+        graph = _random_graph(habits=False)
+        rng = np.random.default_rng(1)
+        for a, b in list(graph.edges()):
+            if a < b and graph.has_edge(b, a):
+                graph[b][a]["weight"] = float(max(0.01, 1.2 - graph[a][b]["weight"] + 0.3 * rng.standard_normal()))
+        target = calibration.measure_habits(graph)
+        self.assertLess(target.answer, -0.2)
+        fitted, shown = calibration.fit_habits(graph, target, np.random.default_rng(5))
+        self.assertAlmostEqual(shown.answer, target.answer, delta=0.08)
+        self.assertLess(abs(fitted[2]), calibration.HABIT_RANGE - 0.5)  # found, not the end of the range
+
+    def test_a_habit_the_graphs_cannot_be_given_is_named(self) -> None:
+        target = calibration.Habits(popularity=0.2, mutual=0.1, answer=-0.3)
+        self.assertEqual(calibration.missed_habits(target, calibration.Habits(0.21, 0.1, -0.28)), [])
+        self.assertEqual(calibration.missed_habits(target, calibration.Habits(0.21, 0.1, 0.55)), ["answer"])
+        self.assertEqual(calibration.missed_habits(calibration.Habits(), calibration.Habits()), [])
+
+    def test_no_habit_in_the_data_gives_none_to_the_graphs(self) -> None:
+        # Weights at random: whichever side of zero the data's reading falls on, the graphs show the same.
+        for seed in range(3, 9):
+            graph = _random_graph(seed=seed)
+            target = calibration.measure_habits(graph)
+            _fitted, shown = calibration.fit_habits(graph, target, np.random.default_rng([42, seed]))
+            self.assertAlmostEqual(shown.answer, target.answer, delta=0.08, msg=f"seed {seed}: {target.answer}")
+
 
 class ReadingTests(TestCase):
     def test_parse_checks(self) -> None:

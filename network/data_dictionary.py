@@ -1231,7 +1231,7 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         (r"observed", "1 when the channel's own messages were read; 0 for a channel that is only cited."),
         (r"dead_leaf", "1 for a channel that is only cited (its own citations are unknown), else 0."),
         (r"messages", "Messages the channel posted inside the analysed period."),
-        (r"activity_period", "The channel's first and last month with a message."),
+        (r"activity_period", "From the channel's creation to its last message in the period, by month."),
         (r"is_lost", "1 when the channel no longer exists on Telegram, else 0."),
         (r"type", "The channel's Telegram type: channel, group, user account or bot."),
         (
@@ -1349,8 +1349,8 @@ COLUMNS: dict[str, str] = {
     ),
     "subscribers": "Subscribers of the channel when it was last crawled.",
     "messages": "Messages the channel posted inside the analysed period.",
-    "activity_start": "First month with a message of the channel (YYYY-MM).",
-    "activity_end": "Last month with a message of the channel (YYYY-MM).",
+    "activity_start": "The channel's creation month, or that of its first message in the period if earlier (YYYY-MM).",
+    "activity_end": "Month of the channel's last message in the period (YYYY-MM).",
     # Channel measures
     "in_strength": "Weighted in-degree: the total weight of the ties the channel receives.",
     "out_strength": "Weighted out-degree: the total weight of the ties the channel sends.",
@@ -1360,11 +1360,11 @@ COLUMNS: dict[str, str] = {
     ),
     "hits_hub": "HITS hub score: high when the channel cites good authorities (Kleinberg 1999).",
     "hits_authority": "HITS authority score: high when good hubs cite the channel (Kleinberg 1999).",
-    "in_degree_centrality": "Distinct channels citing this one, divided by the channels that could (n − 1); unweighted.",
+    "in_degree_centrality": "Distinct channels citing this one, divided by the other channels of the graph (n − 1); unweighted.",
     "out_degree_centrality": "Distinct channels this one cites, divided by the channels it could (n − 1); unweighted.",
     "burt_s_constraint": "Burt's constraint: low for a broker spanning structural holes, high inside a closed group (Burt 1992).",
     "local_clustering": "Directed local clustering coefficient: how far the channel's neighbours cite each other (Fagiolo 2007).",
-    "reciprocity": "Share of the channel's citation partners that are mutual: it cites them and they cite it.",
+    "reciprocity": "Share of the channel's citation ties, in and out, that are returned (a mutual partner counts twice).",
     "independent_amplifiers": (
         "Effective number of the channels citing this one, counting as one any two that cite each other (Leinster "
         "& Cobbold 2012, order 2); between 1 and the effective amplifiers, empty when nobody cites it."
@@ -1373,7 +1373,7 @@ COLUMNS: dict[str, str] = {
         "Effective number of the channels citing this one: the inverse Simpson concentration of their shares of "
         "its in-strength (Hill 1973); empty when nobody cites it."
     ),
-    "h_degree": "Largest h such that h channels each cited this one at least h times (Zhao, Rousseau & Ye 2011).",
+    "h_degree": "Largest h such that h channels each cited this one at least h times (Zhao, Rousseau & Ye 2011; Zhao & Ye 2012).",
     "amplification_factor": "Forwards the channel received from in-target channels, per message it posted.",
     "content_originality": "Share of the channel's messages that are not forwards.",
     "visual_originality": "Share of the channel's picture posts that do not re-post another channel's earlier image.",
@@ -1470,9 +1470,9 @@ COLUMNS: dict[str, str] = {
     "springrank_rank": "The channel's rank by SpringRank, 1 = highest.",
     "citations_made": "Citations the channel makes of the other channels of the analysis.",
     "partners": "Channels it exchanges enough citations with to enter the ranking (at least the minimum number of events).",
-    "supplies_sum_of_content_shares": "Sum of the dependences its partners place on it: the share of each citer's citing going to it, plus its share of the citations each channel it cites receives.",
+    "supplies_sum_of_content_and_reach_shares": "Sum of the dependences its partners place on it: the share of each citer's citing going to it, plus its share of the citations each channel it cites receives.",
     "satellites": "Partners that clearly depend on the channel: for at least half of their citing, or of the citations they receive.",
-    "relies_max_content_share": "The channel's largest dependence on one partner (content or reach share), in the pairs where it is clearly the dependent side; empty when there is none.",
+    "relies_largest_dependence": "The channel's largest dependence on one partner (content or reach share), in the pairs where it is clearly the dependent side; empty when there is none.",
     "reach_concentration": "Share of the citations the channel receives that come from its largest citer.",
     "validated_dependents": "Channels citing this one more than chance (statistically validated links).",
     "validated_sources": "Channels this one cites more than chance (statistically validated links).",

@@ -134,6 +134,9 @@ function _participation(target, data) {
         _card("Gini coefficient", _dec(o.gini, 2), "", ["0 = every account writes as much; 1 = one account writes everything"]),
         _card("Effective commenters", fmtInt(o.effective_number), "", ["the replies are as concentrated as if this many accounts wrote equal shares"]),
         _card("One-time commenters", _pct(o.one_time_share), "of accounts", ["writing <strong>" + _pct(o.one_time_reply_share) + "</strong> of replies"]),
+        // No fence when the quartiles coincide: the rule tells nothing, and the figures are empty.
+        hyper.min_replies == null ?
+        _card("Hyperactive accounts", MISSING, "", ["the rule cannot tell here: at least three accounts in four wrote the same number of replies (adjusted boxplot)"]) :
         _card("Hyperactive accounts", fmtInt(hyper.accounts), _pct(hyper.account_share, 1) + " of accounts", ["writing <strong>" + _pct(hyper.reply_share) + "</strong> of replies", "<strong>" + fmtInt(hyper.min_replies) + "</strong> or more replies each (adjusted boxplot)"]),
     ]);
     html += "<div class=\"audience-charts\">" + _chartBox("au-lorenz", "Lorenz curve") + _chartBox("au-activity", "Accounts by replies written") + "</div>";

@@ -288,7 +288,7 @@ A first analysis is for looking: the map, the tables, which groupings make sense
 
 1. **Explore.** Run Structural Analysis as often as you need, until the options are the ones you mean to report: scope, dates, edge weights, timeline.
 2. **Calibrate those settings.** At the foot of the Structural Analysis options, next to *Write CLI command*, press **Calibrate these settings**. It opens **Manage → Calibration** on the network the form would build, with its Timeline and Window, so that what is checked is what you analyse. Take the *quick* effort for a first look and *standard* for the result you keep. It runs in the background, from minutes to hours.
-3. **Save a calibration where a value is too low.** When every parameter reads *Holds* there is nothing to do: go on with Pulpit's own values. Where one reads *Too low*, save a calibration with the suggested value, under a name, and check it once.
+3. **Save a calibration where a value is too low.** When every parameter reads *Holds* there is nothing to do: go on with Pulpit's own values (with a timeline, a row's note names the periods on which a check could not tell). Where one reads *Too low*, save a calibration with the suggested value, under a name, and check it once.
 4. **Run the final analysis** with that calibration chosen in the **Calibration** box of the form (under *Edge weights*). The export records it in `PARAMETERS.md`, for your methods section.
 
 What rests on it:

@@ -1,3 +1,4 @@
+import math
 import warnings
 
 from network.parameters import FixedParameter
@@ -101,6 +102,11 @@ SPRING_GRAVITY = 1.0
 COMMUNITY_SHELL_PREFERENCE: tuple[str, ...] = ("leiden", "leiden_directed", "consensus", "louvain")
 # Coordinate range (± this) the extra layouts are scaled to.
 _EXTRA_LAYOUT_SCALE = 500.0
+# SPECTRAL: the channels outside the largest component sit on a sphere of this radius, in units of the half-width
+# the component is drawn at (2 clears its corners, at √3), and the members of one small component within this
+# distance of their place on it.
+SPECTRAL_OUTER_RADIUS = 2.0
+SPECTRAL_GROUP_SPREAD = 0.08
 
 _SOURCE = "network/layout.py"
 
@@ -167,17 +173,18 @@ def _map_layout_parameters(scope: str, dim: int) -> list[FixedParameter]:
             FA2_LINLOG_MODE,
             scope,
             "FA2_LINLOG_MODE",
-            "Logarithmic instead of linear attraction: hubs no longer drag the periphery onto themselves and "
-            "communities come out as tighter, better-separated clusters.",
-            note="Designed for scale-free networks — docs/graph-layouts.md.",
+            "Logarithmic instead of linear attraction (Noack's LinLog energy model): distant ties pull less, "
+            "so communities come out as tighter, better-separated clusters.",
+            note="Jacomy et al. (2014) § LinLog mode; Noack (2009) for the link with modularity.",
         ),
         _entry(
             "ForceAtlas2 outbound attraction distribution",
             FA2_OUTBOUND_ATTRACTION_DISTRIBUTION,
             scope,
             "FA2_OUTBOUND_ATTRACTION_DISTRIBUTION",
-            "Divides each node's attraction by its degree-based mass (Gephi's 'Dissuade Hubs'), pushing hubs "
-            "toward the borders with their satellites around them.",
+            "Divides the attraction along an edge by the degree-based mass of one of its ends (Gephi's "
+            "'Dissuade Hubs', which takes the edge's source; the fa2 library takes the end that comes first in "
+            "its node order), pushing hubs toward the borders with their satellites around them.",
         ),
         _entry(
             "ForceAtlas2 scaling ratio",
@@ -236,8 +243,7 @@ def _map_layout_parameters(scope: str, dim: int) -> list[FixedParameter]:
             FA2_EDGE_WEIGHT_INFLUENCE,
             scope,
             "FA2_EDGE_WEIGHT_INFLUENCE",
-            "Exponent applied to edge weights in the attraction; with the unweighted pass every weight is 1, "
-            "so it has no effect.",
+            "Exponent applied to edge weights in the attraction: 1 leaves them as they are.",
         ),
         _entry(
             "ForceAtlas2 node-size anti-collision",
@@ -313,6 +319,18 @@ def _extra_layout_parameters() -> list[FixedParameter]:
         "Edge attribute read as tie strength by the spring and spectral layouts and by the Laplacian "
         "features behind t-SNE.",
         note="networkx default, passed explicitly.",
+    )
+    params.append(
+        _entry(
+            "SPECTRAL: channels outside the largest component",
+            SPECTRAL_OUTER_RADIUS,
+            "layout:SPECTRAL",
+            "SPECTRAL_OUTER_RADIUS",
+            "The eigenvectors are those of the largest connected component (Laplacian D − A of the W+Wᵀ graph). "
+            "The other channels — those without a tie, small separate groups — are set on a sphere around it, "
+            "at this radius in units of the half-width the component is drawn at; over the whole graph the "
+            "eigenvectors would only tell the parts from one another.",
+        )
     )
     shared(
         ("COMMUNITY_SHELL",),
@@ -802,8 +820,10 @@ def community_shell_positions(
     """Place nodes in concentric shells, one shell per community.
 
     Largest community occupies the outermost shell; remaining communities fill
-    progressively inner shells.  Falls back to a plain shell layout when no
-    community data is available.
+    progressively inner shells (networkx draws the first list given innermost, so
+    the groups go in from the smallest), and the channels without a community make
+    a shell of their own, placed by its size.  Falls back to a plain shell layout
+    when no community data is available.
 
     *strategy_results* has the shape returned by ``_compute_communities``:
     ``{strategy_key: (community_map, palette)}`` keyed by the parameter-suffixed partition key
@@ -823,7 +843,7 @@ def community_shell_positions(
     for node in graph.nodes():
         cid = community_map.get(node, "__none__")
         groups.setdefault(cid, []).append(node)
-    nlist = sorted(groups.values(), key=len, reverse=True)
+    nlist = sorted(groups.values(), key=len)  # smallest first = innermost: the largest gets the widest ring
     return nx.shell_layout(graph, nlist=nlist, scale=_EXTRA_LAYOUT_SCALE)
 
 
@@ -868,8 +888,8 @@ def umap_positions_2d(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
 def hyperbolic_positions(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
     """Pseudo-hyperbolic (Poincaré-disk) layout.
 
-    Approximates hyperbolic embedding (Krioukov et al. 2010; Boguña et al.
-    2010 Mercator) without external dependencies: angular positions come from
+    Approximates hyperbolic embedding (Krioukov et al. 2010; the Mercator
+    embedding of García-Pérez et al. 2019) without external dependencies: angular positions come from
     a 2D spring seed and radial positions are derived from log-scaled total
     degree — hubs land near the centre, peripheral channels at the edge,
     reproducing the key visual property of the Poincaré disk.
@@ -899,13 +919,52 @@ def hyperbolic_positions(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
 # ── 3D extra layouts ─────────────────────────────────────────────────────────
 
 
-def spectral_positions(graph: nx.DiGraph) -> dict[str, tuple[float, float, float]]:
-    """Place nodes using the three smallest Laplacian eigenvectors (3D).
+def _sphere_points(count: int) -> np.ndarray:
+    """``count`` points spread evenly over the unit sphere (a Fibonacci lattice): the same for a same count."""
+    index = np.arange(count) + 0.5
+    height = 1.0 - 2.0 * index / max(count, 1)
+    radius = np.sqrt(np.clip(1.0 - height * height, 0.0, None))
+    angle = math.pi * (3.0 - math.sqrt(5.0)) * index
+    return np.column_stack((radius * np.cos(angle), height, radius * np.sin(angle)))
 
-    Falls back to spring layout if the eigensolver fails (e.g. disconnected graph).
+
+def _spectral_component(graph: nx.DiGraph, nodes: list) -> dict:
+    """The connected ``nodes`` on their three smallest non-trivial Laplacian eigenvectors, within ±1."""
+    placed = nx.spectral_layout(graph.subgraph(nodes), weight=EXTRA_LAYOUT_WEIGHT_ATTR, scale=1.0, dim=3)
+    positions = {}
+    for node in nodes:
+        point = np.zeros(3)
+        found = np.asarray(placed[node], dtype=float)[:3]  # under four channels there are fewer axes
+        point[: len(found)] = found
+        positions[node] = point
+    return positions
+
+
+def spectral_positions(graph: nx.DiGraph) -> dict[str, tuple[float, float, float]]:
+    """Place nodes on the three smallest non-trivial eigenvectors of the Laplacian D − A of the W+Wᵀ graph (3D).
+
+    The eigenvectors are those of the **largest connected component**. A Laplacian has one zero eigenvalue for
+    each component, so over a graph in several parts its smallest eigenvectors only tell the parts from one
+    another: with four parts or more — three channels without a tie are enough — every channel of the main part
+    landed on one point. The channels outside it are set around it on a sphere
+    (:data:`SPECTRAL_OUTER_RADIUS`), the members of a small component side by side, and the whole is scaled to
+    the extra layouts' span. A connected graph is laid out as before.
+
+    Falls back to the spring layout if the eigensolver fails.
     """
     try:
-        return nx.spectral_layout(graph, weight=EXTRA_LAYOUT_WEIGHT_ATTR, scale=_EXTRA_LAYOUT_SCALE, dim=3)
+        components = sorted(nx.weakly_connected_components(graph), key=lambda part: (-len(part), min(map(str, part))))
+        if len(components) <= 1:
+            return nx.spectral_layout(graph, weight=EXTRA_LAYOUT_WEIGHT_ATTR, scale=_EXTRA_LAYOUT_SCALE, dim=3)
+        positions = _spectral_component(graph, sorted(components[0], key=str))
+        centres = _sphere_points(len(components) - 1) * SPECTRAL_OUTER_RADIUS
+        for centre, part in zip(centres, components[1:], strict=True):
+            members = sorted(part, key=str)
+            around = _sphere_points(len(members)) * SPECTRAL_GROUP_SPREAD if len(members) > 1 else np.zeros((1, 3))
+            for node, offset in zip(members, around, strict=True):
+                positions[node] = centre + offset
+        scale = _EXTRA_LAYOUT_SCALE / (SPECTRAL_OUTER_RADIUS + SPECTRAL_GROUP_SPREAD)
+        return {node: tuple(float(value) for value in positions[node] * scale) for node in graph.nodes()}
     except Exception:
         return spring_positions(graph)
 

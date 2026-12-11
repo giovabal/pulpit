@@ -73,7 +73,7 @@ On the page, *Network built as in* offers three choices:
 
 Each is today's data with those options: the checks never read an export's files. The page starts on the form's settings when it was opened from the form, on the export it was opened for from the Analysis page, and otherwise on the most recent export. Choosing the form's settings or an export sets the Timeline and Window to its own; both can then be changed.
 
-**With a timeline.** An analysis with a timeline computes on the network of every period as well as on the whole range, and a year of 90 channels is another network than seven years of 400. `--timeline-step` and `--timeline-window` are the two options of Structural Analysis, with the same periods: the checks run on the whole range, then on each period's network. A period is checked from 20 channels with a tie and 50 ties up; a smaller one is listed as too small, since the checks have too little to read there and the analysis' own tests too little power. The result opens with a table, **Network by network**, of what each parameter needs on each of them, and the page shows the tables of the network chosen under *Network shown below*. A parameter is **too low** when it is too low on any network, and the value suggested is the largest any of them suggests. That is a number only when every such network names one: where one of them found no value that is enough, the suggestion is worded (*more than 100*, *at least 200*) and no value is taken from it.
+**With a timeline.** An analysis with a timeline computes on the network of every period as well as on the whole range, and a year of 90 channels is another network than seven years of 400. `--timeline-step` and `--timeline-window` are the two options of Structural Analysis, with the same periods: the checks run on the whole range, then on each period's network. A period is checked from 20 channels with a tie and 50 ties up; a smaller one is listed as too small, since the checks have too little to read there and the analysis' own tests too little power. The result opens with a table, **Network by network**, of what each parameter needs on each of them, and the page shows the tables of the network chosen under *Network shown below*. A parameter is **too low** when it is too low on any network, and the value suggested is the largest any of them suggests. It **holds** when it holds on at least one network and is too low on none: a network on which the check could not tell, often a small period, does not take the verdict away, and the row names it. That is a number only when every such network names one: where one of them found no value that is enough, the suggestion is worded (*more than 100*, *at least 200*) and no value is taken from it.
 
 **How long.** On a real corpus of 388 channels and 7,700 ties, on 12 worker processes: about 10 minutes at quick effort and half an hour at standard. A timeline adds its periods: on that corpus five yearly networks were large enough to check, and together they took about as long again as the whole range. The robustness null, the modularity test and the label flows take most of it. On one processor a standard calibration of that network takes several hours: choose the checks you need, or the quick effort first.
 
@@ -87,7 +87,7 @@ Each is today's data with those options: the checks never read an export's files
 
 A rewired network is random only if the swaps went on long enough. Chains of swaps are followed from the data to four times the number of attempts in use. The statistics of the networks they pass through at a quarter, a half, once and twice that number are set against those at four times: reciprocity, clustering, transitivity, the component sizes, the four degree correlations and, where the modularity test reads them, the best modularity.
 
-A statistic has **settled** when it lies within 0.1 of its standard deviations of its value at four times the attempts, or within what the number of chains can tell apart, whichever is wider. The table gives, for each number of attempts, the statistic that lies furthest and the smallest deviation the chains could have told from none. Every statistic is read at every budget, so a deviation counts only beyond the standard errors that keep the chance of one false alarm per graph at 1%.
+A statistic has **settled** when it lies within 0.1 of its standard deviations of its value at four times the attempts, or within what the number of chains can tell apart, whichever is wider. The table gives, for each number of attempts, the statistic that lies furthest and the smallest deviation the chains could have told from none. Every statistic is read at every budget, so a deviation counts only beyond the standard errors that keep the chance of one false alarm at 1% for each graph and kind of rewiring (a parameter read on three graphs is therefore held to about 3%). At the efforts on offer those standard errors are wider than 0.1 standard deviations, so *settled* means that no deviation of the size given in the *Told apart from* column was found.
 
 Each graph the random networks are drawn from is checked on its own: the whole network, the robustness backbone, and the community backbone when one is set. A sparse backbone and the full network do not settle alike.
 
@@ -95,9 +95,9 @@ Each graph the random networks are drawn from is checked on its own: the whole n
 
 Leiden and Louvain report the best of many seeded fits. More fits than an analysis runs are drawn here (four times as many, eight at thorough effort). Then, many times over, two separate sets of N fits are taken from them and the partitions the two would report are compared by Adjusted Rand Index, over all the channels with a tie and over those the fits [settle](community-detection.md#where-the-partition-is-settled).
 
-The number in use **holds** when two sets agree at 0.95 or more where the fits settle. It is **too low** when a larger number tested does. And **no value settles it** when doubling the fits gains nothing: the network then has several partitions of nearly the same quality, which no number of fits tells apart, and a statement about a community should rest on the settled channels.
+The number in use **holds** when two sets agree at 0.95 or more where the fits settle. It is **too low** when a larger number tested does. And **no value settles it** when the largest number of fits tested (twice the number in use, four times at the thorough effort) gains nothing over it: the network then has several partitions of nearly the same quality, which no number of fits tells apart, and a statement about a community should rest on the settled channels.
 
-The block models (`SBM`, `SBM_ASSORTATIVE`) and `LEIDEN_TEMPORAL` are not checked here. Their fit summary, in every export, gives the split-half agreement of the fits that run.
+The block models (`SBM`, `SBM_ASSORTATIVE`), `LEIDEN_TEMPORAL`, `LEIDEN_CPM` and the Leiden step of `CONSENSUS` are not checked here, though the last two run the same number of fits. Their fit summary, in every export, gives the split-half agreement of the fits that run.
 
 ### Tests on graphs without structure
 
@@ -106,7 +106,7 @@ The modularity test, the whole-network baselines and the robustness null compare
 A structure-free graph is built in two steps.
 
 1. **The wiring** is the data's, rewired with four times the swaps in use, so a budget that turns out too small does not leave the data's structure in it. It keeps every channel's degrees, and in two of the four kinds its mutual ties too.
-2. **The weights** are each channel's own, dealt again over its new ties. Not by the rule the random networks themselves use, which would make the check circular. Every tie gets a score: a part for how cited its target is, a part for being returned, a part shared by the two ties of a mutual pair, and noise. A channel's heaviest weight goes to its highest score.
+2. **The weights** are each channel's own, dealt again over its new ties. Not by the rule the random networks themselves use, which would make the check circular. Every tie gets a score: a part for how cited its target is, a part for being returned, a part shared by the two ties of a mutual pair (set against each other where the network answers a heavy tie with a light one), and noise. A channel's heaviest weight goes to its highest score.
 
 The three parts are fitted until the graphs show three **habits** as strongly as the data does:
 
@@ -116,7 +116,7 @@ The three parts are fitted until the graphs show three **habits** as strongly as
 | Heavier ties to the channels that cite back | The mean rank of a channel's mutual ties less that of its one-way ties. |
 | A heavy tie answered by a heavy one | The correlation, over the mutual pairs, of a tie's rank among its channel's mutual ties with the rank of the tie that answers it. |
 
-Each alone makes a graph without groups look modular, or the reverse, when the random networks lose it. The log gives the habits of the data and those the graphs show.
+Each alone makes a graph without groups look modular, or the reverse, when the random networks lose it. The log gives the habits of the data and those the graphs show, and says so when a habit of the data is stronger than the graphs could be given.
 
 | Kind | Wiring keeps | Weights |
 | :--- | :----------- | :------ |
@@ -144,7 +144,7 @@ Two cases, each with the labels left where they are.
 
 The figure is the share of graphs with at least one flow flagged (q < 0.05). The target is 5%. A reading is **calibrated** when at most one graph in ten is flagged and the graphs read rule out one in three; it **reads high** when significantly more than one in ten is. With twenty graphs that is up to two flagged, and five or more. The reference graphs hold when no reading is off and all the readings together stay within one in ten: one reading alone is flagged three times in twenty by chance too often to ask it for more.
 
-Below the thorough effort the check uses fewer reference graphs and permutations than an analysis, to stay within minutes. The table's intervals say how much the graphs it read can tell.
+Below the thorough effort the check uses fewer reference graphs and permutations than an analysis, to stay within minutes: the verdict is then about the number it used, which the row gives, not about the 200 of an analysis nor about a saved calibration's value. The table's intervals say how much the graphs it read can tell.
 
 ---
 
@@ -154,8 +154,8 @@ For a parameter:
 
 | Verdict | Meaning |
 | :------ | :------ |
-| **Holds** | The value is enough on this network. |
-| **Too low** | It is not. The suggested value is the smallest one tested that is, or *more than N* when none tested was: check again with a larger value. |
+| **Holds** | The value is enough on this network. With a timeline: on every network where the check could tell, and the row names those where it could not. |
+| **Too low** | It is not. The suggested value is the smallest one tested that is, or *more than N* when none tested was: check again with a larger value. For the weight classes it is the alternative tested that reads closest to zero, which may be smaller than the value in use; for the label flows no value is suggested. |
 | **No value settles it** | For the fits only: more fits do not help. |
 | **Cannot tell** | Too few graphs or chains at this effort. Run a higher one. |
 | **Not checked** | The check was not run, or the network has nothing to check it on. |
@@ -166,8 +166,10 @@ For a test:
 | :------ | :------ | :--------- |
 | **Calibrated** | Its mean z on graphs without structure is within 0.5 of zero, and two standard errors rule out a mean beyond 1. | Read the test as it is. |
 | **Reads high** | Its mean z lies above 0.5 by more than two standard errors, or it flags significantly more than one graph in ten. It sees structure that is not there. | Take its borderline results as not significant: a z of 2 or 3 is no evidence. A z of 30 still is. |
-| **Reads low** | Its mean z lies below −0.5 by more than two standard errors. | What it flags stands. What it does not flag may still be there. |
+| **Reads low** | Its mean z lies below −0.5 by more than two standard errors. | The modularity test is read on one side: what it flags stands, and what it does not flag may still be there. The baselines and the robustness z are read on both: there a test that reads low also flags, on the low side, what is not there. Take a borderline result *below* random as no evidence. |
 | **Cannot tell** | The graphs read do not decide. | Run a higher effort. |
+
+The share of graphs flagged is read for the modularity test and the baselines. The robustness rows are judged on their mean z alone.
 
 No test is exact. The thresholds are those a real corpus' calibration found for the present random networks: mean z between −0.2 and +0.5 where the habits are as strong as in the data. A result that is off by less than the tolerance is within what the method can promise.
 
@@ -234,7 +236,7 @@ If a test reads high and no parameter explains it, the random networks lose some
 ## What it does not check
 
 - **The smallest periods.** A period under 20 channels with a tie or 50 ties is not checked. The tests have little power on such a network, calibrated or not, and a result there says little either way.
-- **The block models and Leiden temporal**, whose fits are costly. Read their fit summaries.
+- **The block models and Leiden temporal**, whose fits are costly, and **Leiden CPM and the consensus step**. Read their fit summaries.
 - **The numbers of random networks** behind a z-score (`MODULARITY_NULL_SAMPLES`, `NETWORK_NULL_SAMPLES`, `LABEL_PERMUTATIONS`). They set how precisely a z or a p is known, not whether it is right, and their effect is stated with each result.
 - **Structure the three habits do not describe.** The structure-free graphs carry the network's degrees, its mutual ties and the three habits of its weights. A habit of another kind, kept by neither the graphs nor the random networks, goes unseen.
 - **The measures and the thresholds taken from the literature**, such as the role thresholds of Guimerà & Amaral or the near-copy similarity: those are conventions, discussed where they are used.

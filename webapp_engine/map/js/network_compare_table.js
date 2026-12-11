@@ -39,8 +39,14 @@ function _currentLabel(label) {
     var text = String(label);
     var renamed = _LEGACY_LABELS_LC[text.toLowerCase()];
     if (renamed) return renamed;
-    return text.replace(/ Centralization \(approx\., 0–1\)$/i, " centralisation (approx., 0–1)")
+    text = text.replace(/ Centralization \(approx\., 0–1\)$/i, " centralisation (approx., 0–1)")
         .replace(/^HITS Hub\b/, "HITS hub").replace(/^HITS Authority\b/, "HITS authority");
+    // "approx." was the index PageRank and HITS still have, under its present name. The degree centralities
+    // had it too and now have Freeman's: another quantity, which keeps its old name and a row of its own.
+    if (!/degree centrality centralisation/i.test(text)) {
+        text = text.replace(/ centralisation \(approx\., 0–1\)$/, " centralisation (against the top score, 0–1)");
+    }
+    return text;
 }
 
 // Two exports' rows are the same statistic when their names match, whatever the capitals.
