@@ -9,6 +9,8 @@ import os
 import pickle
 import shutil
 import tempfile
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +39,14 @@ def _warn_and_answer(value: int) -> int:
 
 def _fail() -> None:
     raise ValueError("no such thing")
+
+
+def _die_or_answer(number: int) -> int:
+    """The first computation kills its worker, as the system does to a process that takes too much memory."""
+    if number == 0:
+        os._exit(1)
+    time.sleep(0.2)
+    return number
 
 
 class TaskTests(SimpleTestCase):
@@ -89,45 +99,78 @@ class BehindTests(SimpleTestCase):
         from concurrent.futures import Future
 
         self.pool = workers.Workers(2)
+        self.addCleanup(self.pool.close)
         self.given: list[tuple[str, Future]] = []
+        self.givers: set[str] = set()
 
         class Executor:
-            def submit(_self, _call, function, args, kwargs):
+            def submit(_self, _call, payload):
+                _function, args, _kwargs = pickle.loads(payload)
                 future: Future = Future()
+                self.givers.add(threading.current_thread().name)
                 self.given.append((args[0], future))
                 return future
 
-        self.pool._executor = lambda: Executor()  # the scheduling alone: nothing is computed
+            def shutdown(_self, **_kwargs):
+                pass
+
+        executor = Executor()
+        self.pool._executor = lambda: executor  # the scheduling alone: nothing is computed
 
     def _finish(self, name: str) -> None:
         next(future for given, future in self.given if given == name).set_result((name.upper(), [], ""))
 
+    def _names(self, expected: list[str]) -> list[str]:
+        """What the workers were given, once the thread that gives out has had the time to give
+        ``expected``: it works on its own time."""
+        deadline = time.monotonic() + 5
+        while [name for name, _ in self.given] != expected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)  # and nothing more than that
+        return [name for name, _ in self.given]
+
     def test_only_as_many_as_there_are_workers_and_what_is_asked_plainly_does_not_wait(self) -> None:
         behind = [self.pool.submit_behind(str, name) for name in ("a", "b", "c", "d")]
-        self.assertEqual([name for name, _ in self.given], ["a", "b"])  # two workers: two given, two wait
+        self.assertEqual(self._names(["a", "b"]), ["a", "b"])  # two workers: two given, two wait
         plain = self.pool.submit(str, "now")
         # Asked plainly, it is with the workers at once, ahead of what waits behind.
-        self.assertEqual([name for name, _ in self.given], ["a", "b", "now"])
+        self.assertEqual(self._names(["a", "b", "now"]), ["a", "b", "now"])
         self._finish("a")
-        self.assertEqual([name for name, _ in self.given], ["a", "b", "now"])  # both workers are still taken
+        self.assertEqual(self._names(["a", "b", "now"]), ["a", "b", "now"])  # both workers are still taken
         self._finish("now")
         self.assertEqual(plain.result(), "NOW")
-        self.assertEqual([name for name, _ in self.given], ["a", "b", "now", "c"])
+        self.assertEqual(self._names(["a", "b", "now", "c"]), ["a", "b", "now", "c"])
         for name in ("b", "c"):
             self._finish(name)
+        self.assertEqual(self._names(["a", "b", "now", "c", "d"])[-1], "d")
         self._finish("d")
         self.assertEqual([task.result() for task in behind], ["A", "B", "C", "D"])
+        # What waited was given by a thread of this object, never by whoever told of a finished task: the
+        # pool tells from its own thread, sometimes while holding its lock.
+        self.assertEqual(self.givers, {threading.current_thread().name, "pulpit-workers-behind"})
 
     def test_what_still_waits_when_the_run_ends_is_dropped(self) -> None:
         from concurrent.futures import CancelledError
 
         tasks = [self.pool.submit_behind(str, name) for name in ("a", "b", "c")]
-        self.pool._pool = None
+        self.assertEqual(self._names(["a", "b"]), ["a", "b"])
         self.pool.close()
         with self.assertRaises(CancelledError):
             tasks[2].result()
         self._finish("a")  # a worker finishing after the end gives nothing more out
-        self.assertEqual([name for name, _ in self.given], ["a", "b"])
+        self.assertEqual(self._names(["a", "b"]), ["a", "b"])
+        with self.assertRaises(CancelledError):  # nor is anything taken behind after the end
+            self.pool.submit_behind(str, "late").result()
+
+    def test_a_task_that_cannot_be_sent_fails_alone(self) -> None:
+        unsendable = self.pool.submit_behind(str, lambda: None)  # a lambda cannot be turned into bytes
+        with self.assertRaises(Exception) as caught:
+            unsendable.result()
+        self.assertIn("pickle", f"{type(caught.exception).__name__} {caught.exception}".lower())
+        fine = self.pool.submit_behind(str, "a")
+        self.assertEqual(self._names(["a"]), ["a"])
+        self._finish("a")
+        self.assertEqual(fine.result(), "A")
 
     def test_one_process_hands_nothing_out(self) -> None:
         done: list[str] = []
@@ -166,6 +209,38 @@ class RealWorkersTests(SimpleTestCase):
         self.assertEqual([task.result() for task in behind], [1, 3, 9, 27, 81, 243, 729])
         with self.assertRaisesMessage(ValueError, "no such thing"):
             self.pool.submit_behind(_fail).result()
+        # A worker receives what it is handed as it is when handed out, whatever is done to it next: the
+        # pool itself would read it later, from a thread of its own.
+        handed = {"as": "handed out"}
+        task = self.pool.submit(dict, handed)
+        handed["changed"] = "afterwards"
+        self.assertEqual(task.result(), {"as": "handed out"})
+
+    def test_a_worker_that_dies_fails_the_run_instead_of_stalling_it(self) -> None:
+        from concurrent.futures.process import BrokenProcessPool
+
+        # More behind than there are workers, and the first one takes its worker down with it: what waits
+        # must be told, not left waiting for a pool that gives nothing back any more.
+        tasks = [self.pool.submit_behind(_die_or_answer, number) for number in range(8)]
+        outcomes: list[str] = []
+
+        def take_all() -> None:
+            for task in tasks:
+                try:
+                    outcomes.append(str(task.result()))
+                except BrokenProcessPool:
+                    outcomes.append("broken")
+
+        taker = threading.Thread(target=take_all, daemon=True)
+        taker.start()
+        taker.join(timeout=60)
+        self.assertFalse(taker.is_alive(), "the run stalled on a dead worker")
+        self.assertEqual(len(outcomes), 8)
+        self.assertIn("broken", outcomes)
+        closing = threading.Thread(target=lambda: self.pool.close(at_once=True), daemon=True)
+        closing.start()
+        closing.join(timeout=30)
+        self.assertFalse(closing.is_alive(), "closing stalled on a dead worker")
 
 
 class AsIfApart(workers.Workers):
@@ -513,9 +588,49 @@ class RobustnessCurvesTests(SimpleTestCase):
             # are known: the same figures and the same steps.
             early_steps: list[str] = []
             with patch.object(runner, "ORDERS_PER_TASK", 2):
-                battery = runner.Battery(graph, config, pool=AsIfApart(), behind=True)
+                battery = runner.Battery(graph, config, pool=AsIfApart())
             self.assertEqual(battery.finish(partitions, early_steps.append), alone)
             self.assertEqual(early_steps, alone_steps)
+
+    def test_the_battery_keeps_little_and_hands_out_nothing_it_still_reads(self) -> None:
+        from network.robustness import RobustnessConfig, run_robustness, runner
+
+        graph = self._graph()
+        config = RobustnessConfig(alpha=None, strategies=["random", "pagerank"], n_random_runs=4, n_null=7, seed=4)
+        shipped: list[tuple[int, int]] = []
+        hand_out = runner._StrategyCurves.hand_out
+
+        def record(curves, pool, graph_handed, **kwargs):
+            shipped.append((id(graph_handed), len(curves.orders)))
+            return hand_out(curves, pool, graph_handed, **kwargs)
+
+        pool = AsIfApart()  # one job: two null graphs are kept ahead
+        with patch.object(runner._StrategyCurves, "hand_out", record):
+            battery = runner.Battery(graph, config, pool=pool)
+            backbone = battery._prepared[0]
+            # Begun: the observed graph's two strategies, and two null graphs of the seven. The others are
+            # not rewired yet: on a large network a hundred of them at once would not fit in memory.
+            self.assertEqual(len(shipped), 2 + 2 * 2)
+            self.assertEqual(len(battery._nulls_ahead), 2)
+            # What is handed out is turned into bytes later, by another thread: the observed graph goes as a
+            # copy, which the battery never reads, and the two strategies share it.
+            self.assertEqual(len({graph_id for graph_id, _ in shipped[:2]}), 1)
+            self.assertNotEqual(shipped[0][0], id(backbone))
+            # Only the observed graph's orders are kept (the efficiency and modular curves read them).
+            self.assertEqual([len(curves.orders) for curves in battery._observed], [4, 1])
+            null_curves = [curves for batch in battery._nulls_ahead for _label, _strategy, curves in batch]
+            self.assertEqual([curves.orders for curves in null_curves], [[]] * 4)
+            payload = battery.finish()
+        self.assertEqual(len(shipped), 2 + 7 * 2)
+        self.assertEqual(payload, run_robustness(graph, config=config))
+        # In one process a null graph's curves are computed as it is rewired, and its orders let go at once.
+        alone = runner.Battery(graph, config)
+        alone._prepare(lambda _label: None)
+        first = next(alone._null_plans())
+        self.assertEqual(
+            [(label, curves.orders) for label, _strategy, curves in first],
+            [("null/random/1", []), ("null/pagerank/1", [])],
+        )
 
 
 class JobsOptionTests(SimpleTestCase):

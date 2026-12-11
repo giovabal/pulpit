@@ -3473,9 +3473,7 @@ class Command(BaseCommand):
         # anything sooner, and what the battery reads of the communities is computed where it is written.
         robustness_battery: "robustness.Battery | None" = None
         if self._workers.spread and opts.do_robustness:
-            robustness_battery = robustness.Battery(
-                graph, self._robustness_config(opts), pool=self._workers, behind=True
-            )
+            robustness_battery = robustness.Battery(graph, self._robustness_config(opts), pool=self._workers)
         # So does the activity over time: it reads the graph's channels and the database.
         activity_task: "workers.Task | None" = None
         if self._workers.spread and opts.do_activity:

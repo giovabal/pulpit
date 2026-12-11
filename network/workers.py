@@ -31,6 +31,7 @@ import contextlib
 import io
 import logging
 import os
+import pickle
 import sys
 import threading
 import time
@@ -127,12 +128,47 @@ def _end_with_parent() -> None:
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # 1 = PR_SET_PDEATHSIG
 
 
+def end_with(parent: int | None) -> None:
+    """Have this worker end when the process that started it (``parent``, its id) is gone. A worker of a
+    process pool does not notice by itself: it would wait for work that never comes."""
+    if parent is None or sys.platform == "win32":
+        return
+    _end_with_parent()
+    threading.Thread(target=_leave_with_the_analysis, args=(parent,), daemon=True).start()
+
+
+def process_pool(jobs: int, initializer: Callable[..., None], initargs: tuple) -> Any:
+    """A pool of ``jobs`` worker processes, each a fresh interpreter that runs ``initializer(*initargs)``
+    first. A ``concurrent.futures`` pool: when a worker dies (killed, out of memory) whoever waits for a result
+    is told — ``BrokenProcessPool`` — where ``multiprocessing.Pool`` starts another worker and lets the lost
+    task wait for ever. Stopped with :func:`stop`."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    _quiet_trackers()
+    return ProcessPoolExecutor(
+        jobs, mp_context=multiprocessing.get_context("spawn"), initializer=initializer, initargs=initargs
+    )
+
+
+def stop(pool: Any, *, at_once: bool = False) -> None:
+    """Stop the workers of a :func:`process_pool`. At the end of a run they are let go: each ends by itself,
+    as a process should (a library cleans up after itself then, and says so loudly when it could not).
+    ``at_once`` stops them where they are, for a run that failed or was stopped: what they were computing is
+    dropped."""
+    if at_once:
+        for process in list((getattr(pool, "_processes", None) or {}).values()):
+            with contextlib.suppress(Exception):
+                process.terminate()
+        pool.shutdown(wait=False, cancel_futures=True)
+    else:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def start(calibration_values: dict[str, int] | None = None, parent: int | None = None) -> None:
     """Run once in each worker: set Django up, take the run's calibration, and arrange to end with the
     analysis (``parent``, its process id)."""
-    if parent is not None and sys.platform != "win32":
-        _end_with_parent()
-        threading.Thread(target=_leave_with_the_analysis, args=(parent,), daemon=True).start()
+    end_with(parent)
     import django
 
     django.setup()
@@ -142,8 +178,15 @@ def start(calibration_values: dict[str, int] | None = None, parent: int | None =
         calibration.apply(calibration_values)
 
 
-def call(function: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> tuple[Any, list, str]:
-    """Run one computation in a worker: ``(what it returned, its WARNING+ log records, what it printed)``."""
+def packed(function: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> bytes:
+    """A computation and its arguments as bytes, as they are now: what a worker is sent (:func:`call`)."""
+    return pickle.dumps((function, args, kwargs), protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def call(payload: bytes) -> tuple[Any, list, str]:
+    """Run one computation in a worker — ``payload`` is :func:`packed` — and return ``(what it returned, its
+    WARNING+ log records, what it printed)``."""
+    function, args, kwargs = pickle.loads(payload)
     logs = WorkerLogs()
     root = logging.getLogger()
     root.addHandler(logs)
@@ -177,12 +220,18 @@ class Workers:
     ``submit(function, *args)`` hands a computation out and returns its :class:`Task`. With one job nothing is
     handed out: the task computes in this process when its result is first asked for, so a run in one process
     does everything in the order it always did. ``function`` must be importable by name (a module-level
-    function) and its arguments picklable; it receives a copy of them, as they are when it is handed out.
+    function) and its arguments picklable. They are turned into bytes before ``submit`` returns, so the worker
+    receives them as they are when handed out, whatever the analysis does to them next. (Left to the pool they
+    would be read later, in a thread of its own, while the analysis goes on using the same graph.)
 
     ``submit_behind`` hands a computation out *behind* everything else: it waits here, and goes to a worker
     only when one would otherwise have nothing to do. It is for work that is long, needed late and ready
     early (the attack curves of the robustness battery): handed out with ``submit`` it would be first in the
-    workers' queue, and everything the run needs sooner would wait behind it.
+    workers' queue, and everything the run needs sooner would wait behind it. Its arguments are turned into
+    bytes only when a worker takes it — hundreds of such tasks wait at once, and a copy of a graph for each
+    would not fit — so **what is handed out behind must not be touched afterwards**, not even read: hand it
+    things of its own (a copy of the graph). A thread of this object gives the waiting tasks out, never the
+    pool's own thread, which must not be made to call the pool.
     """
 
     def __init__(self, jobs: int = 1, *, calibration_values: dict[str, int] | None = None) -> None:
@@ -190,11 +239,14 @@ class Workers:
         self._values = dict(calibration_values or {})
         self._pool: Any = None
         # What the workers have been given and have not finished, and what waits behind it (submit_behind):
-        # both are touched here and in the thread that tells of a finished task.
+        # touched here, in the thread that gives out what waits and in the pool's thread that tells of a
+        # finished task.
         self._lock = threading.Lock()
         self._given = 0
         self._closed = False
         self._behind: collections.deque[tuple[Any, Callable[..., Any], tuple, dict[str, Any]]] = collections.deque()
+        self._wake = threading.Event()
+        self._giver: threading.Thread | None = None
 
     @property
     def spread(self) -> bool:
@@ -203,25 +255,17 @@ class Workers:
 
     def _executor(self) -> Any:
         if self._pool is None:
-            import multiprocessing
-            from concurrent.futures import ProcessPoolExecutor
-
-            _quiet_trackers()
-            self._pool = ProcessPoolExecutor(
-                self.jobs,
-                mp_context=multiprocessing.get_context("spawn"),
-                initializer=start,
-                initargs=(self._values, os.getpid()),
-            )
+            self._pool = process_pool(self.jobs, start, (self._values, os.getpid()))
         return self._pool
 
     def submit(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Task:
         if not self.spread:
             return Task(lambda: function(*args, **kwargs))
+        payload = packed(function, args, kwargs)
         with self._lock:
             self._given += 1
         try:
-            future = self._executor().submit(call, function, args, kwargs)
+            future = self._executor().submit(call, payload)
         except BaseException:
             with self._lock:
                 self._given -= 1
@@ -230,15 +274,23 @@ class Workers:
         return Task(lambda: self._collect(future))
 
     def submit_behind(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Task:
-        """Hand a computation out behind everything else (see the class). Its task is taken like any other."""
+        """Hand a computation out behind everything else (see the class: its arguments must be its own).
+        Its task is taken like any other."""
         if not self.spread:
             return Task(lambda: function(*args, **kwargs))
         from concurrent.futures import Future
 
+        self._executor()  # made by the caller's thread, not by the one that gives out
         waiting: Future = Future()
         with self._lock:
+            if self._closed:
+                waiting.cancel()
+                return Task(lambda: self._collect(waiting))
             self._behind.append((waiting, function, args, kwargs))
-        self._give_what_waits()
+            if self._giver is None:
+                self._giver = threading.Thread(target=self._give_out, name="pulpit-workers-behind", daemon=True)
+                self._giver.start()
+        self._wake.set()
         return Task(lambda: self._collect(waiting))
 
     @staticmethod
@@ -252,13 +304,26 @@ class Workers:
         return result
 
     def _one_less(self, _future: Any) -> None:
+        """A worker has finished something (told by the pool's own thread): there may be room for what
+        waits. Nothing of the pool is called from here — the pool may be telling it while holding its own
+        lock, as when a worker has died — only the thread that gives out is woken."""
         with self._lock:
             self._given -= 1
-        self._give_what_waits()
+        self._wake.set()
+
+    def _give_out(self) -> None:
+        """The thread that gives the workers what waits behind, each time it is woken, until the end."""
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            if self._closed:
+                return
+            self._give_what_waits()
 
     def _give_what_waits(self) -> None:
-        """Give the workers what waits behind, as long as one of them would have nothing to do. Called when
-        something is put behind and whenever a worker finishes (in the pool's own thread then)."""
+        """Give the workers what waits behind, as long as one of them would have nothing to do. A task that
+        cannot be given — the pool is broken (a worker died) or closed, or its arguments cannot be turned into
+        bytes — fails with the reason, which whoever takes it is told."""
         while True:
             with self._lock:
                 if self._closed or not self._behind or self._given >= self.jobs:
@@ -266,8 +331,8 @@ class Workers:
                 waiting, function, args, kwargs = self._behind.popleft()
                 self._given += 1
             try:
-                future = self._executor().submit(call, function, args, kwargs)
-            except Exception as error:  # the pool is closed or broken: whoever takes the task is told
+                future = self._executor().submit(call, packed(function, args, kwargs))
+            except Exception as error:
                 with self._lock:
                     self._given -= 1
                 waiting.set_exception(error)
@@ -275,32 +340,32 @@ class Workers:
             future.add_done_callback(lambda done, waiting=waiting: self._pass_on(done, waiting))
 
     def _pass_on(self, done: Any, waiting: Any) -> None:
-        error = done.exception()
-        if error is not None:
-            waiting.set_exception(error)
-        else:
-            waiting.set_result(done.result())
+        with contextlib.suppress(Exception):  # the task's future was dropped meanwhile: nobody waits for it
+            if done.cancelled():
+                waiting.cancel()
+            elif done.exception() is not None:
+                waiting.set_exception(done.exception())
+            else:
+                waiting.set_result(done.result())
         self._one_less(done)
 
     def close(self, *, at_once: bool = False) -> None:
-        """Stop the workers. At the end of a run they are let go: each ends by itself, as a process should
-        (a library cleans up after itself then, and says so loudly when it could not). ``at_once`` stops
-        them where they are, for a run that failed: what they were computing is dropped."""
+        """Stop the workers (:func:`stop`): let go at the end of a run, stopped where they are — ``at_once``
+        — when it failed."""
         with self._lock:
             self._closed = True
             dropped, self._behind = list(self._behind), collections.deque()
         for waiting, *_ in dropped:  # never given to a worker, and nobody will take them now
             waiting.cancel()
-        if self._pool is None:
-            return
         pool, self._pool = self._pool, None
-        if at_once:
-            for process in list(getattr(pool, "_processes", {}).values()):
-                with contextlib.suppress(Exception):
-                    process.terminate()
-            pool.shutdown(wait=False, cancel_futures=True)
-        else:
-            pool.shutdown(wait=True, cancel_futures=True)
+        if pool is not None:
+            stop(pool, at_once=at_once)
+        # Last: on Linux a worker is ended when the thread that started it ends, and this thread may have
+        # started some (the pool starts a worker when it is given a task and none is free).
+        giver, self._giver = self._giver, None
+        self._wake.set()
+        if giver is not None and giver is not threading.current_thread():
+            giver.join(timeout=5)
 
     def __enter__(self) -> Workers:
         return self

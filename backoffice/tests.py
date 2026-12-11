@@ -1668,6 +1668,8 @@ class CalibrationApiTests(_ApiTestCase):
                 "1",
                 "--timeline-step",
                 "none",
+                "--timeline-window",
+                "0",
                 "--weight-classes",
                 "3,8",
             ],
@@ -1858,6 +1860,8 @@ class CalibrationApiTests(_ApiTestCase):
                     "standard",
                     "--timeline-step",
                     "none",
+                    "--timeline-window",
+                    "0",
                     "--calibration",
                     "Spring corpus",
                 ],
@@ -1884,9 +1888,16 @@ class CalibrationApiTests(_ApiTestCase):
                 args[args.index("--timeline-step") : args.index("--timeline-step") + 4][1::2], ["quarter", "12"]
             )
             self.assertEqual(args[args.index("--timeline-window") + 1], "12")
-            # No window: each period on its own.
-            self.jpost(_api("calibration/run/"), {"checks": ["fits"], "timeline_step": "year", "timeline_window": 0})
-            self.assertNotIn("--timeline-window", launch.call_args.args[1])
+            # No window: each period on its own. Said as a window of 0, never left out: the command would
+            # take the window of the export the run is modelled on, or the panel's default.
+            for body in (
+                {"checks": ["fits"], "timeline_step": "year", "timeline_window": 0},
+                {"checks": ["fits"], "timeline_step": "year"},
+                {"checks": ["fits"]},
+            ):
+                self.jpost(_api("calibration/run/"), body)
+                args = launch.call_args.args[1]
+                self.assertEqual(args[args.index("--timeline-window") + 1], "0", body)
             for bad in (
                 {"timeline_step": "week"},
                 {"timeline_step": "none", "timeline_window": 12},  # a window needs a step
@@ -1895,7 +1906,7 @@ class CalibrationApiTests(_ApiTestCase):
             ):
                 with self.subTest(bad=bad):
                     self.assertEqual(self.jpost(_api("calibration/run/"), {"checks": ["fits"], **bad}).status_code, 400)
-        self.assertEqual(launch.call_count, 2)
+        self.assertEqual(launch.call_count, 4)  # the four that could run: a refused one launches nothing
 
     @override_settings(WEB_ACCESS="ALL")
     def test_a_calibration_is_saved_for_a_timeline(self):

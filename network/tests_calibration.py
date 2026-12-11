@@ -4,7 +4,9 @@ import dataclasses
 import datetime
 import io
 import json
+import os
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +37,14 @@ TINY = calibration.Effort(
     flow_reference_graphs=8,
     flow_permutations=100,
 )
+
+
+class _TakesItsWorkerDown:
+    """An argument that ends the process reading it (a worker, receiving its unit of work), at once and
+    without a word, as a process killed by the system ends."""
+
+    def __reduce__(self) -> tuple:
+        return os._exit, (1,)
 
 
 def _random_graph(nodes: int = 40, ties: int = 220, seed: int = 3, *, habits: bool = False) -> nx.DiGraph:
@@ -269,6 +279,34 @@ class ReadingTests(TestCase):
         limit = calibration._fits_verdict(rows((1.0, 0.70, 0.80), (2.0, 0.71, 0.80)))
         self.assertEqual(limit["verdict"], "limit")
         self.assertEqual(calibration._fits_verdict({"rows": []})["verdict"], "unclear")
+
+    def test_no_number_of_fits_is_suggested_when_one_strategy_has_none(self) -> None:
+        def read(strategy: str, *values: tuple[float, float]) -> dict:
+            return {
+                "strategy": strategy,
+                "rows": [{"multiple": m, "fits": int(100 * m), "ari": ari, "ari_settled": None} for m, ari in values],
+            }
+
+        # Leiden directed agrees at 200 fits; Leiden at none of the numbers tested, though more fits help.
+        rows = calibration._read_fits(
+            [read("leiden_directed", (1.0, 0.7), (2.0, 0.97)), read("leiden", (1.0, 0.5), (2.0, 0.8))]
+        )["rows"]
+        self.assertEqual([(row["verdict"], row["suggested"]) for row in rows], [("raise", 200), ("raise", None)])
+        parameter = calibration.PARAMETERS_BY_KEY["leiden_runs"]
+        conclusion = calibration._fits_conclusion(parameter, rows)
+        # 200 would be read as enough, and it is not for Leiden: what is known is that 200 are too few.
+        self.assertEqual((conclusion["verdict"], conclusion["suggested"]), ("raise", "more than 200"))
+        self.assertIn("(Leiden: agreement 0.500); so do sets of 200 fits", conclusion["detail"])
+        self.assertNotIn("fits agree", conclusion["detail"])
+        proposed = calibration.proposed_values({"parameters": [{"key": "leiden_runs", "value": 100, **conclusion}]})
+        self.assertEqual(proposed["leiden_runs"], 100)  # no value is taken from words
+        # Every strategy names a number: the largest is enough for all of them.
+        both = calibration._read_fits(
+            [read("leiden_directed", (1.0, 0.7), (2.0, 0.97)), read("leiden", (1.0, 0.5), (2.0, 0.8), (4.0, 0.96))]
+        )["rows"]
+        conclusion = calibration._fits_conclusion(parameter, both)
+        self.assertEqual(conclusion["suggested"], 400)
+        self.assertIn("; 400 fits agree.", conclusion["detail"])
 
 
 class ValuesTests(TestCase):
@@ -524,6 +562,34 @@ class CalibrateTests(TestCase):
         spread = calibration.calibrate(self.graphs, checks="fits", effort="tiny", seed=9, jobs=2)
         self.assertEqual(here["checks"]["fits"]["rows"], spread["checks"]["fits"]["rows"])
 
+    def test_a_worker_that_dies_fails_the_run_instead_of_stalling_it(self) -> None:
+        # A unit that takes its worker down as the worker receives it, the way the system ends a process
+        # that takes too much memory. The run must say so: a pool that starts another worker in its place
+        # would wait for that unit for ever.
+        units = [("fits", _TakesItsWorkerDown()), ("fits", _TakesItsWorkerDown()), ("fits", _TakesItsWorkerDown())]
+        outcome: list[BaseException | dict] = []
+
+        def run() -> None:
+            try:
+                with patch.object(calibration, "_units_of", return_value=units):
+                    outcome.append(calibration.calibrate(self.graphs, checks="fits", effort="tiny", jobs=2))
+            except BaseException as error:
+                outcome.append(error)
+
+        runner = threading.Thread(target=run, daemon=True)
+        runner.start()
+        runner.join(timeout=120)
+        self.assertFalse(runner.is_alive(), "the calibration stalled on a dead worker")
+        self.assertIsInstance(outcome[0], calibration.WorkerLost)
+        self.assertEqual(str(outcome[0]), calibration.WORKER_LOST)
+
+    def test_a_unit_that_fails_fails_the_run(self) -> None:
+        with (
+            patch.object(calibration, "_units_of", return_value=[("no such check",), ("no such check",)]),
+            self.assertRaises(KeyError),
+        ):
+            calibration.calibrate(self.graphs, checks="fits", effort="tiny", jobs=2)
+
     def test_the_values_in_use_are_checked_in_the_workers_too(self) -> None:
         with calibration.applied({"leiden_runs": 12, "louvain_runs": 8}):
             here = calibration.calibrate(self.graphs, checks="fits", effort="tiny", seed=9)
@@ -666,6 +732,30 @@ class CalibrateCommandTests(TestCase):
             with self.assertRaisesMessage(CommandError, "is not the name of an export"):
                 self._run(checks="fits", like_export="../study")
 
+    def test_a_window_of_none_is_not_taken_from_the_export(self) -> None:
+        # What Manage → Calibration sends for "no window" next to an export made with a sliding window: the
+        # run checks the timeline chosen, not the export's.
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            export = Path(folder) / "exports" / "windows"
+            export.mkdir(parents=True)
+            (export / "summary.json").write_text(
+                json.dumps({"options": {"timeline_step": "year", "timeline_window": 24}})
+            )
+            # Left out, the export's timeline is the run's.
+            self._run("--no-save", checks="fits", like_export="windows")
+            command = calibrate_command.Command()
+            parser = command.create_parser("manage.py", "calibrate")
+
+            def resolved(*argv: str) -> tuple[str, int | None]:
+                options = vars(parser.parse_args(["--like-export", "windows", *argv]))
+                opts = command._analysis_options(command._graph_options(options))
+                return opts.timeline_step, opts.timeline_window
+
+            self.assertEqual(resolved(), ("year", 24))
+            self.assertEqual(resolved("--timeline-step", "year", "--timeline-window", "0"), ("year", None))
+            # No timeline at all: with the window left out this stopped on "--timeline-window needs --timeline-step".
+            self.assertEqual(resolved("--timeline-step", "none", "--timeline-window", "0"), ("none", None))
+
     def test_unknown_names_are_refused(self) -> None:
         with self.assertRaisesMessage(CommandError, "unknown check(s): nope"):
             self._run(checks="nope")
@@ -691,6 +781,16 @@ class CalibrateCommandTests(TestCase):
             self._run(checks="fits")
         run = CalibrationRun.objects.get()
         self.assertEqual((run.status, run.error), (CalibrationRun.FAILED, "RuntimeError: boom"))
+
+    def test_a_lost_worker_is_said_in_a_sentence(self) -> None:
+        lost = calibration.WorkerLost(calibration.WORKER_LOST)
+        with (
+            patch.object(calibration, "calibrate", side_effect=lost),
+            self.assertRaisesMessage(CommandError, "A worker process ended before its work was done"),
+        ):
+            self._run(checks="fits")
+        run = CalibrationRun.objects.get()
+        self.assertEqual((run.status, run.error), (CalibrationRun.FAILED, calibration.WORKER_LOST))
 
     def test_a_saved_calibrations_values_are_checked(self) -> None:
         Calibration.objects.create(name="Spring corpus", values={"leiden_runs": 16, "louvain_runs": 8})
@@ -754,6 +854,42 @@ class TimelineTests(TestCase):
             [(n["label"], n["verdict"]) for n in row["networks"]],
             [("Whole range", "holds"), ("2022", "holds"), ("2023", "raise"), ("2024", "raise"), ("2025", "unclear")],
         )
+
+    def test_networks_that_name_no_value_are_not_answered_by_another_networks_number(self) -> None:
+        together = calibration._suggested_together
+        self.assertEqual(together([20, 40]), 40)  # each names a value that is enough: the largest is, on all
+        self.assertEqual(together([20, "more than 100"]), "more than 100")  # 100 is not enough somewhere
+        self.assertEqual(together([200, "more than 100"]), "at least 200")  # 200 may not be enough there
+        self.assertEqual(together([20, None]), "at least 20")
+        self.assertEqual(together(["more than 20", None, "more than 40"]), "more than 40")
+        self.assertIsNone(together([None, None]))
+        self.assertIsNone(together([]))
+        # The weight classes: a larger number is not a safer one.
+        self.assertEqual(together([3, 8], more_is_safer=False), 8)
+        self.assertIsNone(together([3, None], more_is_safer=False))
+
+        periods = [
+            {"label": "2023", "parameters": [self._row("raise", 20)]},
+            {"label": "2024", "parameters": [self._row("raise", "more than 100")]},
+        ]
+        (row,) = calibration.combine_parameters([self._row("holds")], periods)
+        self.assertEqual((row["verdict"], row["suggested"]), ("raise", "more than 100"))
+        self.assertIn("too low in 2023 (suggests 20), 2024 (suggests more than 100)", row["detail"])
+        # Nothing to take: 20 is known to be too few in 2024.
+        self.assertEqual(calibration.proposed_values({"parameters": [row]})["swaps"], calibration.DEFAULTS["swaps"])
+
+        fits = [
+            {"label": "2023", "parameters": [self._row("raise", 200, key="leiden_runs")]},
+            {"label": "2024", "parameters": [self._row("raise", key="leiden_runs")]},
+        ]
+        (row,) = calibration.combine_parameters([self._row("holds", key="leiden_runs")], fits)
+        self.assertEqual(row["suggested"], "at least 200")
+        classes = [
+            {"label": "2023", "parameters": [self._row("raise", 3, key="weight_classes")]},
+            {"label": "2024", "parameters": [self._row("raise", key="weight_classes")]},
+        ]
+        (row,) = calibration.combine_parameters([self._row("holds", key="weight_classes")], classes)
+        self.assertEqual((row["verdict"], row["suggested"]), ("raise", None))
 
     def test_a_value_holds_when_it_holds_somewhere_and_fails_nowhere(self) -> None:
         periods = [

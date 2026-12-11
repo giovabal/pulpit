@@ -502,6 +502,9 @@ class Command(BaseCommand):
             keep(status=CalibrationRun.STOPPED, finished=timezone.now())
             self.stdout.write(self.style.WARNING("\nStopped. The checks that had ended are kept."))
             raise
+        except calibration.WorkerLost as error:  # nothing wrong in the code: said as a sentence, no traceback
+            keep(status=CalibrationRun.FAILED, finished=timezone.now(), error=str(error))
+            raise CommandError(str(error)) from error
         except Exception as error:
             keep(status=CalibrationRun.FAILED, finished=timezone.now(), error=f"{type(error).__name__}: {error}")
             raise

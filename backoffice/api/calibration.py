@@ -332,10 +332,10 @@ def _arguments(data: Any) -> list[str]:
             raise ValueError(f"The number of worker processes must be between 1 and {os.cpu_count() or 1}.")
         arguments += ["--jobs", str(jobs)]
 
+    # Both always said, the window as 0 when there is none: a flag left out is read off the export the run
+    # is modelled on (--like-export), or off the panel's defaults, which may hold another window.
     step, months = _timeline(data)
-    arguments += ["--timeline-step", step]
-    if months:
-        arguments += ["--timeline-window", str(months)]
+    arguments += ["--timeline-step", step, "--timeline-window", str(months or 0)]
 
     export = data.get("like_export") or ""
     if export:

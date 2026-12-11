@@ -10,8 +10,12 @@ pool can name its two functions: :func:`start`, run once per worker with the gra
 from typing import Any
 
 
-def start(shared: dict[str, Any]) -> None:
-    """Set Django up and give the worker what every unit reads (``network.calibration.share``)."""
+def start(shared: dict[str, Any], parent: int | None = None) -> None:
+    """Set Django up and give the worker what every unit reads (``network.calibration.share``). The worker
+    ends when the calibration that started it (``parent``, its process id) is gone."""
+    from network import workers  # imports nothing of Django
+
+    workers.end_with(parent)
     import django
 
     django.setup()

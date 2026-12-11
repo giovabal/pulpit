@@ -47,6 +47,7 @@ when an analysis is run with it (:func:`applied`); every export records the valu
 """
 
 import math
+import os
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -237,6 +238,9 @@ class Parameter:
     check: str
     minimum: int = 1
     maximum: int = 10_000
+    #: Whether a larger value can only be safer (the swaps, the fits). Not so the weight classes, of which a
+    #: network needs its own number: a value that is not enough somewhere says nothing of the larger ones.
+    more_is_safer: bool = True
 
     @property
     def source(self) -> str:
@@ -304,6 +308,7 @@ PARAMETERS: tuple[Parameter, ...] = (
         "fewer pairs to exchange; how many are needed follows how strong the habit is.",
         check="modularity",
         maximum=50,
+        more_is_safer=False,
     ),
     Parameter(
         key="leiden_runs",
@@ -1437,6 +1442,16 @@ def _read_flows(results: list[dict[str, Any]]) -> dict[str, Any]:
 
 # ── The calibration ───────────────────────────────────────────────────────────────────────────────────────
 
+#: What a run says when one of its worker processes is gone before its work was done.
+WORKER_LOST = (
+    "A worker process ended before its work was done: the system stopped it, most often for want of memory, "
+    "or it was killed. Run the calibration again, with fewer worker processes if memory was short."
+)
+
+
+class WorkerLost(RuntimeError):
+    """A worker process of the calibration ended before its work was done (:data:`WORKER_LOST`)."""
+
 
 @contextmanager
 def _workers(
@@ -1457,20 +1472,33 @@ def _workers(
         yield run_here
         return
 
-    import multiprocessing
+    from concurrent.futures import as_completed
+    from concurrent.futures.process import BrokenProcessPool
 
-    from network import calibration_worker
+    from network import calibration_worker, workers
 
-    with multiprocessing.get_context("spawn").Pool(jobs, calibration_worker.start, (shared,)) as pool:
+    pool = workers.process_pool(jobs, calibration_worker.start, (shared, os.getpid()))
 
-        def run_spread(units: list[tuple[Any, ...]], tick: Callable[[int, int], None]) -> list:
-            results: list[Any] = [None] * len(units)
-            for done, (number, result) in enumerate(pool.imap_unordered(calibration_worker.run, enumerate(units)), 1):
+    def run_spread(units: list[tuple[Any, ...]], tick: Callable[[int, int], None]) -> list:
+        results: list[Any] = [None] * len(units)
+        try:
+            handed_out = [pool.submit(calibration_worker.run, numbered) for numbered in enumerate(units)]
+            for done, unit in enumerate(as_completed(handed_out), 1):
+                number, result = unit.result()
                 results[number] = result
                 tick(done, len(units))
-            return results
+        except BrokenProcessPool as error:
+            # A worker is gone and its unit with it. The pool says so; a pool that started another worker
+            # in its place would leave the run waiting for that unit for ever.
+            raise WorkerLost(WORKER_LOST) from error
+        return results
 
+    try:
         yield run_spread
+    except BaseException:  # a unit that failed, a worker lost, the run stopped (SIGTERM, Ctrl-C)
+        workers.stop(pool, at_once=True)
+        raise
+    workers.stop(pool)
 
 
 def _units_of(check: str, graphs: Graphs, kinds: list[Kind], effort: Effort, settings: dict[str, Any]) -> list[tuple]:
@@ -1700,12 +1728,53 @@ def too_small(graphs: Graphs | None) -> str | None:
 _PARAMETER_ORDER: tuple[str, ...] = ("raise", "limit", "holds", "unclear", "skipped")
 
 
+#: How a suggestion begins when nothing tested was enough: only a value that is not enough is known.
+MORE_THAN = "more than "
+#: How one begins when a value is enough on some networks and others name none.
+AT_LEAST = "at least "
+
+
+def _not_enough(suggestion: Any) -> int | None:
+    """The value a ``"more than N"`` suggestion says is not enough; ``None`` for anything else."""
+    if isinstance(suggestion, str) and suggestion.startswith(MORE_THAN):
+        number = suggestion[len(MORE_THAN) :].strip()
+        return int(number) if number.isdigit() else None
+    return None
+
+
+def _suggested_together(suggestions: Sequence[Any], *, more_is_safer: bool = True) -> int | str | None:
+    """What the networks on which a value is too low suggest, taken together.
+
+    Each of them names a value that is enough there (a number), says only that more than a value is needed
+    (``"more than N"``: nothing tested was enough), or names nothing. When every one names a number, the
+    largest is enough on all of them. Otherwise no value is known to be, and the answer must not read as one:
+    it is put in words — ``"more than N"`` when the largest value known is one that is not enough, ``"at least
+    N"`` when it is one that is enough somewhere — which :func:`proposed_values` does not take for a value.
+    Where a larger value is not a safer one (``more_is_safer`` false) nothing is suggested then.
+    """
+    if not suggestions:
+        return None
+    numbers = [value for value in suggestions if isinstance(value, int) and not isinstance(value, bool)]
+    if len(numbers) == len(suggestions):
+        return max(numbers)
+    if not more_is_safer:
+        return None
+    enough = max(numbers, default=None)
+    not_enough = max((bound for bound in map(_not_enough, suggestions) if bound is not None), default=None)
+    if not_enough is not None and (enough is None or not_enough >= enough):
+        return f"{MORE_THAN}{not_enough}"
+    if enough is not None:
+        return f"{AT_LEAST}{enough}"
+    return next((value for value in suggestions if isinstance(value, str)), None)
+
+
 def combine_parameters(whole: list[dict[str, Any]], periods: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """What every parameter needs across the networks of a timeline: the whole range's and each checked period's.
 
     A value is too low when it is too low on any of them, and the value suggested is the largest any of them
-    suggests; failing that it holds when it holds somewhere and nowhere fails. Each row keeps the whole range's
-    wording, says where the periods differ, and lists every network's verdict under ``networks``.
+    suggests — a number only when each of them names one (:func:`_suggested_together`); failing that it holds
+    when it holds somewhere and nowhere fails. Each row keeps the whole range's wording, says where the periods
+    differ, and lists every network's verdict under ``networks``.
     """
     checked = [period for period in periods if period.get("parameters")]
     if not checked:
@@ -1720,17 +1789,11 @@ def combine_parameters(whole: list[dict[str, Any]], periods: Sequence[dict[str, 
             combined.append(row)  # its check was not run on any network
             continue
         verdict = next(name for name in _PARAMETER_ORDER if name in verdicts)
-        numbers = [
-            other["suggested"]
-            for _l, other in read
-            if other["verdict"] == "raise" and isinstance(other.get("suggested"), int)
-        ]
-        words = [
-            other["suggested"]
-            for _l, other in read
-            if other["verdict"] == "raise" and isinstance(other.get("suggested"), str)
-        ]
-        suggested = (max(numbers) if numbers else (words[0] if words else None)) if verdict == "raise" else None
+        parameter = PARAMETERS_BY_KEY.get(row["key"])
+        suggested = _suggested_together(
+            [other.get("suggested") for _label, other in read if other["verdict"] == "raise"],
+            more_is_safer=parameter is None or parameter.more_is_safer,
+        )
         parts = []
         for name, wording in (
             ("raise", "too low in"),
@@ -1885,7 +1948,7 @@ def _swaps_conclusion(parameter: Parameter, rows: list[dict[str, Any]]) -> dict[
         where = ", ".join(row["graph_label"].lower() for row in unsettled)
         return {
             "verdict": "raise",
-            "suggested": f"more than {round(2 * value)}",
+            "suggested": f"{MORE_THAN}{round(2 * value)}",
             "detail": f"The random graphs are still moving at twice the value ({where}): the reference at four "
             "times may not have settled either.",
         }
@@ -1909,15 +1972,26 @@ def _fits_conclusion(parameter: Parameter, rows: list[dict[str, Any]]) -> dict[s
     if not rows:
         return {"verdict": "skipped", "suggested": None, "detail": "Not checked."}
     order = ("raise", "limit", "unclear", "holds")
-    worst = min(rows, key=lambda row: order.index(row["verdict"]))
+    # Several strategies share the parameter. One for which no number of fits tested is enough has none to
+    # suggest, and then the parameter has none either: the number that is enough for another strategy is not
+    # enough for this one. What is known is the largest number tested, which is not enough.
+    without = [row for row in rows if row["verdict"] == "raise" and row["suggested"] is None]
+    worst = without[0] if without else min(rows, key=lambda row: order.index(row["verdict"]))
     at = next((r for r in worst.get("rows", []) if r["multiple"] == 1.0), None)
     agreement = None if at is None else (at["ari_settled"] if at["ari_settled"] is not None else at["ari"])
-    suggested = max((row["suggested"] or 0) for row in rows) or None
+    suggested: int | str | None
+    if without:
+        tested = max((r["fits"] for row in without for r in row.get("rows", [])), default=None)
+        suggested = None if tested is None else f"{MORE_THAN}{tested}"
+        more = f"; so do sets of {tested} fits" if tested else "; so do larger sets"
+        more += ", though more fits still help."
+    else:
+        suggested = max((row["suggested"] or 0) for row in rows) or None
+        more = f"; {suggested} fits agree."
     read = "" if agreement is None else f" ({worst['label']}: agreement {agreement:.3f})"
     details = {
         "holds": f"Two separate sets of {parameter.read()} fits report the same partition where the fits settle{read}.",
-        "raise": f"Two separate sets of {parameter.read()} fits report different partitions{read}"
-        + (f"; {suggested} fits agree." if suggested else "; so do twice as many, though more fits still help."),
+        "raise": f"Two separate sets of {parameter.read()} fits report different partitions{read}{more}",
         "limit": f"Two separate sets of fits report different partitions{read}, and more fits do not help: the "
         "network has several partitions of nearly the same quality. Read the settled channels.",
         "unclear": "Too few channels with a tie to compare the fits.",

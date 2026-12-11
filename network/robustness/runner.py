@@ -32,7 +32,8 @@ All stochastic operations share a single ``np.random.Generator`` derived from
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import collections
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -74,6 +75,9 @@ _EFFICIENCY_ORDERS_CAP = 10
 #: Removal orders whose curves make one computation handed to a worker process. It changes no figure: the
 #: curves come back order by order and are averaged as in one process.
 ORDERS_PER_TASK = 10
+#: With worker processes, how many null graphs are rewired and handed out ahead of the one being read, per
+#: worker: enough to keep every worker busy, few enough that the graphs waiting fit in memory.
+NULLS_AHEAD_PER_WORKER = 2
 
 #: The values fixed in this module (``PARAMETERS.md``).  α, the strategies, the random-order runs,
 #: the null graphs and model, the seed, the REACH sample and the α grid are run options
@@ -247,40 +251,44 @@ class Battery:
     """The robustness battery of one graph, begun and finished in two moves (:func:`run_robustness` makes
     both at once).
 
-    With worker processes, making one prepares the backbone and hands every attack curve out at once — the
-    strategies on the observed graph and on each null graph — after drawing, here and in order, everything
-    they need that is random. :meth:`finish` then waits for the curves and computes the rest. ``behind`` hands
-    the curves out behind everything else (``Workers.submit_behind``): an analysis begins its battery as soon
-    as its graph exists, and the curves take the workers that nothing else needs. The curves do not read the
-    communities; what does (the modular curves, the ban waves) is computed in :meth:`finish`, which is given
-    them. Without worker processes everything happens in :meth:`finish`, in the order of the log.
+    With worker processes, making one prepares the backbone and hands the attack curves out — the strategies
+    on the observed graph, then on the first null graphs — after drawing, here and in order, everything they
+    need that is random. :meth:`finish` then waits for the curves, hands out the remaining null graphs as it
+    reads them, and computes the rest. The curves go out behind everything else the workers are asked
+    (``Workers.submit_behind``): an analysis begins its battery as soon as its graph exists, and the curves
+    take the workers that nothing else needs. They do not read the communities; what does (the modular
+    curves, the ban waves) is computed in :meth:`finish`, which is given them. Without worker processes
+    everything happens in :meth:`finish`, in the order of the log.
 
     The random stream is one and runs in the same order either way: the observed graph's orders, the null
-    graphs with theirs, then what :meth:`finish` draws (ban waves, the α grid).
+    graphs one after the other each with its orders, then what :meth:`finish` draws (ban waves, the α grid).
+
+    Memory: a null graph is rewired only :data:`NULLS_AHEAD_PER_WORKER` × the workers ahead of the one being
+    read, and only its mean curves are kept once read; in one process there is one null graph at a time.
     """
 
-    def __init__(
-        self, G: nx.DiGraph, config: RobustnessConfig | None = None, *, pool: Any = None, behind: bool = False
-    ) -> None:
+    def __init__(self, G: nx.DiGraph, config: RobustnessConfig | None = None, *, pool: Any = None) -> None:
         self.G = G
         self.config = config or RobustnessConfig()
         self.pool = pool
-        self.behind = behind
         self.spread = pool is not None and pool.spread
         self.rng = np.random.default_rng(self.config.seed)
         self._prepared: tuple[Any, ...] | None = None
         #: The steps made before anyone listened, told at the start of :meth:`finish`.
         self._early_steps: list[str] = []
-        self._observed: dict[str, _StrategyCurves] | None = None
-        self._nulls: list[tuple[str, str, _StrategyCurves]] | None = None
+        self._observed: list[_StrategyCurves] | None = None
+        #: The null graphs still to rewire (a generator, in the stream's order) and those handed out and not
+        #: read yet, each as its ``(label, strategy, curves)`` list.
+        self._null_source: Iterator[list[tuple[str, str, _StrategyCurves]]] | None = None
+        self._nulls_ahead: collections.deque[list[tuple[str, str, _StrategyCurves]]] = collections.deque()
         if self.spread:
             self._prepare(self._early_steps.append)
             backbone, resolved = self._prepared[0], self._prepared[4]
-            self._observed = {canonical: self._plan(canonical, backbone, canonical) for canonical in resolved}
-            if self.config.n_null > 0:
-                # Before anything is waited for, so that every curve is handed out at once. The stream is
-                # drawn in the order of a run in one process: nothing between the two draws from it.
-                self._nulls = self._plan_nulls()
+            self._observed = self._plan_graph(backbone, [(canonical, canonical) for canonical in resolved])
+            # Before anything is waited for, so that the workers have the null graphs to go on with. The
+            # stream is drawn in the order of a run in one process: nothing between the two draws from it.
+            self._null_source = self._null_plans()
+            self._plan_nulls_ahead()
 
     def _prepare(self, progress: Callable[[str], None]) -> None:
         """Steps 1 to 3: the backbone, its efficiency, the strategies."""
@@ -316,22 +324,50 @@ class Battery:
 
         self._prepared = (backbone, filtered, filter_skipped, baseline_eff, resolved)
 
-    def _plan(
-        self, label: str, g: nx.DiGraph, canonical: str, progress: Callable[[str], None] | None = None
-    ) -> _StrategyCurves:
-        """The curves of a strategy on a graph, planned: what is random is drawn, and with worker processes
-        the curves are handed out. One process computes them here, so the step is announced here."""
-        if not self.spread and progress is not None:
-            progress(label)
-        config = self.config
-        return _StrategyCurves(
-            g, canonical, config.n_random_runs, config.reach_sample, self.rng, self.pool, behind=self.behind
-        )
+    def _plan_graph(
+        self,
+        g: nx.DiGraph,
+        steps: list[tuple[str | None, str]],
+        progress: Callable[[str], None] | None = None,
+        *,
+        own: bool = False,
+        keep_orders: bool = True,
+    ) -> list[_StrategyCurves]:
+        """The curves of every strategy of ``steps`` (``(label, strategy)``) on one graph, planned.
 
-    def _plan_nulls(self, progress: Callable[[str], None] | None = None) -> list[tuple[str, str, _StrategyCurves]]:
+        One process announces each step and computes it. With worker processes everything random is drawn
+        for all the strategies first, and only then are the curves handed out: from then on the graph they
+        were handed is not read here again, for it is turned into bytes later, in another thread. ``own``
+        says ``g`` is the battery's own and read nowhere else (a null graph): it is handed out as it is.
+        Any other graph is handed out as a copy.
+        """
+        config = self.config
+        if not self.spread:
+            planned = []
+            for label, canonical in steps:
+                if progress is not None and label is not None:
+                    progress(label)
+                curves = _StrategyCurves(g, canonical, config.n_random_runs, config.reach_sample, self.rng)
+                curves.compute(g, keep_orders=keep_orders)
+                planned.append(curves)
+            return planned
+        planned = [
+            _StrategyCurves(g, canonical, config.n_random_runs, config.reach_sample, self.rng)
+            for _label, canonical in steps
+        ]
+        shipped = g if own else g.copy()
+        for curves in planned:
+            curves.hand_out(self.pool, shipped, keep_orders=keep_orders)
+        return planned
+
+    def _null_plans(
+        self, progress: Callable[[str], None] | None = None
+    ) -> Iterator[list[tuple[str, str, _StrategyCurves]]]:
+        """The null graphs, one after the other in the stream's order: each rewired when it is asked for, its
+        curves planned, and given as its ``(label, strategy, curves)`` list. Only the mean curves of a null
+        graph are kept."""
         backbone, resolved = self._prepared[0], self._prepared[4]
         config = self.config
-        planned_nulls = []
         for k, null_g in enumerate(
             null_distribution(
                 backbone,
@@ -342,10 +378,19 @@ class Battery:
             ),
             start=1,
         ):
-            for canonical in resolved:
-                label = f"null/{canonical}/{k}"
-                planned_nulls.append((label, canonical, self._plan(label, null_g, canonical, progress)))
-        return planned_nulls
+            steps = [(f"null/{canonical}/{k}", canonical) for canonical in resolved]
+            planned = self._plan_graph(null_g, steps, progress, own=True, keep_orders=False)
+            yield [(label, canonical, curves) for (label, canonical), curves in zip(steps, planned, strict=True)]
+
+    def _plan_nulls_ahead(self) -> None:
+        """With worker processes: rewire and hand out null graphs until enough of them wait to be read."""
+        ahead = max(2, NULLS_AHEAD_PER_WORKER * getattr(self.pool, "jobs", 1))
+        while self._null_source is not None and len(self._nulls_ahead) < ahead:
+            batch = next(self._null_source, None)
+            if batch is None:
+                self._null_source = None
+            else:
+                self._nulls_ahead.append(batch)
 
     def finish(
         self,
@@ -359,11 +404,8 @@ class Battery:
         else:
             for step in self._early_steps:
                 progress(step)
-        G, config, rng, pool, spread = self.G, self.config, self.rng, self.pool, self.spread
+        G, config, rng, spread = self.G, self.config, self.rng, self.spread
         backbone, filtered, filter_skipped, baseline_eff, resolved = self._prepared
-
-        def plan(label: str, g: nx.DiGraph, canonical: str) -> _StrategyCurves:
-            return self._plan(label, g, canonical, progress)
 
         def take(label: str, planned: _StrategyCurves) -> dict[str, list[float]]:
             # With workers a step is announced where its result is waited for.
@@ -375,12 +417,11 @@ class Battery:
         strategy_results: dict[str, dict[str, Any]] = {}
         strategy_orders: dict[str, list[list[Any]]] = {}
         observed = self._observed
-        nulls = self._nulls
         if observed is None:
-            observed = {canonical: plan(canonical, backbone, canonical) for canonical in resolved}
-        for canonical in resolved:
-            mean_curves = take(canonical, observed[canonical])
-            strategy_orders[canonical] = observed[canonical].orders
+            observed = self._plan_graph(backbone, [(canonical, canonical) for canonical in resolved], progress)
+        for canonical, planned in zip(resolved, observed, strict=True):
+            mean_curves = take(canonical, planned)
+            strategy_orders[canonical] = planned.orders
             strategy_results[canonical] = {
                 "label": strategy_label(canonical),
                 **{f"curve_{m}": mean_curves[m] for m in _METRICS},
@@ -411,15 +452,25 @@ class Battery:
             null_curves: dict[str, dict[str, list[list[float]]]] = {
                 canonical: {m: [] for m in _METRICS} for canonical in resolved
             }
-            if nulls is None:
-                nulls = self._plan_nulls(progress)
-            for label, canonical, planned in nulls:
-                mean_curves_null = take(label, planned)
-                for m in _METRICS:
-                    curve = mean_curves_null[m]
-                    null_curves[canonical][m].append(curve)
-                    null_rs[canonical][m].append(r_index(curve))
-            nulls = []
+
+            def read(batch: list[tuple[str, str, _StrategyCurves]]) -> None:
+                for label, canonical, planned in batch:
+                    mean_curves_null = take(label, planned)
+                    for m in _METRICS:
+                        curve = mean_curves_null[m]
+                        null_curves[canonical][m].append(curve)
+                        null_rs[canonical][m].append(r_index(curve))
+
+            if spread:
+                # One null graph is read, and another rewired and handed out in its place, until none is left.
+                while True:
+                    self._plan_nulls_ahead()
+                    if not self._nulls_ahead:
+                        break
+                    read(self._nulls_ahead.popleft())
+            else:
+                for batch in self._null_plans(progress):
+                    read(batch)
             for canonical in resolved:
                 null_data: dict[str, Any] = {"model": config.null_model}
                 for m in _METRICS:
@@ -464,7 +515,7 @@ class Battery:
             if "random" in strategy_results:
                 random_curves = {m: strategy_results["random"][f"curve_{m}"] for m in _METRICS}
             else:
-                baseline = plan("banwave/random-baseline", backbone, "random")
+                (baseline,) = self._plan_graph(backbone, [("banwave/random-baseline", "random")], progress)
                 random_curves = take("banwave/random-baseline", baseline)
             ban_waves = {}
             for partition_name, partition in partitions.items():
@@ -499,12 +550,9 @@ class Battery:
                     "backbone_m": bb.number_of_edges(),
                     "r": {},
                 }
-                at_alpha = {
-                    canonical: _StrategyCurves(bb, canonical, config.n_random_runs, config.reach_sample, rng, pool)
-                    for canonical in resolved
-                }
-                for canonical in resolved:
-                    mean_curves_a = at_alpha[canonical].mean_curves()
+                at_alpha = self._plan_graph(bb, [(None, canonical) for canonical in resolved])
+                for canonical, planned in zip(resolved, at_alpha, strict=True):
+                    mean_curves_a = planned.mean_curves()
                     row["r"][canonical] = {m: r_index(mean_curves_a[m]) for m in _METRICS}
                 rows_by_alpha.append(row)
             alpha_sensitivity = {"strategies": list(resolved), "rows": rows_by_alpha}
@@ -603,37 +651,48 @@ def order_curves(
 
 
 class _StrategyCurves:
-    """The curves of one strategy on one graph: its orders drawn, its curves computed here or by workers.
+    """The curves of one strategy on one graph: what is random is drawn when one is made, and the curves are
+    then computed here (:meth:`compute`) or by worker processes (:meth:`hand_out`).
 
     Making one draws from ``rng`` exactly what computing the curves in place would draw, in the same order —
     the orders, then what each order's REACH curve samples — so the stream every strategy and every null
-    graph shares runs as it does in one process, whoever computes the curves. With worker processes the orders
-    are handed out :data:`ORDERS_PER_TASK` at a time (``behind``: behind everything else the workers are
-    asked, ``Workers.submit_behind``); without, the curves are computed at once.
+    graph shares runs as it does in one process, whoever computes the curves.
     """
 
     def __init__(
-        self,
-        g: nx.DiGraph,
-        strategy_token: str,
-        n_random_runs: int,
-        reach_sample: int | None,
-        rng: np.random.Generator,
-        pool: Any = None,
-        *,
-        behind: bool = False,
+        self, g: nx.DiGraph, strategy_token: str, n_random_runs: int, reach_sample: int | None, rng: np.random.Generator
     ) -> None:
         self.orders = _strategy_orders(g, strategy_token, n_random_runs, rng)
-        states = _reach_states(g, self.orders, reach_sample, rng)
+        self._states: list[dict[str, Any] | None] = _reach_states(g, self.orders, reach_sample, rng)
+        self._reach_sample = reach_sample
         self._tasks: list[Any] = []
         self._means: dict[str, list[float]] | None = None
-        if pool is not None and pool.spread:
-            hand_out = pool.submit_behind if behind else pool.submit
-            for first in range(0, len(self.orders), ORDERS_PER_TASK):
-                last = first + ORDERS_PER_TASK
-                self._tasks.append(hand_out(order_curves, g, self.orders[first:last], reach_sample, states[first:last]))
-        else:
-            self._means = self._mean(order_curves(g, self.orders, reach_sample, states))
+
+    def compute(self, g: nx.DiGraph, *, keep_orders: bool = True) -> None:
+        """Compute the curves in this process."""
+        self._means = self._mean(order_curves(g, self.orders, self._reach_sample, self._states))
+        self._release(keep_orders)
+
+    def hand_out(self, pool: Any, shipped: nx.DiGraph, *, keep_orders: bool = True) -> None:
+        """Hand the curves to the worker processes of ``pool``, :data:`ORDERS_PER_TASK` orders a task, behind
+        everything else it is asked (``Workers.submit_behind``). ``shipped`` is the graph, in a copy of its
+        own: a task is turned into bytes only when a worker takes it, in another thread, and a networkx graph
+        changes even when it is only read (it keeps the views it is asked for). The caller reads it no more."""
+        for first in range(0, len(self.orders), ORDERS_PER_TASK):
+            last = first + ORDERS_PER_TASK
+            self._tasks.append(
+                pool.submit_behind(
+                    order_curves, shipped, self.orders[first:last], self._reach_sample, self._states[first:last]
+                )
+            )
+        self._release(keep_orders)
+
+    def _release(self, keep_orders: bool) -> None:
+        """Let go of what only the computation needed. The orders of a null graph are among it: a hundred
+        orders of a large graph, times every null graph, are more than its curves are worth keeping."""
+        self._states = []
+        if not keep_orders:
+            self.orders = []
 
     @staticmethod
     def _mean(curves: dict[str, list[list[float]]]) -> dict[str, list[float]]:
@@ -668,6 +727,7 @@ def _compute_strategy_curves(
     average over (a capped number of) them without recomputing.
     """
     planned = _StrategyCurves(g, strategy_token, n_random_runs, reach_sample, rng)
+    planned.compute(g)
     return planned.orders, planned.mean_curves()
 
 
