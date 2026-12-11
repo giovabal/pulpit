@@ -17,9 +17,10 @@ not per process, so these are the whole machine's figures (:class:`NetworkCounte
 
 The **disk** is read twice over. What the task itself reads from and writes to storage, all its processes
 together, is one more graph and two figures of the closing line, where the system counts it per process
-(:data:`DISK_ACTIVITY`, :class:`DiskCounter`). And the room left on the disks the task writes to — the launch
-names the folders (:data:`PLACES_ENV`) — is told in the closing line, with a sentence more when a disk is
-nearly full (:class:`DiskSpace`).
+(:data:`DISK_ACTIVITY`, :class:`DiskCounter`) and for the tasks the launch asks it for (:data:`DISK_ENV`: a
+search or a calibration hardly touches the disk). And the room left on the disks the task writes to — the
+launch names the folders (:data:`PLACES_ENV`) — is told in the closing line of every task, with a sentence
+more when a disk is nearly full (:class:`DiskSpace`).
 
 A run of any length is kept in at most :data:`MAX_POINTS` points (:class:`History`): past that, neighbouring
 points are merged two by two and each later point covers twice as many readings. A merged point keeps the
@@ -59,9 +60,14 @@ MODULE_ENV = "PULPIT_RESOURCES_MODULE"
 FILE_ENV = "PULPIT_RESOURCES_FILE"
 #: Set to ``1`` by the launch of a task whose network use is worth reading (``runner.tasks.NETWORK_TASKS``).
 NETWORK_ENV = "PULPIT_RESOURCES_NETWORK"
+#: Set to ``1`` by the launch of a task whose own reading and writing of the disk is worth reading
+#: (``runner.tasks.DISK_TASKS``); the room left on the disks is read for every task.
+DISK_ENV = "PULPIT_RESOURCES_DISK"
 #: Set by the launch to the folders a task writes in, as JSON ``{name: path}`` (``runner.tasks.written_places``):
 #: the disks whose free room is read. A name is written as it reads in a sentence ("the media").
 PLACES_ENV = "PULPIT_RESOURCES_PLACES"
+#: Every variable the launch sets for the wrapper, and withdraws when the monitor is switched off.
+LAUNCH_ENV = (MODULE_ENV, FILE_ENV, NETWORK_ENV, DISK_ENV, PLACES_ENV)
 #: Whether the system counts, per process, the bytes that go to and come from storage. Linux does
 #: (``/proc/<pid>/io``). Windows counts every read and write of a process, a socket's and a pipe's too, and
 #: macOS counts nothing per process: there the task's disk activity is not read.
@@ -350,19 +356,21 @@ class DiskSpace:
 
 
 class Sampler:
-    """Reads a process and everything it started, and the machine around it (its network too, when asked)."""
+    """Reads a process and everything it started, and the machine around it (its network too, when asked).
+    ``disk`` false leaves the task's own disk activity unread."""
 
-    def __init__(self, pid: int, network: bool = False) -> None:
+    def __init__(self, pid: int, network: bool = False, disk: bool = True) -> None:
         self.root = psutil.Process(pid)
         self.network = NetworkCounter() if network else None
+        self._reads_disk = disk
         self.cores = psutil.cpu_count() or 1
         self.memory_total = int(psutil.virtual_memory().total)
         # What each process had spent when watching began: only what is spent from here on is the run's.
         found = self._processes()
         self._spent: dict[tuple[int, float], float] = {key: spent for key, spent, _, _ in found}
         self._at = time.monotonic()
-        # The task's disk activity, where the system counts it: from what its processes had read and
-        # written when watching began.
+        # The task's disk activity, where the system counts it and when it is asked for: from what its
+        # processes had read and written when watching began.
         self._disk_start = self._storage(found)
         self.disk = DiskCounter(self._disk_start) if self._disk_start is not None else None
         # The process this runs in, the wrapper: once the command has ended, the system adds the command's
@@ -397,7 +405,8 @@ class Sampler:
                     key = (process.pid, process.create_time())
             except psutil.Error:
                 continue  # it ended between the listing and the reading
-            found.append((key, times.user + times.system, resident, storage_counters(process)))
+            storage = storage_counters(process) if self._reads_disk else None
+            found.append((key, times.user + times.system, resident, storage))
         return found
 
     @staticmethod
@@ -501,8 +510,9 @@ def cores(count: float) -> str:
 class Monitor(threading.Thread):
     """Watches a task from its wrapper: a reading every ``every`` seconds, the file rewritten after each, and
     the closing line when the task has ended. A failed reading is skipped: a monitor never takes its task
-    down. ``network`` adds the machine's traffic to the readings, the file and the line; ``places`` names the
-    folders whose disks' free room is read (``{name: path}``)."""
+    down. ``network`` adds the machine's traffic to the readings, the file and the line; ``disk`` false leaves
+    the task's own disk activity out of them; ``places`` names the folders whose disks' free room is read
+    (``{name: path}``)."""
 
     def __init__(
         self,
@@ -511,14 +521,15 @@ class Monitor(threading.Thread):
         every: float = READ_EVERY,
         limit: int = MAX_POINTS,
         network: bool = False,
+        disk: bool = True,
         places: dict[str, str] | None = None,
     ) -> None:
         super().__init__(name="pulpit-resources", daemon=True)
         self.path = Path(path)
         self.every = every
         self.network = network
-        self.sampler = Sampler(pid, network=network)
-        #: Whether the task's own disk activity is read (where the system counts it per process).
+        self.sampler = Sampler(pid, network=network, disk=disk)
+        #: Whether the task's own disk activity is read: asked for, and counted per process by the system.
         self.disk = self.sampler.disk is not None
         self.space = DiskSpace(places)
         self.history = History(limit)
@@ -640,7 +651,8 @@ class Monitor(threading.Thread):
             "swap_growth": self.swap_growth,
             # The whole machine's traffic over the run, in bytes; None when the network is not read.
             "network": {"received": round(self.received), "sent": round(self.sent)} if self.network else None,
-            # What the task itself read from and wrote to storage, in bytes; None where that is not counted.
+            # What the task itself read from and wrote to storage, in bytes; None where that is not counted
+            # or not asked for.
             "disk": {"read": round(self.disk_read), "written": round(self.disk_written)} if self.disk else None,
             # The disks the task writes to, and the room on each.
             "space": [volume.as_dict() for volume in self.space.volumes],
@@ -728,14 +740,18 @@ def places_from(text: str | None) -> dict[str, str]:
 
 
 def watch(
-    pid: int, path: str | os.PathLike[str], network: bool = False, places: dict[str, str] | None = None
+    pid: int,
+    path: str | os.PathLike[str],
+    network: bool = False,
+    places: dict[str, str] | None = None,
+    disk: bool = True,
 ) -> Monitor | None:
     """Start watching the process ``pid`` and everything it starts, writing to ``path`` — the machine's
-    network too with ``network``, and the free room of the disks holding ``places``; ``None`` without
-    ``psutil``."""
+    network too with ``network``, the task's own disk activity unless ``disk`` is false, and the free room of
+    the disks holding ``places``; ``None`` without ``psutil``."""
     if psutil is None:
         return None
-    monitor = Monitor(pid, Path(path), network=network, places=places)
+    monitor = Monitor(pid, Path(path), network=network, disk=disk, places=places)
     monitor.start()
     return monitor
 

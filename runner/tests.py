@@ -350,7 +350,8 @@ class LaunchGuardsTests(_TmpMixin, TestCase):
         from runner import resources
         from runner.tasks import launch
 
-        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV, resources.PLACES_ENV)
+        ours = resources.LAUNCH_ENV
+        self.assertIn(resources.DISK_ENV, ours)
         stale = self.tmp_dir / "runner_crawl_channels.resources.json"
         stale.write_text("{}")  # of a run made while it was on
         mock_proc = MagicMock()
@@ -380,6 +381,26 @@ class LaunchGuardsTests(_TmpMixin, TestCase):
                     launch(task, [])
                 asked[task] = mock_popen.call_args.kwargs["env"][resources.NETWORK_ENV]
         self.assertEqual({task for task, answer in asked.items() if answer == "1"}, set(NETWORK_TASKS))
+        self.assertEqual(set(asked.values()), {"0", "1"})
+
+    def test_the_disk_activity_is_read_for_the_tasks_that_work_the_disk(self):
+        from runner import resources
+        from runner.tasks import DISK_TASKS, TASK_NAMES, launch
+
+        # A search talks to Telegram and a calibration computes: neither has a disk graph.
+        self.assertEqual(set(TASK_NAMES) - DISK_TASKS, {"search_channels", "calibrate"})
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        asked = {}
+        with override_settings(RESOURCE_MONITOR=True), patch.dict("os.environ", {resources.DISK_ENV: "1"}):
+            for task in TASK_NAMES:
+                with patch("runner.tasks.subprocess.Popen", return_value=mock_proc) as mock_popen:
+                    launch(task, [])
+                env = mock_popen.call_args.kwargs["env"]
+                asked[task] = env[resources.DISK_ENV]
+                # The room left on the disks is read whatever the task.
+                self.assertIn(resources.PLACES_ENV, env)
+        self.assertEqual({task for task, answer in asked.items() if answer == "1"}, set(DISK_TASKS))
         self.assertEqual(set(asked.values()), {"0", "1"})
 
 
@@ -3292,15 +3313,16 @@ class ResourcesMonitorTests(TestCase):
         self.addCleanup(self._td.cleanup)
         self.path = Path(self._td.name) / "runner_task.resources.json"
 
-    def _monitor(self, disk=False, **more):
+    def _monitor(self, disk=False, disk_asked=True, **more):
         """A monitor of this process. Its disk activity is left out (as on a system that does not count it
-        per process) unless a test is about it, so that the figures here do not depend on the platform."""
+        per process) unless a test is about it, so that the figures here do not depend on the platform;
+        ``disk_asked`` false is a task whose launch does not ask for it."""
         import os
 
         from runner import resources
 
         with patch.object(resources, "DISK_ACTIVITY", disk):
-            return resources.Monitor(os.getpid(), self.path, **more)
+            return resources.Monitor(os.getpid(), self.path, disk=disk_asked, **more)
 
     def test_a_reading_adds_up_the_task_and_reads_the_machine(self):
         import time
@@ -3587,6 +3609,28 @@ class ResourcesMonitorTests(TestCase):
         self.assertNotIn("read", readings["now"])
         self.assertNotIn("disk", line)
 
+    def test_a_task_whose_disk_activity_is_not_asked_for_shows_none_and_keeps_the_room_left(self):
+        from runner import resources
+
+        mb = 1024**2
+        # The system counts it, and the task reads and writes: none of it is read.
+        monitor = self._disk_monitor(
+            [(0, 0), (6 * mb, 10 * mb)], disk_asked=False, places={"the exports": self._td.name}
+        )
+        self.assertFalse(monitor.disk)
+        monitor.take()
+        line = monitor.finish()
+        readings = resources.read_file(self.path)
+        self.assertIsNone(readings["disk"])
+        self.assertEqual(len(readings["samples"][0]), 5)
+        self.assertNotIn("read", readings["now"])
+        self.assertNotIn("read", readings["peak"])
+        # The room left on the disk is still read, and told.
+        self.assertEqual(len(readings["space"]), 1)
+        self.assertRegex(line, r"; disk: [\d.]+ (MB|GB|TB) free[^;]*\.")
+        self.assertNotIn(" read", line)
+        self.assertNotIn("written", line)
+
     # ── the disk: the room left ──────────────────────────────────────────────────────────────────────────
 
     def _space(self, places, devices, usage):
@@ -3698,7 +3742,9 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
     #: The disk's part of the closing line: the task's own activity where the system counts it.
     DISK = r"(; disk: \d+ (KB|MB) read, \d+ (KB|MB) written)?"
 
-    def _run(self, watched: bool, network: bool = False, places: dict | None = None) -> tuple[list[str], dict]:
+    def _run(
+        self, watched: bool, network: bool = False, places: dict | None = None, disk: bool = True
+    ) -> tuple[list[str], dict]:
         import os
         import subprocess
 
@@ -3707,12 +3753,13 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
 
         meta = self.tmp_dir / "runner_task.meta.json"
         meta.write_text(json.dumps({"start_time": "2026-01-01T00:00:00+00:00"}))
-        ours = (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV, resources.PLACES_ENV)
+        ours = resources.LAUNCH_ENV
         env = {key: value for key, value in os.environ.items() if key not in ours}
         if watched:
             env[resources.MODULE_ENV] = resources.__file__
             env[resources.FILE_ENV] = str(self.tmp_dir / "runner_task.resources.json")
             env[resources.NETWORK_ENV] = "1" if network else "0"
+            env[resources.DISK_ENV] = "1" if disk else "0"
             if places:
                 env[resources.PLACES_ENV] = json.dumps(places)
         done = subprocess.run(
@@ -3767,6 +3814,17 @@ class WrapperResourcesTests(_TmpMixin, TestCase):
         (volume,) = read_file(self.tmp_dir / "runner_task.resources.json")["space"]
         self.assertEqual(volume["names"], ["the temporary files"])
         self.assertGreater(volume["total"], volume["free"])
+
+    @skipIf(__import__("runner.resources", fromlist=["psutil"]).psutil is None, "psutil is not installed")
+    def test_a_task_that_does_not_work_the_disk_ends_without_its_disk_activity(self):
+        from runner.resources import read_file
+
+        lines, _meta = self._run(watched=True, disk=False, places={"the temporary files": str(self.tmp_dir)})
+        # No reading nor writing of its own; the room left on the disk is still told.
+        self.assertRegex(lines[-1], r"of the machine's [\d.]+ (MB|GB); disk: [\d.]+ (MB|GB|TB) free[^;]*\.$")
+        readings = read_file(self.tmp_dir / "runner_task.resources.json")
+        self.assertIsNone(readings["disk"])
+        self.assertEqual(len(readings["samples"][0]), 5)
 
     def test_a_wrapper_told_nothing_watches_nothing(self):
         lines, meta = self._run(watched=False)

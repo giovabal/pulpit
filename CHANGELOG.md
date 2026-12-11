@@ -2,6 +2,7 @@
 ## [0.32] - To be announced
 
 ### Improvements
+- **The resource graphs come one a row, and the disk graph only where it tells something.** Under a task's log the graphs sat two in a row; each now takes the whole width, one under the other, so a moment is at the same place down all of them. *Disk, this task* is no longer drawn for Search Channels and for a calibration, which hardly touch the disk, and their closing line no longer counts what they read and wrote; the room left on the disk is still told for every task. See [Web interface § Operations panel](docs/web-interface.md#operations-panel--operations).
 - **The Calibration page says which networks a timeline covers.** A calibration with a timeline checks the whole range and every period, and the one set of values it leads to is read on all of them by an analysis with that timeline. The page left room to read it as one or the other. Each Timeline choice now names its networks (*Year: the whole range and every year*), and so do the result, the list of saved calibrations and the notes of both forms. See [Calibration](docs/calibration.md#saved-calibrations).
 
 ## [0.31] - 2026-12-11

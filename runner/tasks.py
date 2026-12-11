@@ -28,6 +28,10 @@ TASK_NAMES = (*PANEL_TASKS, *OTHER_TASKS)
 PAUSABLE_TASKS = frozenset({"crawl_channels", "search_channels"})
 #: The tasks that talk to Telegram: their resource graphs include the machine's network traffic.
 NETWORK_TASKS = frozenset({"crawl_channels", "search_channels"})
+#: The tasks whose own reading and writing of the disk is graphed and told in the closing line: those that
+#: store or write much (messages and media, an export's files). A search only talks to Telegram and a
+#: calibration computes in memory: their disk activity says nothing of the run.
+DISK_TASKS = frozenset({"crawl_channels", "structural_analysis", "compare_analysis"})
 
 _MANAGE_PY = str(settings.BASE_DIR / "manage.py")
 _TMP_DIR = settings.BASE_DIR / "tmp"
@@ -376,6 +380,7 @@ def _watch(pid):
         pid,
         target,
         network=os.environ.get("PULPIT_RESOURCES_NETWORK") == "1",
+        disk=os.environ.get("PULPIT_RESOURCES_DISK") == "1",
         places=module.places_from(os.environ.get("PULPIT_RESOURCES_PLACES")),
     )
 
@@ -485,12 +490,13 @@ def launch(task: str, args: list[str]) -> None:
             env[resources.FILE_ENV] = str(_resources_path(task))
             # Asked for by name, and withdrawn by name: the server's own environment must not decide.
             env[resources.NETWORK_ENV] = "1" if task in NETWORK_TASKS else "0"
+            env[resources.DISK_ENV] = "1" if task in DISK_TASKS else "0"
             # The folders whose disks' free room is read.
             env[resources.PLACES_ENV] = json.dumps(written_places())
         else:
             # Switched off (RESOURCE_MONITOR in .env): the wrapper is told nothing, whatever the server's own
             # environment holds, so it watches nothing and adds no line to the log.
-            for name in (resources.MODULE_ENV, resources.FILE_ENV, resources.NETWORK_ENV, resources.PLACES_ENV):
+            for name in resources.LAUNCH_ENV:
                 env.pop(name, None)
         # --force-color: stdout is a pipe, so Django would otherwise emit the
         # self.style.* markup as plain text and get_log_lines() could not

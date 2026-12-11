@@ -101,23 +101,16 @@
   }
 }
 
-/* Two graphs in a row at most, however many there are and however wide the page: a graph asks for (just
-   under) half the width, so a third never fits beside two, and for 280px at least, so on a narrow page
-   they go one under the other. A third graph starts a new row at the width of the ones above it: the same
-   moment is at the same place across the rows. */
+/* One graph a row, always, however many there are and however wide the page: every graph takes the whole
+   width, so the same moment is at the same place down all of them. */
 .res-charts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(max(280px, calc(50% - .75rem - 1px)), 1fr));
-  gap: .75rem 1.5rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
 }
 
-/* A graph is its heading and its plot, on the rows of the graphs beside it: a legend that takes two lines
-   on one graph then lowers every plot of the row, and the plots stay level. */
+/* A graph is its heading and its plot under it. */
 .res-chart {
-  display: grid;
-  grid-template-rows: subgrid;
-  grid-row: span 2;
-  row-gap: 0;
   min-width: 0;
   margin: 0;
 }
