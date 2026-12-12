@@ -2,8 +2,9 @@
 
 import io
 import json
+import shlex
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from django.core.management.base import OutputWrapper
@@ -76,6 +77,21 @@ class RerunExportTests(TestCase):
         self.assertIn("--backbone-single-ties", unrecorded)
         self.assertNotIn("--name", unrecorded)  # never taken from a record, never asked of it
 
+    def test_the_printed_command_is_quoted_for_a_shell(self) -> None:
+        # Hence `eval "$(…)"` in the docs: a bare `$(…)` hands the quotes themselves to the command.
+        measures = "PAGERANK,DIFFUSIONLAG(window=90)"
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "summary.json").write_text(json.dumps({"options": {"measures": measures}}))
+            printed = io.StringIO()
+            with redirect_stdout(printed), redirect_stderr(io.StringIO()):
+                rerun_export.main([root, "--name", "again"])
+        command = printed.getvalue().strip()
+        self.assertIn(f"'{measures}'", command)
+        self.assertEqual(
+            shlex.split(command),
+            ["python", "manage.py", "structural_analysis", "--name", "again", "--measures", measures],
+        )
+
     def test_an_export_is_found_by_name_or_folder(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             Path(root, "summary.json").write_text("{}")
@@ -140,6 +156,19 @@ class CompareExportsTests(SimpleTestCase):
                 )
             )
             self.assertEqual(lines["Robustness"], [])  # neither export has the file: nothing to say
+
+    def test_an_assortativity_without_a_p_value_is_compared(self) -> None:
+        # Every labelled tie inside one label: no assortativity, and no p-value to set against the threshold.
+        def group(value: float | None, p: float | None) -> dict:
+            reading = {"value": value, "p": p}
+            return {"groups": [{"group": "Side", "assortativity": {"ties": reading, "citations": reading}, "rows": []}]}
+
+        lines: list[str] = []
+        compare_exports.homophily(group(None, None), group(None, None), lines)
+        self.assertEqual(lines, [])
+        compare_exports.homophily(group(None, None), group(0.4, 0.01), lines)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("Side: r (ties)", lines[0])
 
     def test_figures_are_read_as_the_pages_write_them(self) -> None:
         self.assertEqual(compare_exports.number("7,734"), 7734.0)

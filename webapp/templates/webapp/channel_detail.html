@@ -369,10 +369,10 @@
       if (c.reupload_count) {
         sTitleBits.push(c.reupload_count + ' post' + (c.reupload_count !== 1 ? 's' : '') + ' pasting a post of the vacancy');
       }
-      if (c.q_style != null) {
-        sTitleBits.push('rank among the ' + _style.compared + ' channels with enough text: q = ' + c.q_style + ' (BH-adjusted)');
+      if (c.style_rank != null && _style) {
+        sTitleBits.push('place ' + c.style_rank + ' of the ' + _style.compared + ' channels with enough text, 1 being the closest to the vacancy\'s writing');
       }
-      tr.appendChild(cell(fmtScore(c.score_s) + sigStars(c.q_style), 'text-end', sTitleBits.join(' — ')));
+      tr.appendChild(cell(fmtScore(c.score_s), 'text-end', sTitleBits.join(' — ')));
       tr.appendChild(cell(c.amplifier_count, 'text-end'));
       tr.appendChild(cell(c.last_forwarded || '—'));
       tbodyEl.appendChild(tr);

@@ -9,7 +9,7 @@ upgrade or a new crawl — and the two exports compared (`compare_exports.py`).
     python rerun_export.py 20260101-120000 --name after-fix     # … under this name
     python rerun_export.py exports/20260101-120000 -- --jobs 4 --calibration NAME   # more options, which win
 
-    $(python rerun_export.py 20260101-120000 --name again)      # run it
+    eval "$(python rerun_export.py 20260101-120000 --name again)"   # run it (the command is quoted for a shell)
 
 The export is named, or given as a folder. What follows `--` is added at the end as it is: an option given
 there takes the place of the recorded one. An option the export does not record — one added to Pulpit since it

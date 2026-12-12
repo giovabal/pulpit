@@ -187,7 +187,10 @@ def homophily(old: Any, new: Any, lines: list[str]) -> None:
         name = group["group"]
         for unit in ("ties", "citations"):
             x, y = was["assortativity"][unit], group["assortativity"][unit]
-            if not same(x["value"], y["value"]) or (x["p"] < ALPHA) != (y["p"] < ALPHA):
+            # No p-value where the assortativity is undefined (every labelled tie inside one label).
+            pa, pb = x["p"], y["p"]
+            crossed = (pa is None) != (pb is None) or (pa is not None and (pa < ALPHA) != (pb < ALPHA))
+            if not same(x["value"], y["value"]) or crossed:
                 lines.append(
                     f"{name}: r ({unit}) {shown(x['value'])} p {shown(x['p'])} -> {shown(y['value'])} p {shown(y['p'])}"
                 )

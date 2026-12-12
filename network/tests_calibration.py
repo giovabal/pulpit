@@ -791,6 +791,32 @@ class CalibrateCommandTests(TestCase):
             with self.assertRaisesMessage(CommandError, "is not the name of an export"):
                 self._run(checks="fits", like_export="../study")
 
+    def test_an_export_older_than_an_option_is_read_as_it_was_built(self) -> None:
+        # Before the single-ties option every backbone kept them: a run modelled on such an export keeps them
+        # too, whatever the panel's default says now, and so checks the network the export was made from.
+        with tempfile.TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            for name, recorded in (("older", {}), ("newer", {"backbone_single_ties": "test"})):
+                export = Path(folder) / "exports" / name
+                export.mkdir(parents=True)
+                options = {"community_backbone_alpha": 0.05, **recorded}
+                (export / "summary.json").write_text(json.dumps({"options": options}))
+            command = calibrate_command.Command()
+            parser = command.create_parser("manage.py", "calibrate")
+
+            def single_ties(*argv: str) -> str:
+                return command._graph_options(vars(parser.parse_args(list(argv))))["backbone_single_ties"]
+
+            with override_settings(SA_BACKBONE_SINGLE_TIES="test"):
+                self.assertEqual(single_ties("--like-export", "older"), "keep")
+                self.assertEqual(single_ties("--like-export", "newer"), "test")
+                self.assertEqual(single_ties(), "test")  # no export: the panel's default
+                self.assertEqual(single_ties("--like-export", "older", "--backbone-single-ties", "test"), "test")
+                resolved = command._graph_options(vars(parser.parse_args(["--like-export", "older"])))
+                recorded = calibrate_command.export_options("older")
+                self.assertEqual(
+                    calibrate_command.network_signature(resolved), calibrate_command.network_signature(recorded)
+                )
+
     def test_a_window_of_none_is_not_taken_from_the_export(self) -> None:
         # What Manage → Calibration sends for "no window" next to an export made with a sliding window: the
         # run checks the timeline chosen, not the export's.

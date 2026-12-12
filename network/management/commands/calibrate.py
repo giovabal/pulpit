@@ -57,6 +57,10 @@ GRAPH_OPTIONS: dict[str, str | None] = {
     "timeline_step": "SA_TIMELINE_STEP",
     "timeline_window": "SA_TIMELINE_WINDOW",
 }
+#: What an export made before an option existed was built with. A run modelled on such an export takes this
+#: value, never the panel's default: the default may say otherwise, and `network_signature` reads the missing
+#: option the same way, so the run checks the export's own network and is recognised as such.
+BEFORE_THE_OPTION: dict[str, Any] = {"backbone_single_ties": robustness.SINGLE_TIES_DEFAULT}
 #: Seconds between two signs of life written to the run's row while a check computes.
 HEARTBEAT_SECONDS = 60
 _EXPORT_NAME = re.compile(r"^[\w\-]+$")
@@ -319,6 +323,8 @@ class Command(BaseCommand):
                 resolved[key] = options[key]
             elif key in recorded:
                 resolved[key] = recorded[key]
+            elif options["like_export"] and key in BEFORE_THE_OPTION:
+                resolved[key] = BEFORE_THE_OPTION[key]
             else:
                 resolved[key] = getattr(settings, setting) if setting else None
         return resolved

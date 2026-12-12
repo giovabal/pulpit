@@ -1060,7 +1060,6 @@ def _scores_style(
     before_start: datetime.datetime,
     closure_dt: datetime.datetime,
     after_end: datetime.datetime,
-    family: int | None = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, int]]:
     """Score S (Writing Style): does the candidate write like the vacancy did?
 
@@ -1071,11 +1070,15 @@ def _scores_style(
     took (the authorship-verification tradition: Koppel & Winter 2014; Stamatatos 2017).
 
     The profiles are z-scored over every channel with at least ``STYLE_MIN_WORDS`` words of its own in the
-    after-window — the candidates and the rest of the milieu —, and each candidate's p-value is its rank among
-    them: the share of the other channels whose writing is at least as close to the vacancy's (add-one, so never
-    below one over their number), BH-adjusted across the scored candidates. It asks whether the candidate writes
-    more like the vacancy than the channels of the same period do, the way the impostors method asks it (Koppel &
-    Winter 2014), not whether the same person writes both.
+    after-window — the candidates and the rest of the milieu —, and each candidate gets its ``rank`` among them:
+    1 for the channel whose writing is the closest to the vacancy's, channels tied sharing the better place. It
+    says whether the candidate writes more like the vacancy than the channels of the same period do, the way the
+    impostors method asks it (Koppel & Winter 2014), not whether the same person writes both.
+
+    A place, and no p- or q-value (docs/vacancy-analysis.md § Score S): in a ranking some channel is always
+    first, so the first place is no evidence by itself, and a rank taken for a p-value cannot pass a correction
+    over the candidates — the k-th smallest is at least k over the channels compared, and Benjamini–Hochberg
+    makes of it at least the family over the channels compared, two numbers of the same order.
 
     ``None`` for a candidate with fewer than ``STYLE_MIN_WORDS`` words of its own, and for every candidate when
     the vacancy has fewer, or fewer than :data:`STYLE_MIN_COMPARED` channels have enough. Also returns the
@@ -1090,24 +1093,16 @@ def _scores_style(
     if vacancy_words >= STYLE_MIN_WORDS and len(compared) >= STYLE_MIN_COMPARED:
         similarities = style_similarities(vacancy_text, compared)
 
-    scored = [cid for cid in candidate_pks if cid in similarities]
-    style_p = {
-        cid: (1 + sum(1 for other, value in similarities.items() if other != cid and value >= similarities[cid]))
-        / len(similarities)
-        for cid in scored
-    }
-    if scored and family is None:
-        family = candidate_family(vacancy_pk, closure_dt, after_end)
-    significance = {
-        cid: {"p": _round_p(style_p[cid]), "q": _round_p(q)}
-        for cid, q in zip(scored, _bh_adjust([style_p[c] for c in scored], family), strict=True)
-    }
+    def place(channel_id: int) -> int:
+        """One more than the channels compared that write closer to the vacancy than this one."""
+        return 1 + sum(1 for value in similarities.values() if value > similarities[channel_id])
+
     result = {
         cid: {
             "score": round(similarities[cid], SCORE_DECIMALS) if cid in similarities else None,
             "words": words.get(cid, 0),
             "reupload_count": reuploads.get(cid, 0),
-            "significance": significance.get(cid),
+            "rank": place(cid) if cid in similarities else None,
         }
         for cid in candidate_pks
     }
@@ -1233,7 +1228,7 @@ def _analyze_vacancy(
     style_map: dict[int, dict[str, Any]] = {}
     style_info: dict[str, int] | None = None
     if "STYLE" in selected_measures:
-        style_map, style_info = _scores_style(ch.pk, cand_pks, before_start, closure_dt, after_end, family)
+        style_map, style_info = _scores_style(ch.pk, cand_pks, before_start, closure_dt, after_end)
         for cid, st in style_map.items():
             score_map[cid]["STYLE"] = st["score"]
 
@@ -1253,7 +1248,6 @@ def _analyze_vacancy(
         style = style_map.get(cid) or {}
         significance = extras.get("significance") or {"amplifiers": None, "sources": None}
         significance["origins"] = origin.get("significance")
-        significance["style"] = style.get("significance")
         rec: dict[str, Any] = {
             "pk": c.pk,
             "title": c.title,
@@ -1269,6 +1263,7 @@ def _analyze_vacancy(
             "archive_forward_count": origin.get("archive_forward_count"),
             "reupload_count": style.get("reupload_count"),
             "style_words": style.get("words"),
+            "style_rank": style.get("rank"),
             "significance": significance,
         }
         if case.successor is not None and cid == case.successor.pk:

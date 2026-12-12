@@ -158,6 +158,10 @@ class DescriptionTests(SimpleTestCase):
             ("p", "links.xlsx", "Co-linking", "bipartite configuration model"),
             ("Scope", "event_impact.xlsx", "Effects", "whole network"),
             ("Placebo dates", "event_impact.xlsx", "Effects", "Number of placebo weeks"),
+            ("Uptake lag (h)", "channel_table.xlsx", "Channels", "forwards the other channels made"),
+            ("Forwards timed", "channel_table.xlsx", "Channels", "the uptake lag"),
+            ("Forwards timed (window=7)", "channel_table.xlsx", "Channels", "the uptake lag"),
+            ("forwards_timed_window_7", "nodes.csv", "", "the uptake lag"),
         ]
         for header, file, sheet, expected in cases:
             with self.subTest(header=header, file=file, sheet=sheet):

@@ -16,11 +16,13 @@
   the same groups, whether it republishes what the vacancy published, and whether its own posts are written like
   the vacancy's. The scores run from 0 to 1; Writing style, a similarity of writing profiles, from −1 to 1.</p>
   <p>A <em>q</em> column says whether an overlap is larger than chance gives for channels this active
-  (hypergeometric test, corrected with Benjamini–Hochberg); for Writing style, whether
-  the candidate writes more like the vacancy than the other channels of the period do. The stars follow q. The
+  (hypergeometric test, corrected with Benjamini–Hochberg). The stars follow q. The
   correction is over every channel that could have been a candidate of the vacancy — each vacancy gives their
   number —, not over the candidates listed: those are the channels its orphans forwarded most, a list picked by
   what the first test tests.</p>
+  <p>Writing style has no q. <em>Style rank</em> is the candidate's place among the channels of the period with
+  enough text, 1 being the one that writes most like the vacancy: a place and not a test, since some channel is
+  always first.</p>
   <p>Where the analyst recorded the known successor of a vacancy, its row is marked, and the first table reports how
   often each score ranked that successor first, in the top three or in the top five. Candidates with the same score
   share the mean of their places: a score that tells no candidate from another is not credited with a find.</p>
@@ -268,7 +270,15 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
     var hasAmpQ = candidates.some(function (c) { return c.significance && c.significance.amplifiers; });
     var hasSrcQ = candidates.some(function (c) { return c.significance && c.significance.sources; });
     var hasOriginQ = candidates.some(function (c) { return c.significance && c.significance.origins; });
-    var hasStyleQ = candidates.some(function (c) { return c.significance && c.significance.style; });
+    // Writing style comes with a place among the channels compared, not with a q.
+    var hasStyleRank = candidates.some(function (c) { return !isNil(c.style_rank); });
+    var compared = vac.style ? vac.style.compared : null;
+
+    function rankCell(cand) {
+      if (isNil(cand.style_rank)) return '<td class="number"><span class="va-null">' + MISSING + '</span></td>';
+      return '<td class="number" data-sort-value="' + esc(String(cand.style_rank)) + '">' +
+        fmtInt(cand.style_rank) + (isNil(compared) ? "" : " of " + fmtInt(compared)) + "</td>";
+    }
 
     // The q-value with the significance stars of every export page (format.js qHtml); the p-value as a tooltip.
     function qCell(sig) {
@@ -286,7 +296,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
       (hasAmpQ ? '<th class="number" scope="col" title="BH-adjusted hypergeometric tail probability of the amplifier-set overlap under a random-draw null">Amplifier q</th>' : "") +
       (hasSrcQ ? '<th class="number" scope="col" title="BH-adjusted hypergeometric tail probability of the source-set overlap under a random-draw null">Source q</th>' : "") +
       (hasOriginQ ? '<th class="number" scope="col" title="BH-adjusted hypergeometric tail probability of the shared pre-closure-origin overlap under a random-draw null">Origin q</th>' : "") +
-      (hasStyleQ ? '<th class="number" scope="col" title="BH-adjusted share of the channels with enough text after the closure whose writing is at least as close to the vacancy\'s">Style q</th>' : "") +
+      (hasStyleRank ? '<th class="number" scope="col" title="The candidate\'s place among the channels with enough text after the closure, 1 being the one that writes most like the vacancy. A place, not a test: some channel is always first">Style rank</th>' : "") +
       '<th class="number" scope="col">Amplifiers</th>' +
       '<th class="date" scope="col">Last forwarded</th>' +
       "</tr></thead>";
@@ -328,7 +338,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
           (hasAmpQ ? qCell(sig.amplifiers) : "") +
           (hasSrcQ ? qCell(sig.sources) : "") +
           (hasOriginQ ? qCell(sig.origins) : "") +
-          (hasStyleQ ? qCell(sig.style) : "") +
+          (hasStyleRank ? rankCell(cand) : "") +
           '<td class="number" data-sort-value="' + esc(cand.amplifier_count == null ? "" : String(cand.amplifier_count)) + '">' + fmtInt(cand.amplifier_count) + "</td>" +
           '<td data-sort-value="' + esc(cand.last_forwarded_iso || "") + '">' + esc(cand.last_forwarded || MISSING) + "</td>" +
           "</tr>";
@@ -340,7 +350,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
         '<caption class="sr-only">Replacement candidates for ' + esc(vac.title) +
         ', closed ' + esc(vac.closure_date) + '.</caption>' +
         head + body + "</table>" +
-      "</div>" + (hasAmpQ || hasSrcQ || hasOriginQ || hasStyleQ ? '<p class="text-muted small">' + esc(sigLegend("q")) + "</p>" : "");
+      "</div>" + (hasAmpQ || hasSrcQ || hasOriginQ ? '<p class="text-muted small">' + esc(sigLegend("q")) + "</p>" : "");
   }
 
   // What a Writing style cell rests on: the candidate's own words, and its posts pasting the vacancy's.

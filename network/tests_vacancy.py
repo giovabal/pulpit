@@ -336,8 +336,10 @@ class VacancyAnalysisCardTests(VacancyScorerFixture):
             origin_sig = export_by_pk[pk]["significance"]["origins"]
             self.assertEqual(card["q_origin"], origin_sig["q"] if origin_sig else None)
             self.assertEqual(card["score_s"], export_by_pk[pk]["scores"]["STYLE"])
-            style_sig = export_by_pk[pk]["significance"]["style"]
-            self.assertEqual(card["q_style"], style_sig["q"] if style_sig else None)
+            self.assertEqual(card["style_rank"], export_by_pk[pk]["style_rank"])
+            # Writing style comes with a place, never with a q or a star.
+            self.assertNotIn("style", export_by_pk[pk]["significance"])
+            self.assertNotIn("q_style", card)
             self.assertEqual(card["reupload_count"], export_by_pk[pk]["reupload_count"])
         self.assertEqual(data["style"], export["vacancies"][0]["style"])
 
@@ -358,7 +360,7 @@ class VacancyAnalysisCardTests(VacancyScorerFixture):
             "score_s",
             "q_amp",
             "q_origin",
-            "q_style",
+            "style_rank",
             "new_adopter_count",
         )
         for key in keys:
@@ -760,16 +762,19 @@ class ScoresStyleTests(SmallFixture, TestCase):
     def test_the_candidate_writing_like_the_vacancy_ranks_first(self) -> None:
         scores, info = self._scores()
         self.assertGreater(scores[self.c1.pk]["score"], scores[self.c2.pk]["score"])
-        # c1, c2 and the ten others are compared; c1 is the closest of all: p = 1/12.
+        # c1, c2 and the ten others are compared; c1 is the closest of all: the first of twelve.
         self.assertEqual(info["compared"], 12)
         self.assertGreaterEqual(info["words"], STYLE_MIN_WORDS)
-        self.assertAlmostEqual(scores[self.c1.pk]["significance"]["p"], 1 / 12, places=4)
-        self.assertGreater(scores[self.c2.pk]["significance"]["p"], scores[self.c1.pk]["significance"]["p"])
+        self.assertEqual(scores[self.c1.pk]["rank"], 1)
+        self.assertGreater(scores[self.c2.pk]["rank"], 1)
+        self.assertLessEqual(scores[self.c2.pk]["rank"], 12)
+        # A place among the channels compared, and no test: some channel is always first.
+        self.assertNotIn("significance", scores[self.c1.pk])
 
     def test_too_few_words_gives_no_score(self) -> None:
         scores, _ = self._scores()
         self.assertIsNone(scores[self.c3.pk]["score"])
-        self.assertIsNone(scores[self.c3.pk]["significance"])
+        self.assertIsNone(scores[self.c3.pk]["rank"])
         self.assertEqual(scores[self.c3.pk]["words"], 5)
         # A vacancy with too little text of its own leaves the whole column empty.
         scores, info = self._scores(vacancy=self.c3)

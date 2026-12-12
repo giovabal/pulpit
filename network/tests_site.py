@@ -529,7 +529,7 @@ class FullExportTests(TestCase):
                 "--community-strategies",
                 "LEIDEN",
                 "--measures",
-                "PAGERANK,AMPLIFICATION,INDEPENDENTAMPLIFIERS,HDEGREE",
+                "PAGERANK,AMPLIFICATION,INDEPENDENTAMPLIFIERS,HDEGREE,UPTAKELAG,UPTAKELAG(window=7)",
                 "--timeline-step",
                 "year",
                 name="site",

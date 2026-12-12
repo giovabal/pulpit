@@ -311,7 +311,7 @@ After an upgrade, a new crawl or a change of options, the question is which resu
 
 ```sh
 python rerun_export.py 20260101-120000 --name after-upgrade          # prints the command that makes this export again
-$(python rerun_export.py 20260101-120000 --name after-upgrade)       # runs it
+eval "$(python rerun_export.py 20260101-120000 --name after-upgrade)"   # runs it
 python compare_exports.py exports/20260101-120000 exports/after-upgrade
 ```
 

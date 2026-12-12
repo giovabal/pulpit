@@ -1523,7 +1523,7 @@ class VacancyAnalysisView(View):
         origin_map = _scores_origin(ch.pk, cand_ids, before_start, closure_dt, after_end, family)
         # Writing style: the slowest score (it reads every channel's own posts to find what was pasted), and
         # the one read off the candidate's own words.
-        style_map, style_info = _scores_style(ch.pk, cand_ids, before_start, closure_dt, after_end, family)
+        style_map, style_info = _scores_style(ch.pk, cand_ids, before_start, closure_dt, after_end)
 
         # ── Build candidate list ──────────────────────────────────────────
         candidates = []
@@ -1550,7 +1550,6 @@ class VacancyAnalysisView(View):
             origin = origin_map.get(cid) or {}
             origin_sig = origin.get("significance")
             style = style_map.get(cid) or {}
-            style_sig = style.get("significance")
 
             candidates.append(
                 {
@@ -1573,9 +1572,10 @@ class VacancyAnalysisView(View):
                     "q_amp": amp_sig["q"] if amp_sig else None,
                     "q_origin": origin_sig["q"] if origin_sig else None,
                     # writing style: Cosine Delta of the candidate's own posts after the closure vs the vacancy's
-                    # before it; q = its rank among every channel with enough text, BH-adjusted.
+                    # before it; its place among every channel with enough text (1 = the closest) — a place
+                    # and no q: some channel is always first.
                     "score_s": style.get("score"),
-                    "q_style": style_sig["q"] if style_sig else None,
+                    "style_rank": style.get("rank"),
                     "style_words": style.get("words"),
                     "reupload_count": style.get("reupload_count"),
                     "is_successor": bool(vacancy.successor_id and cid == vacancy.successor_id),

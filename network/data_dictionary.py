@@ -1631,7 +1631,7 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
         "followed for the window in the column's name.",
     ),
     (
-        r"uptake_forwards.*",
+        r"forwards_timed.*",
         "Forwards the uptake lag of the same window is the median of: under about ten, the lag is one or two "
         "observations more than a habit of the channel's readers.",
     ),
