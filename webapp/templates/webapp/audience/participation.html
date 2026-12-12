@@ -124,7 +124,8 @@
         <tr>
           <th scope="row" class="audience-channel-cell">
             {% if row.channel %}
-            {% if row.channel.current_label %}<span class="org-dot" style="background: {{ row.channel.current_label.color }};" aria-hidden="true"></span>{% endif %}
+            {# Empty for a channel without a label: the names line up down the column. #}
+            {% with label=row.channel.current_label %}<span class="org-dot"{% if label %} style="background: {{ label.color }};"{% endif %} aria-hidden="true"></span>{% endwith %}
             <a href="{{ row.channel.get_absolute_url }}">{{ row.channel.title }}</a>
             {% else %}—{% endif %}
           </th>

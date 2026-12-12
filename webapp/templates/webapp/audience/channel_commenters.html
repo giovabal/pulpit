@@ -42,7 +42,7 @@
         <tr>
           <th scope="row" class="audience-channel-cell">
             {% if r.sender %}{% include "webapp/audience/_channel.html" with channel=r.sender %}{% if not r.sender_in_target %} <span class="audience-flag">not in target</span>{% endif %}
-            {% else %}{{ r.sender_name|default:"Unknown channel" }} <span class="text-muted small">(not crawled, id {{ r.sender_tid }})</span>{% endif %}
+            {% else %}<span class="org-dot" aria-hidden="true"></span>{{ r.sender_name|default:"Unknown channel" }} <span class="text-muted small">(not crawled, id {{ r.sender_tid }})</span>{% endif %}
           </th>
           <td class="audience-channel-cell">{% include "webapp/audience/_channel.html" with channel=r.channel %}</td>
           <td class="text-end">{{ r.comments|thousands }}</td>
