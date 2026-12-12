@@ -59,6 +59,22 @@ If you want the CLI to do work, pass the flags explicitly. The Operations panel 
 
 The no-op rule covers feature toggles. Scope and cosmetic options keep config-derived defaults so an explicitly requested phase behaves sensibly when they're omitted: `--channel-types` falls back to `DEFAULT_CHANNEL_TYPES` (`[scope].channel_types`), `--edge-weight-strategy` to `[edges].weight_strategy`, and `--community-palette` / `--dead-leaves-color` to the `[graph]` entries.
 
+A few tuning values read the file too when their flag is left out, and only these:
+
+| Flag left out | Read from |
+|---|---|
+| `--near-copy-threshold`, `--near-copy-min-tokens`, `--near-copy-shingle-size` | `[edges].near_copy_threshold` / `near_copy_min_tokens` / `near_copy_shingle_size` |
+| `--image-copy-distance` | `[edges].image_copy_distance` |
+| `--backbone-single-ties` | `[computation].backbone_single_ties` |
+| `--jobs` | `[computation].jobs` |
+| `--vacancy-max-candidates` | `[vacancy].max_candidates` |
+| `--environment-depth` (`crawl_channels`) | `[environment].depth` in `.operations-crawl` |
+| `--download-timeout` (`crawl_channels`) | `TELEGRAM_CRAWLER_DOWNLOAD_TIMEOUT` in `.env` |
+
+Every other number — the robustness, dominance and vacancy settings, the windows, the thresholds — takes the default its `--help` states, whatever the file says: `[robustness].alpha = 0.1` in the file changes the form's starting value, not a command-line run. Whichever way a value was resolved, the export's `summary.json` records it, and `python rerun_export.py NAME` writes every one of them out as a flag.
+
+`calibrate` reads the file for more: a graph option left out there takes the Operations panel's default (or the export's, with `--like-export`), since a calibration is meant to check the network an analysis run from the form would build. The same flags left out of `structural_analysis` and of `calibrate` can therefore give two networks; the Analysis page says when an export's network was not the one calibrated.
+
 Both spellings are accepted for these flags:
 
 | Canonical | Alias |

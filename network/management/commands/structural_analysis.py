@@ -172,6 +172,29 @@ def _pick_interest_authority_key(present_measures: "set[str]") -> str:
 
 
 # Progress-line phrase per measure token (the "- … done" lines during computation).
+#: The options that take a number with a smallest value: ``(option, flag, smallest, what it must be)``, read
+#: by ``Command._check_numbers``. The ones with a rule of their own (near-copies, image copies, the backbones,
+#: the timeline window, the coordination layer, the worker processes) are checked where they are resolved.
+_NUMBER_FLOORS: tuple[tuple[str, str, int, str], ...] = (
+    ("dominance_min_events", "--dominance-min-events", 1, "at least 1"),
+    ("dominance_permutations", "--dominance-permutations", 0, "zero (no test of the hierarchy) or positive"),
+    ("mrqap_permutations", "--mrqap-permutations", 0, "zero (no p-values) or positive"),
+    ("vacancy_months_before", "--vacancy-months-before", 1, "at least 1 month"),
+    ("vacancy_months_after", "--vacancy-months-after", 1, "at least 1 month"),
+    ("vacancy_max_candidates", "--vacancy-max-candidates", 1, "at least 1"),
+    ("robustness_runs", "--robustness-runs", 1, "at least 1"),
+    ("robustness_null", "--robustness-null", 0, "zero (no null model) or positive"),
+    ("robustness_sample", "--robustness-sample", 1, "at least 1"),
+    ("robustness_seed", "--robustness-seed", 0, "zero or positive"),
+    (
+        "event_window_weeks",
+        "--event-window-weeks",
+        event_impact.MIN_WEEKS_PER_SIDE,
+        f"at least {event_impact.MIN_WEEKS_PER_SIDE}, the weeks an effect needs on each side of an event",
+    ),
+    ("interest_window_days", "--interest-window-days", 0, "zero (no window) or positive"),
+)
+
 _MEASURE_PROGRESS: dict[str, str] = {
     "PAGERANK": "pagerank",
     "INDEGCENTRALITY": "in-degree centrality",
@@ -185,6 +208,7 @@ _MEASURE_PROGRESS: dict[str, str] = {
     "CONTENTORIGINALITY": "content originality",
     "VISUALORIGINALITY": "visual originality",
     "DIFFUSIONLAG": "diffusion lag",
+    "UPTAKELAG": "uptake lag",
     "HITSHUB": "HITS hub",
     "HITSAUTH": "HITS authority",
     "MODULEROLE": "module role",
@@ -321,6 +345,29 @@ def _roles_text(summary: dict[str, Any]) -> str:
             f"for {inside['below']} (q < {inside['alpha']:g})"
         )
     return text
+
+
+def _uptake_cohort_text(cohort: dict[str, Any], window_days: int) -> str:
+    """Which posts one UPTAKELAG instance followed, for the run log and PARAMETERS.md
+    (``measures.apply_uptake_lag``'s ``cohort_out``): ``posts made up to 2024-12-01, each followed for 30 days;
+    a value for 41 channels``, or that the window does not fit in the dates. Empty without a window, where
+    every dated forward counts."""
+    if window_days <= 0:
+        return ""
+    if cohort["empty"]:
+        return f"no post has {window_days} days left inside the analysis dates: use a shorter window"
+    if cohort["from"] and cohort["until"]:
+        posts = f"posts made from {cohort['from']} to {cohort['until']}"
+    elif cohort["until"]:
+        posts = f"posts made up to {cohort['until']}"
+    elif cohort["from"]:
+        posts = f"posts made from {cohort['from']}"
+    else:
+        posts = "every post"
+    channels = cohort["channels"]
+    return (
+        f"{posts}, each followed for {window_days} days; a value for {channels} channel{'s' if channels != 1 else ''}"
+    )
 
 
 def _starts_text(fit: dict[str, Any]) -> str:
@@ -897,11 +944,13 @@ class Command(BaseCommand):
                 "HDEGREE (h channels citing it at least h times each), "
                 "MODULEROLE (Guimerà-Amaral role; needs a community strategy; emits within-module z "
                 "and the participation coefficient plus the categorical role label), "
-                "AMPLIFICATION, CONTENTORIGINALITY, DIFFUSIONLAG, ALL. "
+                "AMPLIFICATION, CONTENTORIGINALITY, VISUALORIGINALITY, DIFFUSIONLAG, "
+                "UPTAKELAG (median hours before the other channels forward its posts), ALL. "
                 "Default: no measures. "
                 "Parameterised measures take keyword arguments in parentheses and may be listed more "
-                "than once with different parameters: DIFFUSIONLAG(window=60), MODULEROLE(basis=LEIDEN). "
-                "A bare DIFFUSIONLAG inherits --diffusion-window as its default; each parameter "
+                "than once with different parameters: DIFFUSIONLAG(window=60), UPTAKELAG(window=7), "
+                "MODULEROLE(basis=LEIDEN). "
+                "A bare DIFFUSIONLAG or UPTAKELAG inherits --diffusion-window as its default; each parameter "
                 "combination produces its own parameter-suffixed output column."
             ),
         )
@@ -1067,8 +1116,8 @@ class Command(BaseCommand):
             default=None,
             metavar="DAYS",
             help=(
-                "Reaction window in days for the DIFFUSIONLAG measure: only forwards within this many days of the "
-                "original post are included. Use 0 to disable the window. Default: 30."
+                "Reaction window in days for the DIFFUSIONLAG and UPTAKELAG measures: only forwards within this "
+                "many days of the original post are included. Use 0 to disable the window. Default: 30."
             ),
         )
         parser.add_argument(
@@ -1969,6 +2018,37 @@ class Command(BaseCommand):
         except ValueError as err:
             raise CommandError(f"Invalid date for {flag}: {value!r}. Expected format: yyyy-mm-dd.") from err
 
+    @staticmethod
+    def _check_numbers(options: dict[str, Any]) -> None:
+        """Refuse a number no analysis can be run with, before anything is built. Only what was given is
+        checked: an option left out takes its default. Without this a value out of range was clamped in
+        silence (the summary then recorded a value the analysis did not use) or stopped the run after the
+        graph was built."""
+        for key, flag, lowest, meaning in _NUMBER_FLOORS:
+            value = options.get(key)
+            if value is not None and value < lowest:
+                raise CommandError(f"{flag} must be {meaning}; got {value}.")
+        threshold = options.get("community_distribution_threshold")
+        if threshold is not None and not 0 <= threshold <= 100:
+            raise CommandError(
+                f"--community-distribution-threshold must be a percentage from 0 to 100; got {threshold}."
+            )
+        alpha = options.get("robustness_alpha")
+        if alpha is not None and not 0 <= alpha <= 1:
+            raise CommandError(f"--robustness-alpha must be between 0 (the full network) and 1; got {alpha}.")
+        iterations = str(options.get("fa2_iterations") or "").strip().lower()
+        if iterations:
+            number = iterations[:-1] if iterations.endswith("x") else iterations
+            try:
+                valid = float(number) > 0 and (iterations.endswith("x") or float(number) == int(float(number)))
+            except ValueError:
+                valid = False
+            if not valid:
+                raise CommandError(
+                    "--fa2-iterations must be a positive whole number, or a positive number followed by x for "
+                    f"that many times the channels (7x); got {options['fa2_iterations']!r}."
+                )
+
     def _compute_communities(
         self,
         graph: nx.DiGraph,
@@ -2484,6 +2564,21 @@ class Command(BaseCommand):
                     window_days=resolved.params_dict["window"],
                     environment_depth=environment_depth,
                 )
+            elif m == "UPTAKELAG":
+                cohort: dict[str, Any] = {}
+                labels = measures.apply_uptake_lag(
+                    graph_data,
+                    graph,
+                    channel_dict,
+                    start_date=start_date,
+                    end_date=end_date,
+                    window_days=resolved.params_dict["window"],
+                    environment_depth=environment_depth,
+                    cohort_out=cohort,
+                )
+                if cohort_text := _uptake_cohort_text(cohort, resolved.params_dict["window"]):
+                    notes[inst.token()] = cohort_text
+                    done = self.style.WARNING(cohort_text) if cohort["empty"] else cohort_text
             elif m in ("HITSHUB", "HITSAUTH"):
                 if not hits_computed:
                     # Writes both hub and authority on every node; returns [] when the
@@ -3049,14 +3144,21 @@ class Command(BaseCommand):
         """Parse CSV/date options into a typed bundle.
 
         A bare `python manage.py structural_analysis` (no flags) must do
-        nothing. The CLI therefore no longer consults `settings.SA_*` for
-        fallbacks — missing flags resolve to typed no-op literals (False
+        nothing. The CLI therefore does not consult `settings.SA_*` for a
+        toggle left out — missing flags resolve to typed no-op literals (False
         for toggles, `[]` for lists, `""` for strings, `0` / `0.0` for
         numerics). Tuning constants whose feature is opted into elsewhere
         (Leiden CPM resolution, vacancy / robustness numerics,
         diffusion window) keep their hardcoded sensible
         defaults — they're parameters of features the user enables, not
         feature toggles themselves.
+
+        A few values do read the config file when their flag is left out, and
+        only these: the channel types, the edge-weight strategy, the palette and
+        dead-leaves colour, the near-copy parameters and image-copy distance
+        (`[edges]`), the single-tie rule of the backbones and the worker
+        processes (`[computation]`), the vacancy candidates cap. Whatever a run
+        reads, `summary.json` records it as resolved (docs/operations-defaults.md).
 
         Panel-driven runs are unaffected: the Operations panel emits
         explicit `--<flag>` / `--no-<flag>` for every checkbox (bool_explicit),
@@ -3067,6 +3169,11 @@ class Command(BaseCommand):
             v = options[key]
             return v if v is not None else default
 
+        self._check_numbers(options)
+        start_date = self._parse_date(options["startdate"], "--startdate")
+        end_date = self._parse_date(options["enddate"], "--enddate")
+        if start_date and end_date and end_date < start_date:
+            raise CommandError(f"--enddate ({end_date}) is before --startdate ({start_date}).")
         raw_community_strategies = _parse_csv(_o("community_strategies", ""))
         # An explicitly given --leiden-cpm-resolution seeds an explicit γ for a bare LEIDEN_CPM, and
         # so do the deprecated --leiden-coarse/fine-resolution flags for one release (coarse
@@ -3091,13 +3198,14 @@ class Command(BaseCommand):
             raise CommandError(f"--community-strategies: {exc}") from exc
         raw_network_measures = _parse_csv(_o("measures", ""))
         # Parse into ordered MeasureInstance objects (handles ALL, keyword params, duplicate
-        # detection). A paren-less DIFFUSIONLAG inherits the global --diffusion-window as its
-        # default parameter value.
+        # detection). A paren-less DIFFUSIONLAG or UPTAKELAG inherits the global --diffusion-window as
+        # its default parameter value.
         try:
             measure_instances = measures.parse_measures(
                 raw_network_measures,
                 defaults={
                     "DIFFUSIONLAG": {"window": _o("diffusion_window", 30)},
+                    "UPTAKELAG": {"window": _o("diffusion_window", 30)},
                 },
             )
         except ValueError as exc:
@@ -3339,8 +3447,8 @@ class Command(BaseCommand):
             fa2_iterations=_o("fa2_iterations", ""),
             extra_layout_names=extra_layout_names,
             extra_layout_names_3d=extra_layout_names_3d,
-            start_date=self._parse_date(options["startdate"], "--startdate"),
-            end_date=self._parse_date(options["enddate"], "--enddate"),
+            start_date=start_date,
+            end_date=end_date,
             draw_dead_leaves=_o("draw_dead_leaves", False),
             dead_leaves_color=options.get("dead_leaves_color") or "",
             community_palette=community_palette,

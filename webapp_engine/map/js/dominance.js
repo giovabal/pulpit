@@ -90,7 +90,7 @@ function _renderHierarchy(meta) {
             "Spring energy per interaction of the fitted ranking; lower = the interactions are better explained by one order (De Bacco et al. 2018)."
         ],
         ["Is it transitive? Triangle transitivity", (_isNil(h.transitivity) ? MISSING + " (no triad with three decided dyads)" : _fmtNum(h.transitivity, 3) + " (" + _fmtP(h.transitivity_p) + "; random ≈ " + _fmtNum(h.transitivity_null_mean, 3) + "; " + fmtInt(h.triads) + " triads)"),
-            "Share of fully known triads that are transitive rather than cyclic, rescaled so random = 0 and a perfect order = 1 (Shizuka & McDonald 2012); unbiased by the " + _fmtShare(h.unknown_share) + " of dyads that never interact."
+            "Share of fully known triads that are transitive rather than cyclic, rescaled so random = 0 and no cyclic triad = 1 (Shizuka & McDonald 2012); unbiased by the " + _fmtShare(h.unknown_share) + " of dyads that never interact."
         ],
         ["How strict is it? Rank consistency", _fmtShare(h.consistency) + " (" + _fmtP(h.consistency_p) + "; random ≈ " + _fmtShare(h.consistency_null_mean) + ")",
             "Share of dependence-weighted interactions flowing toward the higher-ranked side: 50% = no order, 100% = every pair's dependence runs entirely toward its higher-ranked side (mutual pairs pull it down even when the order is perfect)."

@@ -7,7 +7,7 @@ import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed
 var BASE_KEYS = ["fans", "messages_count", "in_deg", "out_deg"];
 var INFLUENCE_KEYS = { "pagerank": 1, "hits_hub": 1, "hits_authority": 1, "in_degree_centrality": 1, "out_degree_centrality": 1, "independent_amplifiers": 1, "effective_amplifiers": 1, "h_degree": 1 };
 var STRUCTURAL_KEYS = { "burt_constraint": 1, "within_module_z": 1, "participation": 1, "participation_weighted": 1, "inside_share": 1, "inside_share_expected": 1, "inside_share_q": 1, "role_stability": 1, "role_leave_one_out": 1, "reciprocity": 1, "david_score": 1 };
-var CONTENT_KEYS = { "content_originality": 1, "visual_originality": 1, "amplification_factor": 1, "diffusion_lag": 1 };
+var CONTENT_KEYS = { "content_originality": 1, "visual_originality": 1, "amplification_factor": 1, "diffusion_lag": 1, "uptake_lag": 1, "uptake_forwards": 1 };
 var LINK_KEYS = { "link_share": 1, "distinct_sites": 1, "platform_diversity": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1 };
 // Columns named as shares: written as percentages, like every share of the export pages.
 var SHARE_KEYS = { "link_share": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1, "inside_share": 1, "inside_share_expected": 1 };
@@ -49,6 +49,8 @@ var COL_TOOLTIPS = {
     "mainstream_share": "Mainstream link share: share of the channel's links pointing to mainstream platforms — its exposure to mainstream moderation; a lower bound while sites stay uncategorised",
     "alternative_share": "Alternative link share: share of the channel's links pointing to alternative platforms; a lower bound while sites stay uncategorised",
     "diffusion_lag": "Diffusion lag (median hours): typical delay between original post and this channel's forward — median, not mean, because forwarding lags are heavy-tailed. Low → early adopter, high → late amplifier; no value for channels with no dated forwards.",
+    "uptake_lag": "Uptake lag (median hours): typical delay between a post of this channel and the other channels' forwards of it — median, not mean, because the lags are heavy-tailed. Low → its posts are taken up at once; without a window, high → its old posts keep circulating. Each post is followed for the window in the column's name; no value for a channel none of whose posts was forwarded.",
+    "uptake_forwards": "Forwards timed: how many forwards the uptake lag of the same window is the median of. Under about ten, read the lag as one or two observations, not as a habit of the channel's readers.",
     "sbm_confidence": "Assignment confidence (0–1): share of the block model's sampled fits that put the channel in the reported block; low → the channel's structural role is ambiguous",
     "assignment_stability": "Assignment stability (0–1): share of the method's other seeded fits that put the channel in the community reported for it; 1 → every fit agrees, below 0.75 → the method does not settle where the channel belongs. No value for a channel without a tie",
     "environment_depth": "Environment depth: citation steps from the studied channels — 0 for a studied channel, k for a channel of their environment reached k steps out, 1 for a channel that is only cited",
@@ -61,7 +63,7 @@ var COL_TOOLTIPS = {
 // base wins; these are the numeric measure keys that can carry a suffix. "sbm_confidence" and
 // "assignment_stability" are not measures — they are companion columns of a community column — but
 // their suffixed keys canonicalise the same way for tooltip lookup.)
-var PARAM_BASE_KEYS = ["within_module_z", "participation_weighted", "participation", "inside_share_expected", "inside_share_q", "inside_share", "role_stability", "role_leave_one_out", "diffusion_lag", "sbm_confidence", "assignment_stability"]
+var PARAM_BASE_KEYS = ["within_module_z", "participation_weighted", "participation", "inside_share_expected", "inside_share_q", "inside_share", "role_stability", "role_leave_one_out", "diffusion_lag", "uptake_lag", "uptake_forwards", "sbm_confidence", "assignment_stability"]
     .sort(function(a, b) { return b.length - a.length; });
 
 function canonicalKey(key) {

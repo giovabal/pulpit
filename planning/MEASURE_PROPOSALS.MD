@@ -5,10 +5,10 @@ measure must be a function of observed citation dyads incident to the node, its 
 attributes, and dyad timestamps — no path or walk aggregation beyond one step, with
 Burt-constraint-style ego locality (ties among a node's own neighbours) as the outer limit.
 
-**TL;DR recommendation.** Build **Uptake lag** (the origin-side mirror of `DIFFUSIONLAG`),
-plus two cheap imports and one pilot-grade idea. Rejections and reasons at the end. The
-independent amplifiers and the h-degree proposed here shipped in 0.32 (`INDEPENDENTAMPLIFIERS`,
-`HDEGREE`; docs/network-measures.md).
+**TL;DR.** Three of the proposals shipped in 0.32: the independent amplifiers, the h-degree
+(`INDEPENDENTAMPLIFIERS`, `HDEGREE`) and the uptake lag (`UPTAKELAG`, the origin-side mirror of
+`DIFFUSIONLAG`; docs/network-measures.md). Left: two cheap imports and one pilot-grade idea. Rejections and
+reasons at the end.
 
 ## 1. What "relevance" means when nobody leads
 
@@ -26,8 +26,9 @@ cells*. That decomposes into distinct axes:
 The current battery covers recursive status (`PAGERANK`/`HITSHUB`/`HITSAUTH`), volume
 (strength, `AMPLIFICATION`), cross-community evenness (`MODULEROLE` participation),
 adopter-side timing (`DIFFUSIONLAG`), dependence (5: satellites, two-sided dependence —
-docs/dominance.md), independent breadth (1: `INDEPENDENTAMPLIFIERS`) and sustained uptake
-(2: `HDEGREE`) — but not (3) origin-side, and (4) only partially.
+docs/dominance.md), independent breadth (1: `INDEPENDENTAMPLIFIERS`), sustained uptake
+(2: `HDEGREE`) and origin-side timing (3: `UPTAKELAG`) — and (4) only partially: the inside share of
+`MODULEROLE` on a label-group basis counts neighbours of both directions together.
 
 ## 2. Existing measures worth importing
 
@@ -52,25 +53,12 @@ post-organizational curation. On a `LABELGROUP` basis this directly quantifies
 
 ## 3. New proposals (adversarially vetted)
 
-### 3.1 Uptake lag — `UPTAKELAG(window=…)`
+### 3.1 Uptake lag — shipped in 0.32
 
-**Definition.** The origin-side mirror of `DIFFUSIONLAG`: median hours from a channel's
-original post to in-target forwards of it, attributing each forward event to the *origin*
-channel instead of the forwarder.
-
-**Substantive fit.** Low = agenda-setter — the milieu metabolises your content fast. With
-`window=0` (disabled) the high tail identifies **archive/library nodes** — channels whose
-old content keeps circulating (the "librarian" role; conceptual kin of
-sleeping-beauty papers, Ke et al. 2015) — a real and analytically important far-right role
-that every burst-style metric misses.
-
-**Implementation.** Reuses `DIFFUSIONLAG`'s machinery, window semantics, and null
-convention wholesale. Forwards only (references carry no origin-message date), like
-`DIFFUSIONLAG`.
-
-**Weakness `DIFFUSIONLAG` does not share as acutely.** Right-censoring — posts near the
-export cutoff can only exhibit short lags, so the median should count only forwards of
-origins posted at least `window` before the analysis end.
+`UPTAKELAG(window=…)`, with the number of forwards behind each value. The right-censoring this note warned
+of is handled on both sides: with a window, only the posts that have had the whole window inside the analysis
+count. On a real corpus the lag needed more than ten forwards to say something of a channel, and its rank
+correlation with the diffusion lag was 0.39 (`validation/uptake_lag_split_half.py`).
 
 ### 3.2 Amplification burstiness (pilot only)
 
@@ -93,15 +81,13 @@ committing it to the battery.
 
 ## 5. Fit with the battery
 
-All proposals slot into the existing token grammar: `UPTAKELAG(window=…)` repeatable like
-`DIFFUSIONLAG`, the imports parameter-free (the external-uptake share takes a `basis` like
+The proposals left slot into the existing token grammar: the imports parameter-free (the external-uptake share takes a `basis` like
 `MODULEROLE`). Null conventions follow the Burt/reciprocity precedent (null when no
 amplifiers). Dead leaves score legitimately on all in-side measures (they are cited; their
 own citations stay out of scope, consistent with the `RECIPROCITY` convention). Each measure
 has an out-side dual, but relevance is audience-side — skip the duals for now.
 
-**Suggested build order.** `UPTAKELAG` first (touches the message-query layer); the two
-imports after it.
+**Suggested build order.** The external-uptake share first (it closes axis 4), then knn.
 
 ## References
 

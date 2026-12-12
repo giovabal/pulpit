@@ -27,7 +27,7 @@ The measures in this list are established, well-validated instruments — on dat
 | Not computed | What it assumes about the ties | Why that does not hold here |
 | :--- | :--- | :--- |
 | **Betweenness centrality** (and its flow, current-flow, and load variants) | Traffic transits *through* intermediaries along paths, so standing between others confers importance | A forward is attributed to the origin, never to a relay: nothing observable transits through anyone. Borgatti (2005) names the mismatch — betweenness models flow that moves by *transfer*, while forwarding replicates by *copying*. |
-| **Closeness / harmonic centrality** | Short path distance means reaching, or being reached, sooner | Multi-hop distances in an attribution graph correspond to no observed propagation: a channel two steps away never received anything *through* the channel between them. |
+| **Closeness / harmonic centrality** | Short path distance means reaching, or being reached, sooner | Multi-hop distances in an attribution graph correspond to no observed propagation: a channel two steps away never received anything *through* the channel between them. (Borgatti 2005 counts closeness as fitting what spreads by copying to every contact at once; that still supposes something passing from neighbour to neighbour, which a forward does not record. The verdict here is Pulpit's own.) |
 | **Gould–Fernandez brokerage census** | Every A→B→C two-path is a transaction that B relays | Formally a constrained 2-betweenness (Borgatti & Everett 2006), so it inherits the transfer assumption. The positional *concept* survives in the [vacancy analysis](vacancy-analysis.md)'s **brokerage overlap**, which claims position, not mediation. |
 | **Eigenvector and Katz centrality** | Recursive prestige — sound for this graph, like PageRank | Excluded for redundancy and stability rather than semantics: on sparse directed graphs eigenvector centrality concentrates on the strongly connected core and zeroes much of the network, and Katz's attenuation α must be re-tuned per export (Bonacich 1987). PageRank covers the same prestige family with neither pathology. The *negative-β* (power) end of the family was trialled and dropped: on citation graphs it is empirically redundant with in-strength (rank correlation ≈ 1 under the default weights), and at strong β its alternating higher-order terms reward being cited by promiscuous amplifiers — the exchange-theory logic of exclusive partners does not transfer to non-rival forwards. Dominance is read from the dyads instead: see [Dominance analysis](dominance.md). |
 | **k-shell / coreness as a "super-spreader" score** | Deep-core nodes seed the largest cascades (Kitsak *et al.* 2010) | The spreader claim presupposes a transmission process — and falters even on genuine transmission networks when core-like groups are present (Liu, Tang & Zhou 2015). The decomposition itself, read as *structure*, remains available as the [K-core community strategy](community-detection.md#k-core). |
@@ -39,8 +39,8 @@ One nuance keeps the boundary honest in the other direction. A few *network-leve
 
 **References:**
 - Bonacich, P. (1987) "Power and centrality: A family of measures." *American Journal of Sociology* 92(5):1170–1182. [doi:10.1086/228631](https://doi.org/10.1086/228631) — the β-attenuation family containing eigenvector and Katz prestige, and its parameter dependence.
-- Borgatti, S.P. (2005) "Centrality and network flow." *Social Networks* 27(1):55–71. [doi:10.1016/j.socnet.2004.11.008](https://doi.org/10.1016/j.socnet.2004.11.008) — betweenness assumes traffic that *moves/transfers* along geodesics, and is "completely inappropriate" as an index for infection or information that *diffuses by copying*.
-- Borgatti, S.P. & Everett, M.G. (2006) "A graph-theoretic perspective on centrality." *Social Networks* 28(4):466–484. [doi:10.1016/j.socnet.2005.11.005](https://doi.org/10.1016/j.socnet.2005.11.005) — "Gould and Fernandez (1989) develop brokerage measures that are specific variants of 2-betweenness measures."
+- Borgatti, S.P. (2005) "Centrality and network flow." *Social Networks* 27(1):55–71. [doi:10.1016/j.socnet.2004.11.008](https://doi.org/10.1016/j.socnet.2004.11.008) — Freeman's betweenness assumes traffic that *moves or transfers* from node to node along shortest paths, so that "it would seem completely inappropriate to use Freeman's centrality measure as an index of the importance of a given node for the spread of infections or the movement of information" (p. 61).
+- Borgatti, S.P. & Everett, M.G. (2006) "A graph-theoretic perspective on centrality." *Social Networks* 28(4):466–484. [doi:10.1016/j.socnet.2005.11.005](https://doi.org/10.1016/j.socnet.2005.11.005) — "Similarly, Gould and Fernandez (1989) develop brokerage measures that are specific variants of 2-betweenness measures" (p. 474).
 - Goel, S., Anderson, A., Hofman, J. & Watts, D.J. (2016) "The structural virality of online diffusion." *Management Science* 62(1):180–196. [doi:10.1287/mnsc.2015.2158](https://doi.org/10.1287/mnsc.2015.2158) — virality as depth-versus-breadth of the reconstructed diffusion tree.
 - Kitsak, M. *et al.* (2010) "Identification of influential spreaders in complex networks." *Nature Physics* 6:888–893. [doi:10.1038/nphys1746](https://doi.org/10.1038/nphys1746) — the core-equals-spreader claim the k-shell row refers to.
 - Bakenova, K., Kuznetsov, O. *et al.* (2026) "Delay-driven information diffusion in Telegram: modeling, empirical analysis, and the limits of competition." *Big Data and Cognitive Computing* 10(1):30. [doi:10.3390/bdcc10010030](https://doi.org/10.3390/bdcc10010030) — 5,000+ Pushshift cascades form perfect depth-1 stars (zero multi-hop propagation), an API-forced property of forward attribution, vs. Twitter chains of depth 5+.
@@ -67,6 +67,7 @@ One nuance keeps the boundary honest in the other direction. A few *network-leve
 | Content originality | `CONTENTORIGINALITY` | Which channels produce original content vs. redistribute others'? |
 | Visual originality | `VISUALORIGINALITY` | Which channels post their own pictures, and which re-post images first seen elsewhere? |
 | Diffusion lag | `DIFFUSIONLAG` | When this channel forwards a narrative, is it an early adopter or a late amplifier? |
+| Uptake lag | `UPTAKELAG` | How long do the other channels take to forward this channel's posts: at once, or long after? Emits the lag and the number of forwards it rests on. |
 
 For the familiar measures deliberately *not* in this table — betweenness and its relatives — see [Measures deliberately not computed](#measures-deliberately-not-computed) above; for how the columns are meant to be read together, see [Reading the battery as a whole](#reading-the-battery-as-a-whole) at the end.
 
@@ -370,6 +371,33 @@ Diffusion lag is the median number of hours between when a piece of content is f
 
 ---
 
+## Uptake lag
+
+*The median time the other channels wait before forwarding a channel's post — whose content the network takes up at once, and whose old posts keep circulating.*
+
+Uptake lag is the [diffusion lag](#diffusion-lag) read from the other side. Every forward has one lag, the hours between the original post and the forward. The diffusion lag credits it to the channel that forwarded; the uptake lag credits it to the channel that wrote the post, and is the median over the forwards the other channels of the graph made of its posts — the forwards the [amplification factor](#amplification-factor) counts. A low value marks a channel whose posts are taken up at once. It comes with **Forwards timed**, the number of forwards the median is taken over, and is empty for a channel none of whose posts was forwarded with a date.
+
+**Which posts are read.** With a window (`UPTAKELAG(window=30)`, the default; a bare `UPTAKELAG` takes `--diffusion-window`) each post is followed for that many days, and only the posts that have had their whole window count: those made inside the analysis dates and at least the window before they end — at `--enddate`, or on the last day with an analysed message when that comes first. A post of the last days could only show short lags, and one made before the start date only long ones; both are left out, so every post is followed for the same time whatever the channel's history. The run log and `PARAMETERS.md` say which posts were followed (*posts made up to 2024-12-01, each followed for 30 days*). A window as long as the dates leaves no post to follow: the log says so and the column is empty, so with a monthly timeline ask for a shorter one (`UPTAKELAG(window=7)`). With `window=0` every dated forward made inside the dates counts, whatever the age of the post: nothing is corrected then, and a high value marks a channel whose old posts keep being forwarded.
+
+**References:**
+- Schubert, A. & Glänzel, W. (1986) "Mean response time — a new indicator of journal citation speed with application to physics journals." *Czechoslovak Journal of Physics B* 36(1):121–125. [doi:10.1007/BF01599743](https://doi.org/10.1007/BF01599743) — a speed indicator credited to the cited side: the time between a paper's publication and its first citation, averaged over a journal's papers. The uptake lag takes every forward, not the first.
+- Glänzel, W. (2004) "Towards a model for diachronous and synchronous citation analyses." *Scientometrics* 60(3):511–522. [doi:10.1023/B:SCIE.0000034391.06240.2a](https://doi.org/10.1023/B:SCIE.0000034391.06240.2a) — following a given set of publications forward in time (diachronous) against looking back from the citing side (synchronous): the lag with a window is the first, the lag without one the second.
+- Ke, Q., Ferrara, E., Radicchi, F. & Flammini, A. (2015) "Defining and identifying Sleeping Beauties in science." *PNAS* 112(24):7426–7431 — papers recognised only years after publication: what a high lag without a window points to, there measured paper by paper.
+
+**In practice:** the two lags answer different questions about the same forwards. The diffusion lag says how a channel behaves as a reader; the uptake lag says how it is read. A channel with a low uptake lag and many citers is where the network gets its news; one with a low lag and one or two citers usually has a relay, a channel set up to pass its posts on. On a real corpus a fifth of the timed forwards came within three minutes of the post and half within the hour: a lag of minutes is automation, not a reader's choice. Without a window, the high end picks out the channels the others use as an archive.
+
+**Example.** Two channels are each cited by about forty others. The first has an uptake lag of 0.4 hours over 900 forwards: whatever it posts is across the network within the half hour, the mark of a source the others follow live. The second has 31 hours over 250 forwards with the default window, and 400 with `window=0`: its posts are picked up the next day, and its older ones are still forwarded months later. On every count of citations they look alike; one sets the day's agenda, the other is a reference shelf.
+
+**Caveats:**
+- **A median over a few forwards is not a habit.** On a real corpus, two random halves of a channel's forwards ordered the channels alike at a rank correlation of 0.57 for the channels with ten forwards or fewer, 0.72 from eleven to fifty and 0.93 above fifty (`validation/uptake_lag_split_half.py` runs this again). Read a value resting on fewer than about ten forwards as an anecdote; sort by *Forwards timed* before comparing channels.
+- **It is no copy of a column the battery has.** On the same corpus its rank correlation with the diffusion lag was 0.39 (channels that forward fast tend to be forwarded fast) and with the number of channels citing −0.09.
+- **Forwards only.** A mention carries no date of what it mentions. Each forwarded message counts, so an album forwarded whole counts once per message, as in the amplification factor; a channel's forwards of its own posts do not count. With [near-copies as edges](configuration.md#near-copies-as-edges) or [image copies](image-copies.md) on, the copies other channels made of its posts count with their lag.
+- **The lag cannot tell** how soon the other channels saw a post from how fast they reacted to it, like the diffusion lag.
+- **It describes the readers, not the channel**, so it is not among the features of the behavioural-equivalence matrix. A channel out of target that the network forwards (a dead leaf) gets a value too: the date of its post travels in the forward.
+- The references above are precedents from citation analysis, on journals and papers; the median over every forward of a channel's posts, and the rule for which posts are followed, are Pulpit's own.
+
+---
+
 ## Visual originality
 
 *The share of a channel's picture posts whose images it shows first — documenting its own activity, or redistributing a shared visual stock?*
@@ -392,7 +420,7 @@ The prestige columns — in-degree, in-strength, PageRank, HITS authority, ampli
 2. **Curatorial activity** — out-degree, out-strength, HITS hub, (low) content originality
 3. **Tie structure** — Burt's constraint, local clustering, reciprocity
 4. **Community role** — within-module z, participation coefficient, inside share, module role
-5. **Temporal signature** — diffusion lag
+5. **Temporal signature** — diffusion lag (how fast the channel forwards), uptake lag (how fast it is forwarded)
 
 Treat the columns as five questions, not as one verdict per column. The measure-comparison scatter (drag two measures onto the axes) is the built-in tool for finding the informative disagreements.
 
@@ -414,7 +442,7 @@ Treat the columns as five questions, not as one verdict per column. The measure-
 | Weighted participation | Yes | Community attachments are summed edge weights |
 | Inside share, role stability, role kept with one neighbour less | No | Counted in distinct neighbours, like z and the participation coefficient |
 | Module role label | No | Binned from z and the unweighted participation coefficient (the basis partition itself may respond) |
-| Amplification, originality, lag | No | Computed from the message ledger, not the graph |
+| Amplification, originality, the two lags | No | Computed from the message ledger, not the graph |
 
 ### Self-citations and dead leaves
 

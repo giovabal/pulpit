@@ -167,6 +167,7 @@ Each channel receives a score for up to 12 measures. All can be used to size nod
 | :------ | :--------------- |
 | [Content originality](docs/network-measures.md#content-originality) | Producers vs. redistributors — 1 minus the fraction of forwarded messages |
 | [Diffusion lag](docs/network-measures.md#diffusion-lag) | Median hours between a forwarded message's original publication and this channel forwarding it — early adopter vs. late amplifier |
+| [Uptake lag](docs/network-measures.md#uptake-lag) | Median hours before the other channels forward this channel's posts — taken up at once vs. old posts that keep circulating |
 
 See [Network measures](docs/network-measures.md) for academic references and worked examples for each measure — and for the reasoning behind the familiar measures Pulpit deliberately leaves out ([betweenness and its relatives](docs/network-measures.md#measures-deliberately-not-computed)).
 

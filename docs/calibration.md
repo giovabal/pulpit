@@ -61,7 +61,7 @@ python manage.py calibrate --calibration "Spring corpus"    # check a saved cali
 | `--no-save` | Do not keep the result. |
 | `--json PATH` | Also write the result to a file. |
 
-**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges` (with `--near-copy-threshold`, `--near-copy-min-tokens`, `--near-copy-shingle-size`), `--image-copy-edges` (with `--image-copy-distance`), `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`.
+**Which network.** The checks read the network *as an analysis builds it*, so every option that shapes the graph has the name it has in `structural_analysis`: `--startdate`, `--enddate`, `--channel-types`, `--filter-labels`, `--edge-weight-strategy`, `--mentions`, `--self-references`, `--near-copy-edges` (with `--near-copy-threshold`, `--near-copy-min-tokens`, `--near-copy-shingle-size`), `--image-copy-edges` (with `--image-copy-distance`), `--draw-dead-leaves`, `--include-lost`, `--include-private`, `--environment-depth`, `--community-backbone-alpha`, `--robustness-alpha`, `--backbone-single-ties`, `--robustness-null-model`, `--robustness-null`, `--robustness-sample`. An option left out takes the Operations panel's default, or the export's with `--like-export`.
 
 On the page, *Network built as in* offers three choices:
 
@@ -248,7 +248,7 @@ If a test reads high and no parameter explains it, the random networks lose some
 - Maslov, S. & Sneppen, K. (2002) "Specificity and stability in topology of protein networks." *Science* 296(5569), 910–913. [doi:10.1126/science.1065103](https://doi.org/10.1126/science.1065103) — the degree-preserving swaps.
 - Squartini, T. & Garlaschelli, D. (2011) "Analytical maximum-likelihood method to detect patterns in real networks." *New Journal of Physics* 13, 083001. [doi:10.1088/1367-2630/13/8/083001](https://doi.org/10.1088/1367-2630/13/8/083001) — the reciprocal configuration model.
 - Guimerà, R., Sales-Pardo, M. & Amaral, L.A.N. (2004) "Modularity from fluctuations in random graphs and complex networks." *Physical Review E* 70, 025101. [doi:10.1103/PhysRevE.70.025101](https://doi.org/10.1103/PhysRevE.70.025101) — why a test of modularity needs random networks.
-- Hennig, C. (2007) "Cluster-wise assessment of cluster stability." *Computational Statistics & Data Analysis* 52(1), 258–271. [doi:10.1016/j.csda.2006.11.025](https://doi.org/10.1016/j.csda.2006.11.025) — stability of a cluster across repeated fits.
+- Hennig, C. (2007) "Cluster-wise assessment of cluster stability." *Computational Statistics & Data Analysis* 52(1), 258–271. [doi:10.1016/j.csda.2006.11.025](https://doi.org/10.1016/j.csda.2006.11.025) — stability of a cluster across resampled data sets; here, across seeded fits.
 - Hubert, L. & Arabie, P. (1985) "Comparing partitions." *Journal of Classification* 2, 193–218. [doi:10.1007/BF01908075](https://doi.org/10.1007/BF01908075) — the Adjusted Rand Index.
 
 ---

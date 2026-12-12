@@ -18,7 +18,7 @@ The **Scope** menu limits the page to one label's channels, as on the home page 
 
 ## Participation
 
-How unevenly the replies are spread over the accounts writing them. A comment section can look like a crowd while a few regulars write most of it: on the Facebook pages of German parties, a small set of *hyperactive* users wrote a large part of the comments and set what the discussion was about (Papakyriakopoulos et al. 2019, 2020).
+How unevenly the replies are spread over the accounts writing them. A comment section can look like a crowd while a few regulars write most of it: on the Facebook pages of German parties in 2016, the 5% of commenters flagged as *hyperactive* wrote a quarter of the comments, and commented on and liked other content than the rest (Papakyriakopoulos et al. 2019, 2020).
 
 | Figure | Definition |
 | :-- | :-- |
@@ -109,8 +109,8 @@ With no reply in scope the section is skipped with a warning. `PARAMETERS.md` li
 - Laakso, M. & Taagepera, R. (1979) "'Effective' number of parties." *Comparative Political Studies* 12(1):3–27.
 - Mukerjee, S., Majó-Vázquez, S. & González-Bailón, S. (2018) "Networks of audience overlap in the consumption of digital news." *Journal of Communication* 68(1):26–50.
 - Neal, Z. (2014) "The backbone of bipartite projections." *Social Networks* 39:84–97.
-- Papakyriakopoulos, O., Shahrezaye, M., Medina Serrano, J.C. & Hegelich, S. (2019) "Distorting political communication: the effect of hyperactive users in online social networks." *IEEE INFOCOM Workshops*.
-- Papakyriakopoulos, O., Medina Serrano, J.C. & Hegelich, S. (2020) "Political communication on social media: a tale of hyperactive users and bias in recommender systems." *Online Social Networks and Media* 15:100058.
+- Papakyriakopoulos, O., Shahrezaye, M., Medina Serrano, J.C. & Hegelich, S. (2019) "Distorting political communication: the effect of hyperactive users in online social networks." *IEEE INFOCOM Workshops*, 157–164. [doi:10.1109/INFCOMW.2019.8845094](https://doi.org/10.1109/INFCOMW.2019.8845094)
+- Papakyriakopoulos, O., Medina Serrano, J.C. & Hegelich, S. (2020) "Political communication on social media: a tale of hyperactive users and bias in recommender systems." *Online Social Networks and Media* 15:100058. [doi:10.1016/j.osnem.2019.100058](https://doi.org/10.1016/j.osnem.2019.100058)
 - Saracco, F., Di Clemente, R., Gabrielli, A. & Squartini, T. (2015) "Randomizing bipartite networks: the case of the World Trade Web." *Scientific Reports* 5:10595.
 - Schmidt, A.L. et al. (2017) "Anatomy of news consumption on Facebook." *PNAS* 114(12):3035–3039.
 - van Mierlo, T. (2014) "The 1% rule in four digital health social networks." *Journal of Medical Internet Research* 16(2):e33.

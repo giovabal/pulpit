@@ -445,7 +445,7 @@ Written whenever **Include near-copies as edges** (`--near-copy-edges`) is on, w
 | :----- | :------ |
 | `copy_channel`, `copy_channel_id`, `copy_message_id`, `copy_date` | The later post (the one read as a forward) and its channel |
 | `origin_channel`, `origin_channel_id`, `origin_message_id`, `origin_date` | The earliest in-scope post with near-identical text and its channel — the edge target |
-| `lag_hours` | `copy_date − origin_date` in hours (what Diffusion lag receives) |
+| `lag_hours` | `copy_date − origin_date` in hours (what the diffusion lag and the uptake lag receive) |
 | `similarity` | Jaccard resemblance of the two posts' word-shingle sets (≥ the threshold by construction) |
 | `copy_tokens`, `origin_tokens` | Normalised word counts of the two posts |
 | `cluster_size` | Number of in-scope posts near-identical to this one, transitively — a text shared by ten channels is more likely a common quotation or meme than a copy of one specific post |

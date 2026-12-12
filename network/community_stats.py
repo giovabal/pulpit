@@ -763,7 +763,7 @@ def _subgraph_metrics(
             modularity_contribution = round(l_c / m - MODULARITY_RESOLUTION * (k_c / (2 * m)) ** 2, 6)
     # ── E-I Index — Krackhardt & Stern (1988) ────────────────────────────────
     # (external_ties − internal_ties) / (external_ties + internal_ties)
-    # Range −1 (fully cohesive) to +1 (fully competitive/peripheral).
+    # Range −1 (every tie inside the group) to +1 (every tie leaving it).
     ei_denom = external_edges + internal_edges
     ei_index = round((external_edges - internal_edges) / ei_denom, 4) if ei_denom > 0 else None
 

@@ -27,6 +27,7 @@ VALID_MEASURES: frozenset[str] = frozenset(
         "CONTENTORIGINALITY",
         "VISUALORIGINALITY",
         "DIFFUSIONLAG",
+        "UPTAKELAG",
         "LOCALCLUSTERING",
         "MODULEROLE",
     }
@@ -39,7 +40,8 @@ ALL_MEASURES: list[str] = sorted(VALID_MEASURES)
 # meaningful. Excludes audience/activity attributes (fans, messages_count), local
 # coefficients (burt_constraint, local_clustering, reciprocity), the within-module
 # role scores (within_module_z, participation — no star-based maximum), and
-# behavioural metrics (amplification_factor, content_originality, visual_originality, diffusion_lag). The weighted in/out
+# behavioural metrics (amplification_factor, content_originality, visual_originality, diffusion_lag, uptake_lag). The
+# weighted in/out
 # *strength* columns (in_deg, out_deg) are also excluded: strength has no
 # star-based theoretical maximum. The unweighted, normalised
 # in_degree_centrality / out_degree_centrality, whose maximum is a star's, get
@@ -57,7 +59,8 @@ CENTRALITY_MEASURE_KEYS: frozenset[str] = frozenset(
 
 # Node-attribute keys that describe how a channel *behaves* (originate vs amplify,
 # fast vs slow, narrow vs wide) plus its audience/activity volume — the feature set
-# for the behavioural-equivalence matrix. Each is included only when actually computed.
+# for the behavioural-equivalence matrix. Each is included only when actually computed. The uptake lag is not
+# one of them: it times what the other channels do with a channel's posts, not what the channel does.
 BEHAVIOURAL_MEASURE_KEYS: frozenset[str] = frozenset(
     {
         "amplification_factor",
@@ -161,6 +164,21 @@ PARAMETERISED_MEASURES: dict[str, MeasureSpec] = {
         ),
         primary_keys=("diffusion_lag",),
     ),
+    "UPTAKELAG": MeasureSpec(
+        "UPTAKELAG",
+        "Uptake Lag",
+        params=(
+            MeasureParam(
+                "window",
+                "int",
+                30,
+                minimum=0,
+                label="Window (days)",
+                help="Days a post is followed for; 0 follows every post without limit.",
+            ),
+        ),
+        primary_keys=("uptake_lag", "uptake_forwards"),
+    ),
     "MODULEROLE": MeasureSpec(
         "MODULEROLE",
         "Module Role",
@@ -212,7 +230,7 @@ def parse_measures(
 
     ``ALL`` expands to every measure with default parameters. ``defaults`` supplies per-measure
     parameter overrides for omitted values (the command passes the global ``--diffusion-window``
-    so a bare ``DIFFUSIONLAG`` uses it).
+    so a bare ``DIFFUSIONLAG`` or ``UPTAKELAG`` uses it).
 
     Raises ``ValueError`` on an unknown measure, an unknown/ill-typed/out-of-range parameter,
     parameters on a drop-once measure, a repeated drop-once measure, or two instances of the same

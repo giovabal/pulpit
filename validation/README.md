@@ -1,6 +1,6 @@
 # Validation
 
-The simulations behind figures the documentation quotes. Each can be run again to obtain the figure, or to
+The simulations and measurements behind figures the documentation quotes. Each can be run again to obtain the figure, or to
 see what it becomes after a change to the test it concerns. They are records more than tools: nothing in
 Pulpit calls them, and the test suite does not run them.
 
@@ -9,6 +9,7 @@ Pulpit calls them, and the test suite does not run them.
 | `dominance_link_null.py` | How often the dominance analysis validates a link on networks without any preference: 26–85% when the correction runs over the tested links alone, about 1% over every pair of a citing and a cited channel, as Pulpit does. Ten planted preferences are all found. | [Dominance § Validation](../docs/dominance.md) | synthetic | 3 min |
 | `event_placebo_null.py` | How often the placebo test flags an event on pure noise: about half the time for an event near the end of the data ranked against full-window placebos, about one in twenty with placebos cut as the event is; and 10–14% on two years of weeks for an event with its whole window in the data, about 6% from three and a half years. | [Event impact § Inference](../docs/event-impact.md#inference) | synthetic | 6 min |
 | `vacancy_q_null.py` | How often a vacancy shows a candidate at q < 0.05 when its channels forward at random: 13–38% when the correction runs over the candidates kept, about 1% over every channel that could have been one, as Pulpit does. | [Vacancy analysis § Statistical calibration](../docs/vacancy-analysis.md#statistical-calibration) | synthetic | < 1 min |
+| `uptake_lag_split_half.py` | How many forwards an uptake lag needs before it says something of the channel: two random halves of a channel's forwards order the channels alike at 0.57 with ten forwards or fewer, 0.72 from eleven to fifty, 0.93 above. Also the share of forwards made within minutes of the post, and how far the lag follows the diffusion lag and the number of citers. | [Network measures § Uptake lag](../docs/network-measures.md#uptake-lag) | the project's corpus, read-only | seconds |
 | `vacancy_planted_successor.py` | When a vacancy has enough data: how often a successor planted by construction is found, by the number of orphaned amplifiers and by the days observed after the closure. The source of the two thresholds, 10 orphans and 2 months. | [Vacancy analysis § When the data are enough](../docs/vacancy-analysis.md#when-the-data-are-enough) | the project's corpus, read-only | 1–2 min |
 
 Run them from the repository root, with the project's interpreter:
@@ -26,10 +27,10 @@ Three things to know:
 - **They call the analysis' own functions**, some of them internal (`_fit_at`, `_bh_adjust`, …), so that what
   is simulated is what Pulpit computes. A refactoring that renames one breaks the script that uses it: fix the
   call, and run the script again to check that the figure still stands.
-- **`vacancy_planted_successor.py` reads the database**: the forwards between channels, as ids and dates, and
-  nothing else; it writes nothing to it. Its thresholds are those of the corpus it is run on. On another
-  corpus, or after much more crawling, run it again: if the chance of finding the successor passes one half at
-  another number of orphans, `MIN_ORPHANED_AMPLIFIERS` and `MIN_MONTHS_OBSERVED` in
+- **`vacancy_planted_successor.py` and `uptake_lag_split_half.py` read the database**: the forwards between
+  channels, as ids and dates, and nothing else; they write nothing to it. Their figures are those of the
+  corpus they are run on. On another corpus, or after much more crawling, run them again: if the chance of
+  finding the planted successor passes one half at another number of orphans, `MIN_ORPHANED_AMPLIFIERS` and `MIN_MONTHS_OBSERVED` in
   `network/vacancy_analysis.py` are the two values to revisit.
 - **The figures vary a little from run to run** with `--runs`; the seeds are fixed, so the same command gives
   the same output.

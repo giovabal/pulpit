@@ -399,7 +399,7 @@ Setting `--community-backbone-alpha 0.05` (0 = off, the default; the Operations 
 - **Everything else stays on the full graph** — measures, layout, node/edge counts, tables, exports. The backbone is a lens for detection, not a modified dataset.
 - Reported **modularity** for the detected partitions is computed against the backbone they were optimised on (the community table's preamble says so when the flag was used); all other per-community metrics keep describing the full graph.
 
-The same filter, with the same α convention, already powers the [robustness analysis](robustness-analysis.md)'s attack backbone — this flag brings it to the detection stage. The precedent for backboning *before* community detection on Telegram forwarding networks is Zehring & Domahidi (2023), who filtered at α = 0.05 before running community detection on the German corona-protest network.
+The same filter, with the same α convention, already powers the [robustness analysis](robustness-analysis.md)'s attack backbone — this flag brings it to the detection stage. The precedent for backboning *before* community detection on Telegram forwarding networks is Zehring & Domahidi (2023), who kept the ties passing the disparity filter at α = 0.05 (10.9% of them), as a binary network, before running Infomap on the German corona-protest network. Pulpit keeps the weights of the ties that pass.
 
 **References:**
 - Serrano, M.Á., Boguñá, M. & Vespignani, A. (2009) "Extracting the multiscale backbone of complex weighted networks." *PNAS* 106(16), 6483–6488. [doi:10.1073/pnas.0808904106](https://doi.org/10.1073/pnas.0808904106) — the disparity filter.

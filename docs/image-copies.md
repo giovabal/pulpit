@@ -44,7 +44,7 @@ Each copy is one citation event copier → origin, counted under its own type (a
 | Edges | a new raw count `weight_image_copies` beside `weight_forwards`, `weight_mentions`, `weight_copies`; every edge-weight strategy counts it, and the copying post joins the citing-message denominator of `PARTIAL_REFERENCES` unless it already cites (a mention, a text near-copy, in any message of the post: an album's caption and its first picture are often two messages) |
 | Amplification | a copy received counts as a forward received |
 | Content originality | a copy made counts as a non-original message (once per post, even when its text is a near-copy too) |
-| Diffusion lag | a cross-channel copy contributes its lag (copy date − origin date) |
+| Diffusion lag, uptake lag | a cross-channel copy contributes its lag (copy date − origin date): to the copier's diffusion lag, to the origin's uptake lag |
 | Dominance, MRQAP, label mixing, dyadic export | follow the raw counts; `dyads/events.csv` lists each copy with type `image_copy` |
 | Audit | `data/image_copies.csv` (and per timeline period): both posts, channels, dates, lag, distance, image-cluster size, self-copy flag |
 

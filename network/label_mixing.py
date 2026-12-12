@@ -4,7 +4,8 @@ For every *partition* label group (Nation, Continent, …) the analyst's labels 
 citation ties between the channels that carry them, and every p-value comes from one null: **label
 permutation** — the labels are shuffled over the labelled channels while the graph stays fixed (the
 node-label permutation of the quadratic assignment procedure; Hubert & Schultz 1976; Krackhardt 1988;
-the test Krackhardt & Stern 1988 propose for the E-I index). Group sizes and the whole tie structure
+also the permutation test UCINET runs on the E-I index, which Krackhardt & Stern 1988 define without a test
+or an expected value). Group sizes and the whole tie structure
 are preserved, so every citation of a channel moves with it, and the test asks only whether *which
 label a channel carries* predicts whom it cites.
 
@@ -141,7 +142,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Every homophily p and q compares the data with these permutations, and so do the z and the "
         "expected value of assortativity and of the E-I index. The expected flows do not: see the random graphs.",
         source=f"{_SOURCE}: NULL_RULE",
-        note="Hubert & Schultz (1976); Krackhardt (1988); Krackhardt & Stern (1988).",
+        note="Hubert & Schultz (1976); Krackhardt (1988). The E-I index is Krackhardt & Stern's (1988), who give "
+        "it no test: this permutation is the one UCINET runs on it (Hanneman & Riddle 2005).",
     ),
     FixedParameter(
         name="Label flows: random graphs",

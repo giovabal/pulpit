@@ -3,6 +3,7 @@ import statistics
 from typing import Any
 
 from django.db.models import F, Q
+from django.utils import timezone
 
 from network.measures._base import (
     channel_pks_from_graph_data,
@@ -11,7 +12,7 @@ from network.measures._base import (
 )
 from network.near_copies import forward_header_q
 from network.parameters import FixedParameter
-from network.utils import GraphData, channel_cutoff_q, make_date_q
+from network.utils import MESSAGE_SPAN_KEY, GraphData, channel_cutoff_q, make_date_q
 from webapp.models import Message
 
 import networkx as nx
@@ -20,17 +21,47 @@ import networkx as nx
 AMPLIFICATION_DECIMALS = 4
 #: Decimal places content originality is reported to.
 CONTENT_ORIGINALITY_DECIMALS = 4
-#: Forward (or near-copy) lags below this many hours — a forward dated before its original — are discarded.
+#: Forward (or near-copy) lags below this many hours — a forward dated before its original — are discarded,
+#: by the diffusion lag and by the uptake lag.
 DIFFUSION_LAG_MIN_HOURS = 0
-#: Decimal places the diffusion lag (hours) is reported to.
+#: Decimal places the diffusion lag and the uptake lag (hours) are reported to.
 DIFFUSION_LAG_DECIMALS = 1
+#: The posts the uptake lag reads when it has a window: the ones whose whole window is inside the analysis.
+UPTAKE_COHORT_RULE = "posts made inside the analysis dates, at least the window before their last day"
 #: Decimal places visual originality is reported to.
 VISUAL_ORIGINALITY_DECIMALS = 4
 
 _SOURCE = "network/measures/_content.py"
 
-#: The values fixed in this module that shape the content measures (``PARAMETERS.md``). The diffusion
-#: reaction window is a run option (``DIFFUSIONLAG(window=…)`` / ``--diffusion-window``), not listed here.
+
+def _lag_parameters() -> tuple[FixedParameter, ...]:
+    """The two settings the diffusion lag and the uptake lag share, once per measure."""
+    return tuple(
+        parameter
+        for token in ("DIFFUSIONLAG", "UPTAKELAG")
+        for parameter in (
+            FixedParameter(
+                name="Minimum lag (hours)",
+                value=DIFFUSION_LAG_MIN_HOURS,
+                scope=f"measure:{token}",
+                affects="Forwards and near-copies whose lag from the original post is below this are left out of "
+                "the median, so a forward dated before its original never counts.",
+                source=f"{_SOURCE}: DIFFUSION_LAG_MIN_HOURS",
+            ),
+            FixedParameter(
+                name="Lag decimals",
+                value=DIFFUSION_LAG_DECIMALS,
+                scope=f"measure:{token}",
+                affects="Decimal places the median lag in hours is reported to; channels equal at this precision tie.",
+                source=f"{_SOURCE}: DIFFUSION_LAG_DECIMALS",
+            ),
+        )
+    )
+
+
+#: The values fixed in this module that shape the content measures (``PARAMETERS.md``). The reaction
+#: window of the two lags is a run option (``DIFFUSIONLAG(window=…)`` / ``UPTAKELAG(window=…)`` /
+#: ``--diffusion-window``), not listed here.
 FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
     FixedParameter(
         name="Amplification factor decimals",
@@ -46,20 +77,16 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Decimal places content originality is reported to; channels equal at this precision tie.",
         source=f"{_SOURCE}: CONTENT_ORIGINALITY_DECIMALS",
     ),
+    *_lag_parameters(),
     FixedParameter(
-        name="Minimum diffusion lag (hours)",
-        value=DIFFUSION_LAG_MIN_HOURS,
-        scope="measure:DIFFUSIONLAG",
-        affects="Forwards and near-copies whose lag from the original post is below this are left out of the "
-        "median, so a forward dated before its original never counts.",
-        source=f"{_SOURCE}: DIFFUSION_LAG_MIN_HOURS",
-    ),
-    FixedParameter(
-        name="Diffusion lag decimals",
-        value=DIFFUSION_LAG_DECIMALS,
-        scope="measure:DIFFUSIONLAG",
-        affects="Decimal places the median lag in hours is reported to; channels equal at this precision tie.",
-        source=f"{_SOURCE}: DIFFUSION_LAG_DECIMALS",
+        name="Posts read by the uptake lag",
+        value=UPTAKE_COHORT_RULE,
+        scope="measure:UPTAKELAG",
+        affects="With a window, a post made in the last days of the analysis has not had its whole window yet and "
+        "could only show short lags, and one made before the analysis dates could only show long ones: both are "
+        "left out, so every post counted is followed for the whole window. Without a window (0) every dated "
+        "forward made inside the analysis dates counts, whatever the age of the post.",
+        source=f"{_SOURCE}: UPTAKE_COHORT_RULE",
     ),
     FixedParameter(
         name="Visual originality decimals",
@@ -241,6 +268,131 @@ def apply_diffusion_lag(
         node[key] = lag_dict.get(entry["channel"].pk)
 
     return [(key, "Diffusion lag (h)")]
+
+
+def uptake_cohort(
+    graph: nx.DiGraph,
+    start_date: datetime.date | None,
+    end_date: datetime.date | None,
+    window_days: int,
+) -> tuple[datetime.datetime | None, datetime.datetime | None]:
+    """The posts the uptake lag follows, as ``(from, until)`` moments on the post's own date, ``None`` = open.
+
+    With a window, a post counts when its whole window lies inside the analysis (``UPTAKE_COHORT_RULE``): it
+    was made on or after ``start_date`` and at least ``window_days`` before the analysis stops — the end of
+    ``end_date``, or of the last day with an analysed message when that comes first (``graph.graph["message_span"]``:
+    nothing is known of what happened after it). Without a window there is nothing to wait for: ``(None, None)``.
+    """
+    if window_days <= 0:
+        return None, None
+    span = graph.graph.get(MESSAGE_SPAN_KEY)
+    last_day = datetime.date.fromisoformat(span[1]) if span else None
+    if end_date is not None and (last_day is None or end_date < last_day):
+        last_day = end_date
+    first = _local_midnight(start_date) if start_date is not None else None
+    if last_day is None:
+        return first, None
+    stops = _local_midnight(last_day + datetime.timedelta(days=1))
+    return first, stops - datetime.timedelta(days=window_days)
+
+
+def _local_midnight(day: datetime.date) -> datetime.datetime:
+    return timezone.make_aware(datetime.datetime.combine(day, datetime.time.min))
+
+
+def uptake_lags(
+    graph: nx.DiGraph,
+    channel_pks: list[int],
+    start_date: datetime.date | None = None,
+    end_date: datetime.date | None = None,
+    window_days: int = 30,
+    environment_depth: int | None = None,
+) -> dict[int, list[float]]:
+    """The lags the uptake lag is the median of, in hours, per channel that wrote the posts: forward date −
+    post date, for the forwards the amplification factor counts (made by a channel of ``channel_pks``, of a
+    post of another one, inside the dates and the forwarder's in-target periods) and, with near-copy or
+    image-copy edges on, for the copies other channels made of its posts.
+
+    With a window only the posts of :func:`uptake_cohort` count, and only their forwards within the window:
+    every post counted is followed for the same number of days.
+    """
+    first, until = uptake_cohort(graph, start_date, end_date, window_days)
+    window_h = window_days * 24 if window_days > 0 else None
+
+    def counted(posted: datetime.datetime, lag_h: float) -> bool:
+        if lag_h < DIFFUSION_LAG_MIN_HOURS or (window_h is not None and lag_h > window_h):
+            return False
+        return (first is None or posted >= first) and (until is None or posted <= until)
+
+    # ~Q(channel=forwarded_from): a channel forwarding its own posts is not taken up by anyone.
+    fwd_q = (
+        Q(forwarded_from_id__in=channel_pks, channel_id__in=channel_pks)
+        & ~Q(channel_id=F("forwarded_from_id"))
+        & Q(fwd_from_date__isnull=False)
+        & Q(date__isnull=False)
+        & make_date_q(start_date, end_date)
+        & channel_cutoff_q(environment_depth=environment_depth)
+    )
+    lags: dict[int, list[float]] = {}
+    for row in Message.objects.alive().filter(fwd_q).values("forwarded_from_id", "date", "fwd_from_date").iterator():
+        lag_h = (row["date"] - row["fwd_from_date"]).total_seconds() / 3600
+        if counted(row["fwd_from_date"], lag_h):
+            lags.setdefault(row["forwarded_from_id"], []).append(lag_h)
+    channel_pk_set = set(channel_pks)
+    for link in _copy_links(graph):
+        if link.is_self_copy or link.origin_channel_id not in channel_pk_set:
+            continue
+        if counted(link.origin_date, link.lag_hours):
+            lags.setdefault(link.origin_channel_id, []).append(link.lag_hours)
+    return lags
+
+
+def apply_uptake_lag(
+    graph_data: GraphData,
+    graph: nx.DiGraph,
+    channel_dict: dict[str, Any],
+    start_date: datetime.date | None = None,
+    end_date: datetime.date | None = None,
+    window_days: int = 30,
+    environment_depth: int | None = None,
+    cohort_out: dict[str, Any] | None = None,
+) -> list[tuple[str, str]]:
+    """Median hours from a channel's post to the forwards the other channels of the graph made of it
+    (``uptake_lag``, None for a channel none of whose posts was forwarded with a date), with the number of
+    forwards the median is taken over (``uptake_forwards``): a median over a handful of forwards is one or two
+    observations, not a habit.
+
+    The origin-side mirror of :func:`apply_diffusion_lag`: the same lag, forward date − original post date,
+    credited to the channel that wrote the post and not to the one that forwarded it (:func:`uptake_lags`).
+    Low = the channels take its posts up at once; with ``window_days=0`` a high value marks a channel whose
+    old posts keep circulating.
+
+    ``cohort_out`` receives ``{"from", "until"}`` (ISO local days of the first and last post date counted,
+    ``None`` = open), ``"empty"`` (the window does not fit in the dates: no post can count) and ``"channels"``
+    (how many got a value).
+    """
+    key, count_key = "uptake_lag", "uptake_forwards"
+    channel_pks = channel_pks_from_graph_data(graph_data, channel_dict)
+    lags = uptake_lags(graph, channel_pks, start_date, end_date, window_days, environment_depth)
+    lag_dict = {pk: round(statistics.median(v), DIFFUSION_LAG_DECIMALS) for pk, v in lags.items()}
+
+    for node in graph_data["nodes"]:
+        entry = channel_dict.get(node["id"])
+        if entry is None:
+            continue
+        node[key] = lag_dict.get(entry["channel"].pk)
+        node[count_key] = len(lags.get(entry["channel"].pk, ()))
+
+    if cohort_out is not None:
+        first, until = uptake_cohort(graph, start_date, end_date, window_days)
+        cohort_out["from"] = timezone.localdate(first).isoformat() if first is not None else None
+        # The last moment counted is the midnight that ends a day: that day is the last one a post can be of.
+        last_post_day = timezone.localdate(until - datetime.timedelta(microseconds=1)) if until is not None else None
+        cohort_out["until"] = last_post_day.isoformat() if last_post_day is not None else None
+        cohort_out["empty"] = first is not None and until is not None and until <= first
+        cohort_out["channels"] = len(lag_dict)
+
+    return [(key, "Uptake lag (h)"), (count_key, "Forwards timed")]
 
 
 def apply_visual_originality(

@@ -30,6 +30,7 @@ from network.management.commands.structural_analysis import (
 from network.measures import _centrality as centrality, canonical_measure_key, parse_measures
 from network.measures._base import compute_neighbour_community_participation
 from network.measures._centrality import apply_in_degree_centrality, apply_module_role, apply_out_degree_centrality
+from network.measures._registry import BEHAVIOURAL_MEASURE_KEYS
 from network.robustness.null_model import (
     MUTUAL_WEIGHT_CLASSES,
     bh_adjust,
@@ -1477,6 +1478,150 @@ class CopiedPostTests(TestCase):
         self.assertEqual(values, [0.5, 0.5])
 
 
+class UptakeLagTests(TestCase):
+    """The uptake lag times a channel's posts: how long the other channels take to forward them."""
+
+    def setUp(self) -> None:
+        label = make_label("Org", color="#ff0000")
+        self.source = make_channel(label=label, telegram_id=1, title="Source")
+        self.early = make_channel(label=label, telegram_id=2, title="Early")
+        self.late = make_channel(label=label, telegram_id=3, title="Late")
+        self.t0 = datetime.datetime(2024, 3, 1, 12, tzinfo=UTC)
+        self._next_id = 10
+
+    def _message(self, channel, date, **fields) -> Message:
+        self._next_id += 1
+        return Message.objects.create(telegram_id=self._next_id, channel=channel, date=date, **fields)
+
+    def _forward(self, channel, posted, hours) -> Message:
+        """``channel`` forwards a post the source made at ``posted``, ``hours`` later."""
+        return self._message(
+            channel, posted + datetime.timedelta(hours=hours), forwarded_from=self.source, fwd_from_date=posted
+        )
+
+    def _last_day(self, days) -> None:
+        """A post of the source ``days`` after ``t0``: the last day the analysis has a message of."""
+        self._message(self.source, self.t0 + datetime.timedelta(days=days), message="the last post in the data")
+
+    def _uptake(self, **kwargs) -> dict:
+        graph, channel_dict, _edges, _qs = build_graph(
+            start_date=kwargs.get("start_date"), end_date=kwargs.get("end_date")
+        )
+        graph_data = exporter.build_graph_data(graph, {})
+        self.cohort: dict = {}
+        measures_module.apply_uptake_lag(graph_data, graph, channel_dict, cohort_out=self.cohort, **kwargs)
+        measures_module.apply_diffusion_lag(
+            graph_data, graph, channel_dict, **{k: v for k, v in kwargs.items() if k != "window_days"}
+        )
+        return {node["id"]: node for node in graph_data["nodes"]}
+
+    def test_the_lag_goes_to_the_channel_that_wrote_the_post(self) -> None:
+        self._forward(self.early, self.t0, 6)
+        self._forward(self.late, self.t0, 10)
+        self._last_day(60)
+        nodes = self._uptake()
+        self.assertEqual(nodes[str(self.source.pk)]["uptake_lag"], 8.0)  # the median of 6 and 10 hours
+        self.assertEqual(nodes[str(self.source.pk)]["uptake_forwards"], 2)
+        self.assertIsNone(nodes[str(self.early.pk)]["uptake_lag"])  # nobody forwarded its posts
+        self.assertEqual(nodes[str(self.early.pk)]["uptake_forwards"], 0)
+        self.assertEqual(nodes[str(self.early.pk)]["diffusion_lag"], 6.0)  # the same forward, read from its side
+        self.assertIsNone(nodes[str(self.source.pk)]["diffusion_lag"])
+        self.assertEqual(self.cohort["channels"], 1)
+
+    def test_a_post_of_the_last_days_has_not_had_its_window(self) -> None:
+        # The data stop 40 days after t0. A post made 30 days before that has had its 30 days; one made
+        # 10 days before has not: it could only show a short lag, and is left out.
+        self._forward(self.early, self.t0, 50)
+        recent = self.t0 + datetime.timedelta(days=30)
+        self._forward(self.late, recent, 1)
+        self._last_day(40)
+        nodes = self._uptake()
+        self.assertEqual(nodes[str(self.source.pk)]["uptake_lag"], 50.0)
+        self.assertEqual((self.cohort["from"], self.cohort["until"], self.cohort["empty"]), (None, "2024-03-11", False))
+        # A week is short enough for both posts to have had it: the median of 50 hours and 1.
+        self.assertEqual(self._uptake(window_days=7)[str(self.source.pk)]["uptake_lag"], 25.5)
+        self.assertEqual(self.cohort["until"], "2024-04-03")
+
+    def test_without_a_window_a_forward_of_an_old_post_counts(self) -> None:
+        self._forward(self.early, self.t0, 2)
+        self._forward(self.late, self.t0, 24 * 400)
+        nodes = self._uptake(window_days=0)
+        self.assertEqual(nodes[str(self.source.pk)]["uptake_lag"], (2 + 24 * 400) / 2)
+        self.assertEqual((self.cohort["from"], self.cohort["until"]), (None, None))
+        self.assertEqual(self._uptake()[str(self.source.pk)]["uptake_lag"], 2.0)  # 400 days is past the 30
+
+    def test_a_post_made_before_the_dates_is_left_out(self) -> None:
+        # Forwarded inside the dates, but made before them: its early forwards are not in the data.
+        before = self.t0 - datetime.timedelta(days=5)
+        self._forward(self.early, before, 24 * 6)
+        self._forward(self.late, self.t0, 4)
+        self._last_day(60)
+        start = self.t0.date()
+        nodes = self._uptake(start_date=start, end_date=start + datetime.timedelta(days=60))
+        self.assertEqual(nodes[str(self.source.pk)]["uptake_lag"], 4.0)
+        self.assertEqual((self.cohort["from"], self.cohort["until"]), ("2024-03-01", "2024-03-31"))
+
+    def test_a_window_longer_than_the_dates_follows_no_post(self) -> None:
+        self._forward(self.early, self.t0, 4)
+        self._last_day(2)
+        start = self.t0.date()
+        nodes = self._uptake(start_date=start, end_date=start + datetime.timedelta(days=9))
+        self.assertIsNone(nodes[str(self.source.pk)]["uptake_lag"])
+        self.assertTrue(self.cohort["empty"])
+
+    def test_a_channel_forwarding_its_own_post_is_not_uptake(self) -> None:
+        self._forward(self.source, self.t0, 3)
+        self._forward(self.early, self.t0, 5)
+        self._last_day(60)
+        self.assertEqual(self._uptake()[str(self.source.pk)]["uptake_lag"], 5.0)
+
+    def test_the_command_names_the_column_by_its_window_and_says_which_posts_it_followed(self) -> None:
+        self._forward(self.early, self.t0, 6)
+        self._last_day(60)
+        graph, channel_dict, _edges, _qs = build_graph()
+        graph_data = exporter.build_graph_data(graph, {})
+        instances = parse_measures(["UPTAKELAG", "UPTAKELAG(window=0)"], defaults={"UPTAKELAG": {"window": 30}})
+        notes: dict[str, str] = {}
+        out = io.StringIO()
+        labels = Command(stdout=out)._compute_measures(
+            graph, graph_data, channel_dict, instances, None, None, False, False, strategy_instances=[], notes_out=notes
+        )
+        labels = dict(labels)
+        source = next(node for node in graph_data["nodes"] if node["id"] == str(self.source.pk))
+        self.assertEqual((source["uptake_lag_window_30"], source["uptake_lag_window_0"]), (6.0, 6.0))
+        self.assertEqual(labels["uptake_lag_window_30"], "Uptake lag (h) (window=30)")
+        self.assertEqual(labels["uptake_forwards_window_0"], "Forwards timed (window=0)")
+        self.assertEqual(source["uptake_forwards_window_30"], 1)
+        self.assertEqual(
+            notes,
+            {"UPTAKELAG(window=30)": "posts made up to 2024-03-31, each followed for 30 days; a value for 1 channel"},
+        )
+        self.assertIn("uptake lag (window=30) … posts made up to 2024-03-31", out.getvalue())
+
+    def test_the_command_warns_when_the_window_does_not_fit_in_the_dates(self) -> None:
+        self._forward(self.early, self.t0, 6)
+        self._last_day(2)
+        start = self.t0.date()
+        end = start + datetime.timedelta(days=9)
+        graph, channel_dict, _edges, _qs = build_graph(start_date=start, end_date=end)
+        graph_data = exporter.build_graph_data(graph, {})
+        out = io.StringIO()
+        instances = parse_measures(["UPTAKELAG"])
+        Command(stdout=out)._compute_measures(
+            graph, graph_data, channel_dict, instances, start, end, False, False, strategy_instances=[]
+        )
+        self.assertIn("no post has 30 days left inside the analysis dates: use a shorter window", out.getvalue())
+
+    def test_it_is_a_parameterised_measure_like_the_diffusion_lag(self) -> None:
+        (instance,) = parse_measures(["UPTAKELAG"], defaults={"UPTAKELAG": {"window": 45}})
+        self.assertEqual(instance.token(), "UPTAKELAG(window=45)")
+        self.assertEqual(canonical_measure_key("uptake_lag_window_7"), "uptake_lag")
+        self.assertEqual(canonical_measure_key("uptake_forwards_window_7"), "uptake_forwards")
+        self.assertIn("UPTAKELAG", [i.measure for i in parse_measures(["ALL"])])
+        # It times what others do with a channel's posts, not what the channel does: no behavioural feature.
+        self.assertNotIn("uptake_lag", BEHAVIOURAL_MEASURE_KEYS)
+
+
 class OptionCheckTests(TestCase):
     def test_a_parameter_must_be_a_finite_number(self) -> None:
         for token in ("LEIDEN_CPM(resolution=nan)", "LEIDEN_CPM(resolution=inf)", "CONSENSUS(threshold=nan)"):
@@ -1510,6 +1655,58 @@ class OptionCheckTests(TestCase):
         self.assertIsNone(
             community.sbm_weights_error(parse_strategies(["SBM(weights=EXPONENTIAL)"]), "PARTIAL_REFERENCES")
         )
+
+    def _resolve(self, *argv: str):
+        command = Command()
+        command.stdout = OutputWrapper(io.StringIO())
+        options = vars(command.create_parser("manage.py", "structural_analysis").parse_args(list(argv)))
+        return command._resolve_options(options)
+
+    def test_a_number_no_analysis_can_run_with_is_refused_before_anything_is_built(self) -> None:
+        # Each was clamped in silence, or stopped the run after the graph was built.
+        refused = {
+            ("--dominance-min-events", "0"): "at least 1",
+            ("--dominance-permutations", "-5"): "zero .* or positive",
+            ("--mrqap-permutations", "-1"): "zero .* or positive",
+            ("--vacancy-months-before", "0"): "at least 1 month",
+            ("--vacancy-months-after", "-2"): "at least 1 month",
+            ("--vacancy-max-candidates", "0"): "at least 1",
+            ("--robustness-runs", "0"): "at least 1",
+            ("--robustness-null", "-1"): "zero .* or positive",
+            ("--robustness-sample", "0"): "at least 1",
+            ("--robustness-seed", "-1"): "zero or positive",
+            ("--robustness-alpha", "1.5"): "between 0 .* and 1",
+            ("--event-window-weeks", "4"): "at least 8",
+            ("--interest-window-days", "-1"): "zero .* or positive",
+            ("--community-distribution-threshold", "101"): "from 0 to 100",
+            ("--fa2-iterations", "abc"): "positive whole number",
+            ("--fa2-iterations", "0x"): "positive whole number",
+            ("--fa2-iterations", "-5"): "positive whole number",
+            ("--fa2-iterations", "2.5"): "positive whole number",
+        }
+        for (flag, value), message in refused.items():
+            with (
+                self.subTest(flag=flag, value=value),
+                self.assertRaisesRegex(CommandError, f"{flag} must be .*{message}"),
+            ):
+                self._resolve(flag, value)
+
+    def test_the_values_that_switch_a_part_off_are_accepted(self) -> None:
+        resolved = self._resolve(
+            "--dominance-permutations", "0", "--mrqap-permutations", "0", "--robustness-null", "0",
+            "--robustness-alpha", "0", "--interest-window-days", "0", "--fa2-iterations", "2.5x",
+            "--event-window-weeks", "8", "--community-distribution-threshold", "100",
+        )  # fmt: skip
+        self.assertEqual(
+            (resolved.robustness_null, resolved.robustness_alpha, resolved.fa2_iterations), (0, 0.0, "2.5x")
+        )
+        self.assertEqual(self._resolve("--fa2-iterations", "5000").fa2_iterations, "5000")
+
+    def test_an_end_date_before_the_start_date_is_refused(self) -> None:
+        with self.assertRaisesRegex(CommandError, "--enddate .2023-01-01. is before --startdate .2024-01-01."):
+            self._resolve("--startdate", "2024-01-01", "--enddate", "2023-01-01")
+        resolved = self._resolve("--startdate", "2024-01-01", "--enddate", "2024-01-01")
+        self.assertEqual(resolved.start_date, resolved.end_date)
 
     def test_a_tiny_resolution_reads_as_written(self) -> None:
         (instance,) = parse_strategies(["LEIDEN_CPM(resolution=0.00005)"])

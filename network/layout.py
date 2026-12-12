@@ -173,9 +173,11 @@ def _map_layout_parameters(scope: str, dim: int) -> list[FixedParameter]:
             FA2_LINLOG_MODE,
             scope,
             "FA2_LINLOG_MODE",
-            "Logarithmic instead of linear attraction (Noack's LinLog energy model): distant ties pull less, "
-            "so communities come out as tighter, better-separated clusters.",
-            note="Jacomy et al. (2014) § LinLog mode; Noack (2009) for the link with modularity.",
+            "Logarithmic instead of linear attraction, ForceAtlas2's version of Noack's LinLog model (in which a "
+            "tie pulls equally at any length): a long tie pulls little more than a short one, so communities come "
+            "out as tighter, better-separated clusters.",
+            note="Jacomy et al. (2014) § LinLog mode; Noack (2007) for the model, Noack (2009) for its link with "
+            "modularity.",
         ),
         _entry(
             "ForceAtlas2 outbound attraction distribution",
@@ -184,7 +186,9 @@ def _map_layout_parameters(scope: str, dim: int) -> list[FixedParameter]:
             "FA2_OUTBOUND_ATTRACTION_DISTRIBUTION",
             "Divides the attraction along an edge by the degree-based mass of one of its ends (Gephi's "
             "'Dissuade Hubs', which takes the edge's source; the fa2 library takes the end that comes first in "
-            "its node order), pushing hubs toward the borders with their satellites around them.",
+            "its node order). The paper means it for directed graphs, to move the nodes that cite many outward "
+            "and the much-cited ones inward; on the undirected graph laid out here it only weakens the pull of "
+            "high-degree channels.",
         ),
         _entry(
             "ForceAtlas2 scaling ratio",
@@ -497,7 +501,7 @@ def _extra_layout_parameters() -> list[FixedParameter]:
             HYPERBOLIC_SPRING_ITERATIONS,
             "layout:HYPERBOLIC",
             "HYPERBOLIC_SPRING_ITERATIONS",
-            "Iterations of the spring layout whose angles place the nodes around the Poincaré disk.",
+            "Iterations of the spring layout whose angles place the nodes around the centre.",
             note="networkx default, passed explicitly.",
         )
     )
@@ -865,10 +869,10 @@ def tsne_positions_2d(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
 def umap_positions_2d(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
     """2D UMAP embedding on the all-pairs shortest-path distance matrix.
 
-    McInnes et al. 2018.  Using precomputed graph distances (not Laplacian
-    eigenvectors) gives a perspective complementary to t-SNE: UMAP sees raw
-    topological distances, so nodes that are many hops apart are pushed far
-    apart globally — not just locally separated by cluster membership.
+    McInnes et al. 2018.  The input is hop distances, not the Laplacian eigenvectors t-SNE reads, but UMAP
+    keeps each channel's nearest neighbours only: it preserves neighbourhoods, like t-SNE, and its authors
+    advise against it where global distances matter. A group with no tie to the rest is set far apart; a
+    channel with no tie at all, as far from every other as from any, lands on the rim of the main mass.
     Falls back to t-SNE when umap-learn is unavailable.
     """
     if not HAS_UMAP:
@@ -886,13 +890,12 @@ def umap_positions_2d(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
 
 
 def hyperbolic_positions(graph: nx.DiGraph) -> dict[str, tuple[float, float]]:
-    """Pseudo-hyperbolic (Poincaré-disk) layout.
+    """Pseudo-hyperbolic layout: the radius of the hyperbolic model of networks, the angles of a spring layout.
 
-    Approximates hyperbolic embedding (Krioukov et al. 2010; the Mercator
-    embedding of García-Pérez et al. 2019) without external dependencies: angular positions come from
-    a 2D spring seed and radial positions are derived from log-scaled total
-    degree — hubs land near the centre, peripheral channels at the edge,
-    reproducing the key visual property of the Poincaré disk.
+    Not a hyperbolic embedding. In the model of Krioukov et al. (2010) a node's distance from the centre
+    falls with the logarithm of its degree: the radius here follows that (log-scaled total degree — hubs
+    near the centre, low-degree channels at the edge). The angles come from a 2D spring seed, where an
+    embedding proper (the Mercator of García-Pérez et al. 2019) infers them.
     """
     nodes = list(graph.nodes())
     n = len(nodes)

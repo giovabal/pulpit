@@ -45,7 +45,7 @@ across dyads is more hierarchical than a random orientation of the same dyads (a
 random-winner null would only certify that citation dyads are one-way, which they nearly always
 are). SpringRank's ground-state energy asks whether one ranking explains the interactions;
 triangle transitivity (Shizuka & McDonald 2012) — the share of fully known triads that are
-transitive rather than cyclic, rescaled so random is 0 and a perfect order 1 — asks whether
+transitive rather than cyclic, rescaled so random is 0 and no cyclic triad 1 — asks whether
 dominance is transitive, and unlike Landau's h and de Vries's h′ it is not biased by the unknown
 dyads that dominate a sparse network; rank consistency — the share of dependence-weighted
 interactions flowing toward the higher-ranked side under the fitted ranking — asks how strictly
@@ -283,14 +283,15 @@ def david_scores(wins: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def _dominance_digraph(wins: np.ndarray) -> sparse.csr_matrix:
     """0/1 sparse matrix of decided dyads: ``[i, j] = 1`` when i won more of the dyad than j.
-    Undecided dyads (exact ties or no interaction) are left out — unknown, in Shizuka & McDonald's terms."""
+    Undecided dyads (exact ties or no interaction) are left out — unresolved, as in Shizuka & McDonald's main
+    analysis (their Appendix 2 instead keeps a tie and weights the triads holding it)."""
     return sparse.csr_matrix((wins > wins.T).astype(float))
 
 
 def triangle_transitivity(wins: np.ndarray) -> tuple[float | None, int]:
     """Shizuka & McDonald (2012) triangle transitivity: among triads whose three dyads are all
     decided, the share that are transitive rather than cyclic, rescaled as ``4·(P_t − 0.75)`` so a
-    random orientation scores 0 and a perfect order 1. Returns ``(t_tri, n_triads)``; ``(None, 0)``
+    random orientation scores 0 and a network without a cyclic triad 1 (longer cycles can remain). Returns ``(t_tri, n_triads)``; ``(None, 0)``
     when no triad is fully known. Cycles are counted as ``trace(D³)/3``, triads as ``trace(M³)/6``."""
     d = _dominance_digraph(wins)
     m = d + d.T

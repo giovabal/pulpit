@@ -465,9 +465,7 @@ class Command(BaseCommand):
             action=BooleanOptionalAction,
             default=None,
             help=(
-                "Re-fetch views, forwards, pinned status, and reactions for already-stored messages. "
-                "Defaults to CRAWL_REFRESH_MESSAGES_STATS; pass --no-refresh-messages-stats to disable "
-                "for this run even when the configuration default is true."
+                "Re-fetch views, forwards, pinned status, and reactions for already-stored messages. Off by default."
             ),
         )
         parser.add_argument(

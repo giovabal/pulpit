@@ -1626,6 +1626,16 @@ COLUMN_PATTERNS: tuple[tuple[str, str], ...] = (
         "Median hours between an original post and the channel's forward of it, within the window in the column's name.",
     ),
     (
+        r"uptake_lag.*",
+        "Median hours between a post of the channel and the forwards the other channels made of it, each post "
+        "followed for the window in the column's name.",
+    ),
+    (
+        r"uptake_forwards.*",
+        "Forwards the uptake lag of the same window is the median of: under about ten, the lag is one or two "
+        "observations more than a habit of the channel's readers.",
+    ),
+    (
         r"within_module_z.*",
         "Within-community degree z-score, for the grouping method in the column's name (Guimerà & Amaral 2005).",
     ),

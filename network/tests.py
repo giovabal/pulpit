@@ -68,6 +68,7 @@ from network.measures import (
     apply_out_degree_centrality,
     apply_pagerank,
     apply_reciprocity,
+    apply_uptake_lag,
     canonical_measure_key,
     parse_measures,
     role_companions,
@@ -9072,6 +9073,17 @@ class NearCopyMeasuresTests(TestCase):
         self.assertIsNone(nodes[str(self.origin.pk)]["diffusion_lag"])
         apply_diffusion_lag(self.graph_data, self.graph, self.channel_dict, window_days=1)
         self.assertIsNone(self._nodes()[str(self.copier.pk)]["diffusion_lag"])  # 48 h > 1-day window
+
+    def test_copy_lag_feeds_the_origins_uptake_lag(self) -> None:
+        # The copy came 48 hours after the post: the origin's uptake, as it is the copier's diffusion lag.
+        apply_uptake_lag(self.graph_data, self.graph, self.channel_dict, window_days=0)
+        nodes = self._nodes()
+        self.assertAlmostEqual(nodes[str(self.origin.pk)]["uptake_lag"], 48.0)
+        self.assertIsNone(nodes[str(self.copier.pk)]["uptake_lag"])
+        # The data stop two days after the post: it has not had a 30-day window, nor fits a one-day one.
+        for window_days in (30, 1):
+            apply_uptake_lag(self.graph_data, self.graph, self.channel_dict, window_days=window_days)
+            self.assertIsNone(self._nodes()[str(self.origin.pk)]["uptake_lag"])
 
     def test_without_links_the_three_measures_read_forwards_only(self) -> None:
         self.graph.graph["near_copies"] = []

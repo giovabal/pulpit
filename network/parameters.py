@@ -638,7 +638,8 @@ _MEASURE_DESCRIPTIONS: dict[str, str] = {
     "CONTENTORIGINALITY": "1 − the share of the channel's messages that are forwards.",
     "VISUALORIGINALITY": "Share of the channel's picture posts whose images are not copies of another channel's "
     "earlier post.",
-    "DIFFUSIONLAG": "Median hours between an original post and its forwards, within the window.",
+    "DIFFUSIONLAG": "Median hours between an original post and the channel's forward of it, within the window.",
+    "UPTAKELAG": "Median hours between the channel's post and the other channels' forwards of it, within the window.",
 }
 
 _STRATEGY_DESCRIPTIONS: dict[str, str] = {
@@ -705,7 +706,7 @@ def _measure_rows(opts: Any, facts: RunFacts) -> list[Row]:
             parts = [note]  # the resolved basis (or why the instance was skipped) replaces "basis = auto"
         else:
             parts = _token_parameters(inst)
-            if inst.measure == "DIFFUSIONLAG" and inst.params_dict.get("window") == 0:
+            if inst.measure in ("DIFFUSIONLAG", "UPTAKELAG") and inst.params_dict.get("window") == 0:
                 parts = ["Window (days) = 0 (no window)"]
             if note:
                 parts.append(note)

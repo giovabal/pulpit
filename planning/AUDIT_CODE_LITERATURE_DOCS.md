@@ -13,7 +13,7 @@ mislead, 70 small ones (a few of the small ones are merged below, and one is lis
 the code after the review; *reviewer* = reported with evidence by the reviewer, not rechecked. Simulation figures
 are the reviewers'.
 
-**Status.** A, B and C are done (uncommitted at the time of writing); D stays open. Where an item could be
+**Status.** A, B and C are done (0.32). D was read on 2026-12-12, the real-corpus figures aside. Where an item could be
 settled in the code or in the docs, this is what was done:
 
 - *Code changed:* A1–A6; B3 (shell order), B5 (MRQAP without a tie), B8 (no fence when the quartiles coincide),
@@ -339,19 +339,40 @@ period's coordination ties "provably a subset of the full range's" (B11), `STREN
 
 ---
 
-## D. Could not be verified
+## D. Could not be verified at the time — read since
 
-- Every figure quoted "on a real corpus" (calibration tables, stabilities, validated pairs, the planted-successor
-  thresholds): they need the project's data, which the audit did not read.
-- "The test Krackhardt & Stern (1988) propose for E-I" (`whole-network-statistics.md:218`).
-- Zehring & Domahidi (2023) filtering at α = 0.05 before community detection (`community-detection.md:401, 405`).
-- Papakyriakopoulos et al. (2019, 2020) using the Hubert–Vandervieren rule (`audience.md:29`).
-- Bright, Koskinen & Malm (2019) on replacements at short social distance (`vacancy-analysis.md:318`): the
-  summaries found describe tie formation, not replacement.
-- Carley, Lee & Krackhardt, "Destabilizing Networks": two page ranges circulate (24(3):79–92 and 31–34).
-- Two verbatim quotations of Borgatti (2005) and Borgatti & Everett (2006) in `network-measures.md`.
-- Shizuka & McDonald's treatment of tied dyads (the code leaves them out).
-- The calibration, layout and activity review had no web access: its statements about papers are from memory.
+A second pass on 2026-12-12 read the papers. *Full text* unless said otherwise; the docs are corrected.
+
+- **Bright, Koskinen & Malm (2019)** — not supported. The paper models tie formation in a drug-trafficking
+  network (triadic closure, ties through intermediaries) and says nothing of replacement. Removed; the premise
+  that replacements are found at short social distance is now cited to Duijn, Kashirin & Sloot (2014), who take
+  it from the literature and build it into their simulation (their recovery sections read, not the whole paper).
+- **Carley, Lee & Krackhardt, "Destabilizing Networks"** — *Connections* 24(3):79–92 is right (31–34 holds other
+  pieces of the issue). Two illustrative simulations: the new leader emerges nearby, is not the most central
+  agent and "cannot be predicted just from the social network". "Low-profile" and "often" were not in it.
+- **Borgatti (2005), Borgatti & Everett (2006)** — both quotations exist; the first had lost its hedge ("it would
+  seem completely inappropriate"), the second its first word. Borgatti counts closeness as fitting what spreads
+  by parallel duplication: the exclusion of closeness is Pulpit's own argument, now said so.
+- **Shizuka & McDonald (2012)** — the definition and the 0.75 are theirs. A tied pair is left out in their main
+  analysis, as in the code; their Appendix 2 keeps it and weights its triads. They show the bias of h′, and cite
+  earlier work for h. A value of 1 means no cyclic triad, not a perfect order. The 2014 erratum (on
+  randomisations without a triangle, by the first author's lab page) could not be read.
+- **Krackhardt & Stern (1988)** — define the E-I index with neither a test nor an expected value, and compute
+  it per organisation. The permutation test is UCINET's (Hanneman & Riddle 2005, ch. 8; UCINET's own manual not
+  read).
+- **Zehring & Domahidi (2023)** — supported: disparity filter at α = 0.05, 10.9% of the ties kept, as a binary
+  network, then Infomap.
+- **Papakyriakopoulos et al. (2019)** — the Hubert–Vandervieren rule is theirs. 5.3% of commenters wrote 25.8%
+  of the comments; that they "set the content of discussions" is the abstract's claim, the results are weaker.
+  The 2020 paper: abstract and a secondary source only.
+- **The layouts page** — eight statements corrected: LinLog (the logarithmic pull is ForceAtlas2's version of
+  Noack's model), *Dissuade Hubs* (meant for directed graphs), Kamada–Kawai (a local minimum), the spectral
+  layout (no minimum cut; the plain Laplacian), Spring, UMAP (neighbourhoods, not global distances: on synthetic
+  graphs a channel without a tie lands on the rim of the main mass, a separate group far away), the hyperbolic
+  layout (the native representation's radius, not a Poincaré disk; Mercator is not exact). Kamada & Kawai and
+  Hubert & Arabie were checked from secondary sources only.
+- **Still open:** every figure quoted "on a real corpus" without a script in `validation/` (calibration tables,
+  stabilities, validated pairs): they need the project's data and the options of the run that gave them.
 
 ## E. Checked and found consistent (code = paper = docs)
 

@@ -50,10 +50,6 @@ include_private = false
 [computation]
 fa2_iterations = "7x"
 community_distribution_threshold = 10
-leiden_coarse_resolution = 0.01
-leiden_fine_resolution = 0.05
-mcl_inflation = 2.0
-spreading_runs = 200
 diffusion_window = 30
 backbone_single_ties = "keep"
 
@@ -62,17 +58,15 @@ layouts_2d = ["FA2", "CIRCULAR", "KAMADA_KAWAI", "COMMUNITY_SHELL", "TSNE", "UMA
 layouts_3d = ["FA2", "SPECTRAL", "SPRING", "KAMADA_KAWAI", "TSNE", "UMAP"]
 
 [measures]
-# Webapp form default: Tier 3 (structural-only) + Tier 4 (valid) measures under the one-degree
-# amplification model — see docs/network-measures.md → "Interpretation guardrails". Path/flow
-# measures (BETWEENNESS, SPREADING, TROPHICLEVEL, BROKERAGEROLES, BRIDGING*, HARMONICCENTRALITY,
-# COLLECTIVEINFLUENCE, CORENESS) are omitted by default but remain selectable.
+# Webapp form default: the measures of prestige, local structure, community role and behaviour that
+# one-degree forward attribution supports — see docs/network-measures.md. The others (RECIPROCITY,
+# INDEPENDENTAMPLIFIERS, HDEGREE, VISUALORIGINALITY, UPTAKELAG) stay selectable.
 selected = ["PAGERANK", "HITSHUB", "HITSAUTH", "INDEGCENTRALITY", "OUTDEGCENTRALITY", "BURTCONSTRAINT", "LOCALCLUSTERING", "MODULEROLE", "AMPLIFICATION", "CONTENTORIGINALITY", "DIFFUSIONLAG"]
-bridging_basis = ""
 
 [communities]
-# Algorithmic community-detection strategies pre-selected in the form. LEIDEN_DIRECTED reads
-# one-degree co-citation directly (see docs/community-detection.md → "Interpretation guardrails:
-# density vs. flow"); LEIDEN, LEIDEN_CPM, LOUVAIN, LABELPROPAGATION, KCORE and SBM stay selectable.
+# Algorithmic community-detection strategies pre-selected in the form. LEIDEN_DIRECTED keeps the
+# direction of the citations (see docs/community-detection.md); LEIDEN, LEIDEN_CPM, LEIDEN_TEMPORAL,
+# LOUVAIN, KCORE, SBM, SBM_ASSORTATIVE and CONSENSUS stay selectable.
 strategies = ["LEIDEN_DIRECTED"]
 # Manual label-group partitions (Operations panel → "Label groups"). DB-keyed LABELGROUP<id> tokens,
 # so the committed baseline leaves them empty — pick the groups per analysis. Nodes are still coloured
