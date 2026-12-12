@@ -1,0 +1,14 @@
+---
+paths:
+  - "crawler/custom_emoji.py"
+  - "webapp/models/emoji_models.py"
+  - "webapp/emoji_usage.py"
+  - "webapp/templatetags/custom_emoji.py"
+  - "webapp/static/webapp/js/custom_emoji.js"
+  - "webapp/templates/webapp/*emoji*.html"
+  - "backoffice/templates/backoffice/emoji_packs.html"
+---
+
+# Custom emoji
+
+**`crawler/custom_emoji.py`** — Custom emoji (`webapp/models/emoji_models.py`: `CustomEmojiPack`, `CustomEmoji` — one row per Telegram document id, a placeholder until resolved —, `MessageCustomEmoji` = a `MessageEntityCustomEmoji` span, UTF-16 `offset`/`length` over the fallback text, and `MessageCustomReaction` = the per-emoji part of `MessageReaction`'s `"custom"` bucket, written by `channel_crawler._save_reactions`). `get_message` records the spans (`save_message_custom_emoji`, no network); `refresh_message_stats` backfills them only while Telegram's text equals the stored one. `resolve_custom_emoji` (after each `get_channel`, once after the command's messages loop, and with `check_files=True` in `--fix-missing-media`) fills placeholders via `messages.getCustomEmojiDocuments` (`CUSTOM_EMOJI_BATCH` = 200 ids), titles packs via `messages.getStickerSet`, and — gated by `download_stickers` — downloads each file once (`MediaHandler.download_custom_emoji`, `stickers/emoji/<id>.<webp|tgs|webm>`, registered in `purge_orphan_media`); `_ATTEMPTED_THIS_RUN` stops re-asking within a run. Web side: `webapp/templatetags/custom_emoji.py` (`message_html` filter replaces `linebreaks|urlize` on post cards; `reaction_pills`), `webapp/static/webapp/js/custom_emoji.js` (lottie-web from the CDN for TGS, webm videos, play while visible / on hover, still under reduced motion), and `webapp/emoji_usage.py` (`usage_rows(messages, level="pack"|"emoji")` = channel × pack/emoji usage over in-target, period-scoped alive messages — own posts vs forwards (`forward_header_q`) vs reactions; `summaries`, `monthly_own_uses`, `in_target_only`) behind `/channels/emoji-packs/` (+ `?target=in|out`), the per-pack and per-emoji pages (`/channels/emoji-packs/emoji/<pk>/`: monthly chart, channels, a message list of the posts drawing it), both `usage.csv`s (`pack_in_target` column), and the channel page's pack block. `CustomEmojiPack.is_in_target` (default False) + `note` are the analyst's classification, edited in Manage → Emoji (`/manage/emoji-packs/`, `CustomEmojiPackViewSet` — list + PATCH of those two fields only, saved with `update_fields` so the toggle and note PATCHes can't overwrite each other); it filters, never removes uses from a count. `Channel.emoji_pack` (FK, `related_name="group_channels"`) is a boosted supergroup's own pack, `ChannelFull.emojiset`, written by `set_more_channel_details` through `pack_from_sticker_set` (the full StickerSet carries the title — no lookup) and cleared when absent; shown on the channel header, the pack badges (`_emoji_pack_badges.html`), Manage → Emoji and the CSVs' `pack_group_channel_ids`.
