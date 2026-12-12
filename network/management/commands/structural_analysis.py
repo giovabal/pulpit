@@ -1327,9 +1327,9 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Generate a behavioural equivalence matrix page (behavioural_equivalence.html) showing "
-                "pairwise cosine similarity of channels' behavioural-measure profiles (amplification, "
-                "content originality, diffusion lag, followers, message count); "
-                "min-max normalised per measure, missing values imputed to the median."
+                "pairwise Gower similarity of channels' behavioural-measure profiles (amplification, "
+                "content and visual originality, diffusion lag, followers, message count); "
+                "a share compared as it is, any other measure by rank, on the measures both channels have."
             ),
         )
         parser.add_argument(

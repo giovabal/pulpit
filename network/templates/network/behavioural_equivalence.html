@@ -4,10 +4,18 @@
 <details class="export-method">
   <summary>How to read this page</summary>
   <p><strong>Behavioural equivalence</strong> is the similarity of two channels' <em>behavioural profiles</em>:
-  amplification, content originality, diffusion lag, and audience and activity volume (subscribers, messages). The
-  volume features are log-scaled, so a few very large channels do not dominate; every feature is then min-max
-  normalised, and a missing value is imputed to the median. Two channels score 1 when they behave alike (originate or
-  amplify, fast or slow, narrow or wide), wherever they sit in the citation network.</p>
+  amplification, content and visual originality, diffusion lag, and audience and activity volume (subscribers,
+  messages). Two channels score 1 when they behave alike (originate or amplify, fast or slow, narrow or wide),
+  wherever they sit in the citation network; 0 when they stand at opposite ends of every measure.</p>
+  <p>A share (content and visual originality) is compared as it is. Any other measure has no upper bound, and one
+  very large channel would set its scale: it is compared by rank, so that the difference of two channels is the
+  share of the channels standing between them. Two channels are compared on the measures both have; the cell says
+  on how many when not on all of them. A channel without messages has only its subscribers and its message count
+  to be compared on.</p>
+  <p>Most pairs fall in a narrow band of similarity, so the colours run between the two values given beside the
+  scale, and a cell beyond them takes the end colour; the value of each cell is in its tooltip. Sorted by community,
+  a dark square along the diagonal is a community whose channels behave alike. Where none shows, behaviour does not
+  follow the communities: sort by a measure to see what it does follow.</p>
   <p>The <a href="structural_equivalence.html">structural equivalence</a> matrix asks the complementary question:
   which channels hold the same position.</p>
 </details>

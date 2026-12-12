@@ -1,16 +1,48 @@
 // Shared renderer for the equivalence heatmaps (structural equivalence and
 // behavioural equivalence). Both consume the same JSON schema
 // `{ node_ids, node_labels, measures, note, cells_lower }` and differ only in the
-// data file, the container id, and the method note carried in the JSON.
+// data file, the container id, and the method note carried in the JSON. Two keys are optional:
+// `color_range` `[low, high]`, the similarities the colours run between (0 and 1 without it), and
+// `measures_present`, per channel which of `measures` it has, where a pair is compared on the
+// measures both channels have. A cell of `cells_lower` is null where a pair has none in common.
 import { measure_label, strategy_label as _strat_label } from './labels.js';
 import { addSvgZoomPan as _addSvgZoomPan, showTip as _showTip, moveTip as _moveTip, hideTip as _hideTip } from './_zoom_pan.js';
 import { fetchJson, fetchJsonOrNull, loadFailed, plurality, scopeLine } from './utils.js';
 
 var _dd = window.DATA_DIR || "data/";
 
-// ── Colour scale: the surface (0) → the theme's tint (1), as in every heat map of the export ─────
-function _simColor(v) {
-    return "color-mix(in srgb, var(--tint) " + Math.round(Math.max(0, Math.min(1, v)) * 70) + "%, var(--surface))";
+// ── Colour scale: the surface (low) → the theme's tint (high), as in every heat map of the export ─
+// A value beyond the range takes the colour of the end it is past.
+function _simColor(v, range) {
+    var t = (v - range[0]) / (range[1] - range[0]);
+    return "color-mix(in srgb, var(--tint) " + Math.round(Math.max(0, Math.min(1, t)) * 70) + "%, var(--surface))";
+}
+
+// The colour of a cell, of the masked triangle and of a pair that has no similarity.
+var _NO_VALUE_FILL = "color-mix(in srgb, var(--text) 5%, var(--surface))";
+
+// The similarities the colours run between: the file's own range when it gives a valid one, else 0–1.
+function _colorRange(simData) {
+    var r = simData.color_range;
+    return (Array.isArray(r) && r.length === 2 && isFinite(r[0]) && isFinite(r[1]) && r[1] > r[0]) ? r : null;
+}
+
+// On how many measures two channels are compared: null when the file does not say which each one has.
+function _sharedMeasures(present, i, j) {
+    if (!present || !present[i] || !present[j]) return null;
+    var count = 0;
+    for (var k = 0; k < present[i].length; k++) {
+        if (present[i][k] && present[j][k]) count++;
+    }
+    return count;
+}
+
+// What a cell says of its pair: the similarity, and on how many measures when not on all of them.
+function _pairText(simData, i, j, v) {
+    if (v === null || v === undefined) return "no measure in common";
+    var shared = _sharedMeasures(simData.measures_present, i, j);
+    var total = (simData.measures || []).length;
+    return sigFig(v, 3) + (shared !== null && shared < total ? " (on " + shared + " of " + total + " measures)" : "");
 }
 
 // ── Similarity lookup from lower-triangle ─────────────────────────────────────
@@ -132,10 +164,13 @@ function _render(containerId, simData, channelData, communities, meta, sortMode,
     legDiv.style.fontSize = "11px";
     legDiv.appendChild(document.createTextNode("Similarity → "));
     var gradBox = document.createElement("div");
-    gradBox.style.cssText = "width:120px;height:12px;background:linear-gradient(to right,var(--surface)," + _simColor(1) + ");border:1px solid var(--border);display:inline-block;vertical-align:middle;";
+    var ownRange = _colorRange(simData);
+    var range = ownRange || [0, 1];
+    gradBox.style.cssText = "width:120px;height:12px;background:linear-gradient(to right,var(--surface)," + _simColor(range[1], range) + ");border:1px solid var(--border);display:inline-block;vertical-align:middle;";
     legDiv.appendChild(gradBox);
     var legLbls = document.createElement("span");
-    legLbls.textContent = "0 – 1";
+    // A range of the file's own is narrower than the values: the cells beyond it take the end colours.
+    legLbls.textContent = ownRange ? "≤ " + fmtFixed(range[0], 2) + " – ≥ " + fmtFixed(range[1], 2) : "0 – 1";
     legLbls.style.color = "var(--muted)";
     legDiv.appendChild(legLbls);
     container.appendChild(legDiv);
@@ -191,7 +226,7 @@ function _render(containerId, simData, channelData, communities, meta, sortMode,
     }
     var triPoly = document.createElementNS(NS, "polygon");
     triPoly.setAttribute("points", triPts.join(" "));
-    triPoly.style.fill = "color-mix(in srgb, var(--text) 5%, var(--surface))";
+    triPoly.style.fill = _NO_VALUE_FILL;
     svg.appendChild(triPoly);
 
     // Row labels (left). Coerce to string — node_ids may be numeric in the JSON.
@@ -249,19 +284,21 @@ function _render(containerId, simData, channelData, communities, meta, sortMode,
             rect.setAttribute("y", topPad + ri * cellSize);
             rect.setAttribute("width", cellSize);
             rect.setAttribute("height", cellSize);
-            rect.style.fill = ri === rj ? "var(--muted)" : _simColor(v);
+            var hasValue = v !== null && v !== undefined;
+            rect.style.fill = ri === rj ? "var(--muted)" : (hasValue ? _simColor(v, range) : _NO_VALUE_FILL);
             rect.setAttribute("role", "gridcell");
             var labelA = String(simData.node_labels[origI] || origI);
             var labelB = String(simData.node_labels[origJ] || origJ);
             if (ri !== rj) {
                 rect.setAttribute("tabindex", "0");
-                rect.setAttribute("aria-label", labelA + " by " + labelB + ", similarity " + sigFig(v, 3));
-                (function(lA, lB, val) {
-                    rect.addEventListener("mouseenter", function(e) { _showTip(e, lA + " × " + lB + ": " + sigFig(val, 3)); });
+                var pairText = _pairText(simData, origI, origJ, v);
+                rect.setAttribute("aria-label", labelA + " by " + labelB + ", " + (hasValue ? "similarity " : "") + pairText);
+                (function(tip) {
+                    rect.addEventListener("mouseenter", function(e) { _showTip(e, tip); });
                     rect.addEventListener("mousemove", _moveTip);
-                    rect.addEventListener("focus", function(e) { _showTip(e, lA + " × " + lB + ": " + sigFig(val, 3)); });
+                    rect.addEventListener("focus", function(e) { _showTip(e, tip); });
                     rect.addEventListener("blur", _hideTip);
-                })(labelA, labelB, v);
+                })(labelA + " × " + labelB + ": " + pairText);
             } else {
                 rect.setAttribute("aria-label", labelA + " diagonal");
             }

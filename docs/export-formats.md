@@ -273,9 +273,9 @@ See [Whole-network statistics § Structural equivalence matrix](whole-network-st
 
 Generated with `--behavioural-equivalence`.
 
-A lower-triangle SVG heatmap where each cell (i, j) shows the Gower similarity (1 − mean absolute difference) of channels i and j's **behavioural-measure profiles**: amplification factor, content originality, diffusion lag, and audience/activity volume (followers, message count, log-scaled) — whichever were computed. Measures are min-max normalised per column; missing values (e.g. diffusion lag for a channel with no dated forwards) are imputed to the column median rather than 0. Two channels score high when they behave alike, independent of their network position.
+A lower-triangle SVG heatmap where each cell (i, j) shows the Gower similarity (1 − mean absolute difference) of channels i and j's **behavioural-measure profiles**: amplification factor, content originality, visual originality, diffusion lag, and audience/activity volume (followers, message count) — whichever were computed. A share is compared as it is, any other measure by its rank among the channels; a measure either channel lacks (e.g. diffusion lag for a channel with no dated forwards) is left out of that pair's comparison. Two channels score high when they behave alike, independent of their network position.
 
-Color scale, sort controls, and rendering match the structural equivalence matrix. Pre-computed data is stored in `data/behavioural_equivalence.json`.
+Sort controls and rendering match the structural equivalence matrix, but for the colours, which run between the 2nd and the 98th percentile of the similarities (the two values beside the scale). Pre-computed data is stored in `data/behavioural_equivalence.json`: the same layout as `structural_equivalence.json`, plus `measures_present` (which of the measures each channel has) and `color_range` (the two ends of the colour scale); a cell is `null` for a pair with no measure in common.
 
 See [Whole-network statistics § Behavioural equivalence matrix](whole-network-statistics.md#behavioural-equivalence-matrix) for interpretation guidance.
 

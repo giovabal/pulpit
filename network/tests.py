@@ -9505,7 +9505,71 @@ class EquivalenceMatrixTests(TestCase):
         cells = _compute_behavioural_equivalence({"nodes": nodes}, labels)["cells_lower"]
         self.assertEqual(cells[1][0], 0.0)  # high vs low: opposite ends of every feature
         self.assertEqual(cells[2][0], 1.0)  # identical profiles
-        self.assertEqual(cells[3][0], 0.5)
+        # mid vs low: 0.5 apart on the share; on the ranks 1.5, 1.5, 3, 4 of the amplification, 1.5 of 2.5.
+        self.assertEqual(cells[3][0], 0.45)
+
+    def test_behavioural_equivalence_ranks_a_feature_without_upper_bound(self) -> None:
+        from network.community_stats import _compute_behavioural_equivalence
+
+        # One channel a thousand times the others: on the raw scale the three others would be one point.
+        nodes = [{"id": str(i), "amplification_factor": value} for i, value in enumerate([0.1, 0.2, 0.3, 300.0])]
+        cells = _compute_behavioural_equivalence({"nodes": nodes}, [("amplification_factor", "Amplification")])[
+            "cells_lower"
+        ]
+        self.assertEqual([cells[1][0], cells[2][0], cells[3][0]], [0.6667, 0.3333, 0.0])
+        self.assertEqual(cells[3][2], 0.6667)  # the largest is one rank from the next, like any two neighbours
+
+    def test_behavioural_equivalence_compares_a_share_as_it_is(self) -> None:
+        from network.community_stats import BEHAVIOURAL_SHARE_KEYS, _compute_behavioural_equivalence
+        from network.measures._registry import BEHAVIOURAL_MEASURE_KEYS
+
+        self.assertLessEqual(BEHAVIOURAL_SHARE_KEYS, BEHAVIOURAL_MEASURE_KEYS)
+        # No channel is low: the two that differ by 0.1 are not set at the two ends of the scale.
+        nodes = [{"id": str(i), "visual_originality": value} for i, value in enumerate([1.0, 1.0, 0.9])]
+        cells = _compute_behavioural_equivalence({"nodes": nodes}, [("visual_originality", "Visual originality")])[
+            "cells_lower"
+        ]
+        self.assertEqual([cells[1][0], cells[2][0]], [1.0, 0.9])
+
+    def test_behavioural_equivalence_leaves_a_missing_feature_out_of_the_pair(self) -> None:
+        from network.community_stats import _compute_behavioural_equivalence
+
+        nodes = [
+            {"id": "a", "content_originality": 0.2, "visual_originality": 0.2},
+            {"id": "b", "content_originality": 0.6, "visual_originality": None},
+            {"id": "c", "content_originality": 0.6, "visual_originality": 1.0},
+            {"id": "d", "content_originality": None, "visual_originality": None},
+            {"id": "e", "content_originality": None, "visual_originality": 1.0},
+        ]
+        labels = [("content_originality", "Originality"), ("visual_originality", "Visual originality")]
+        result = _compute_behavioural_equivalence({"nodes": nodes}, labels)
+        cells = result["cells_lower"]
+        self.assertEqual(cells[1][0], 0.6)  # a, b: on the content originality alone
+        self.assertEqual(cells[2][0], 0.4)  # a, c: on both, 0.4 and 0.8 apart
+        self.assertEqual(cells[2][1], 1.0)  # b, c: no median stands in for b's missing value
+        self.assertEqual(cells[4][2], 1.0)  # c, e: on the visual originality alone
+        self.assertEqual(cells[3][:3], [None, None, None])  # d has no feature: no similarity with anyone
+        self.assertIsNone(cells[4][1])  # b and e have no feature in common
+        self.assertEqual(cells[3][3], 1.0)  # the diagonal stays 1
+        self.assertEqual(result["measures_present"][1], [True, False])
+        self.assertEqual(result["measures_present"][3], [False, False])
+        json.dumps(result, allow_nan=False)  # a pair without a similarity is null, never NaN
+
+    def test_behavioural_equivalence_gives_the_colours_their_range(self) -> None:
+        from network.community_stats import BEHAVIOURAL_COLOUR_PERCENTILES, _compute_behavioural_equivalence
+
+        values = [i / 20 for i in range(21)]
+        nodes = [{"id": str(i), "content_originality": value} for i, value in enumerate(values)]
+        labels = [("content_originality", "Originality")]
+        result = _compute_behavioural_equivalence({"nodes": nodes}, labels)
+        pairs = [1 - abs(a - b) for i, a in enumerate(values) for b in values[:i]]
+        expected = [round(float(v), 2) for v in np.percentile(pairs, BEHAVIOURAL_COLOUR_PERCENTILES)]
+        self.assertEqual(result["color_range"], expected)
+        self.assertGreater(result["color_range"][0], min(pairs))  # narrower than the values themselves
+        self.assertEqual(min(row[0] for row in result["cells_lower"][1:]), 0.0)  # which are written unclipped
+        # Channels that do not differ give the colours no range of their own.
+        same = [{"id": str(i), "content_originality": 0.5} for i in range(3)]
+        self.assertNotIn("color_range", _compute_behavioural_equivalence({"nodes": same}, labels))
 
     def test_structural_equivalence_ignores_the_pairs_own_tie(self) -> None:
         from network.community_stats import _compute_structural_equivalence

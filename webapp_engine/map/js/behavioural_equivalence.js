@@ -1,5 +1,6 @@
-// Behavioural equivalence heatmap — cosine similarity of channels' behavioural-measure
-// profiles (amplification, content originality, diffusion lag, followers, message count).
+// Behavioural equivalence heatmap — Gower similarity of channels' behavioural-measure
+// profiles (amplification, content and visual originality, diffusion lag, followers, message count),
+// computed server-side into data/behavioural_equivalence.json.
 import { initEquivalenceMatrix } from './equivalence_matrix.js';
 
 initEquivalenceMatrix({

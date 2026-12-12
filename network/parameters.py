@@ -1102,7 +1102,7 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                 opts.do_behavioural_equivalence,
                 "Behavioural equivalence matrix",
                 "--behavioural-equivalence",
-                "Cosine similarity of the channels' behavioural-measure profiles.",
+                "Gower similarity of the channels' behavioural-measure profiles.",
             ),
         ):
             if flag_on:

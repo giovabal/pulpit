@@ -39,6 +39,7 @@ from webapp.models import LabelGroup, Message
 import networkx as nx
 import numpy as np
 from scipy import sparse
+from scipy.stats import rankdata
 
 logger = logging.getLogger(__name__)
 
@@ -158,22 +159,30 @@ GROUP_FLOW_RULE = (
     "channels) / (all ties): the count the channels' own in- and out-degrees give when who cites whom is random; "
     "ties are counted once each, unweighted, self-citations left out"
 )
-#: Behavioural equivalence: how missing feature values are imputed before normalisation
-#: (``_compute_behavioural_equivalence``).
-BEHAVIOURAL_IMPUTATION_RULE = "column median of the channels with a value (0 when no channel has one)"
-#: Behavioural equivalence: the similarity of two normalised feature profiles (``_compute_behavioural_equivalence``).
-BEHAVIOURAL_SIMILARITY_FORMULA = (
-    "Gower similarity: 1 − mean over features of |x_i − x_j|, each feature min-max normalised to [0, 1]"
+#: Behavioural equivalence: the features that are shares, compared on their own 0–1 scale; every other
+#: behavioural feature has no upper bound and is compared by rank (``_compute_behavioural_equivalence``).
+BEHAVIOURAL_SHARE_KEYS: frozenset[str] = frozenset({"content_originality", "visual_originality"})
+#: Behavioural equivalence: how a feature that is not a share is put on a 0–1 scale.
+BEHAVIOURAL_RANK_RULE = (
+    "the rank among the channels that have a value, tied channels sharing the mean of their ranks, from 0 "
+    "(lowest) to 1 (highest)"
 )
+#: Behavioural equivalence: what a pair of channels is compared on when one of them lacks a feature.
+BEHAVIOURAL_MISSING_RULE = (
+    "a feature either channel lacks is left out of that pair's mean; a pair with no feature in common has no similarity"
+)
+#: Behavioural equivalence: the similarity of two feature profiles (``_compute_behavioural_equivalence``).
+BEHAVIOURAL_SIMILARITY_FORMULA = (
+    "Gower similarity: 1 − mean of |x_i − x_j| over the features both channels have, each feature on a 0–1 scale"
+)
+#: Behavioural equivalence: the percentiles of the similarities the heat map's colours run between; the
+#: values beyond them take the end colours. Presentation only: the similarities written are not clipped.
+BEHAVIOURAL_COLOUR_PERCENTILES: tuple[float, float] = (2.0, 98.0)
 #: Structural equivalence: how the pair's own ties enter its comparison (``_compute_structural_equivalence``).
 STRUCTURAL_EQUIVALENCE_PAIR_RULE = (
     "cosine of the in + out tie profiles over third channels only: the entries for the tie between the two "
     "channels being compared are left out of both profiles"
 )
-# Behavioural features that are heavy-tailed volume counts (not bounded rates): they
-# are log1p-scaled before normalisation so a few very large channels don't dominate.
-_VOLUME_BEHAVIOURAL_KEYS: frozenset[str] = frozenset({"fans", "messages_count"})
-
 _SOURCE = "network/community_stats.py"
 
 #: The values fixed in this module (and the community-detection constants it reports against) that shape
@@ -324,29 +333,48 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         source=f"{_SOURCE}: VI_LOG_BASE",
     ),
     FixedParameter(
-        name="Behavioural equivalence log-scaled features",
-        value=_VOLUME_BEHAVIOURAL_KEYS,
+        name="Behavioural equivalence features compared as they are",
+        value=BEHAVIOURAL_SHARE_KEYS,
         scope="community_stats",
-        affects="These heavy-tailed volume features (followers, message count) are log1p-scaled before min-max "
-        "normalisation, so a few very large channels do not compress everyone else.",
-        source=f"{_SOURCE}: _VOLUME_BEHAVIOURAL_KEYS",
+        affects="These features are shares between 0 and 1 and are compared on that scale: where the channels "
+        "hardly differ on one, it hardly tells them apart.",
+        source=f"{_SOURCE}: BEHAVIOURAL_SHARE_KEYS",
+    ),
+    FixedParameter(
+        name="Behavioural equivalence features compared by rank",
+        value=BEHAVIOURAL_RANK_RULE,
+        scope="community_stats",
+        affects="Every other behavioural feature (followers, message count, amplification factor, diffusion lag) "
+        "has no upper bound: on its own scale one very large channel sets the range and the others cannot be "
+        "told apart, so the difference of two channels is the share of the channels that stand between them.",
+        source=f"{_SOURCE}: BEHAVIOURAL_RANK_RULE",
+        note="Ranks in Gower's coefficient: Podani (1999).",
     ),
     FixedParameter(
         name="Behavioural equivalence missing values",
-        value=BEHAVIOURAL_IMPUTATION_RULE,
+        value=BEHAVIOURAL_MISSING_RULE,
         scope="community_stats",
-        affects="A channel missing a behavioural measure (e.g. diffusion lag without dated forwards) gets this "
-        "neutral value instead of an extreme 0.",
-        source=f"{_SOURCE}: BEHAVIOURAL_IMPUTATION_RULE",
+        affects="A channel without a behavioural measure (e.g. diffusion lag without dated forwards) is compared "
+        "on the measures it has; no value is made up for it.",
+        source=f"{_SOURCE}: BEHAVIOURAL_MISSING_RULE",
+        note="Gower (1971).",
     ),
     FixedParameter(
         name="Behavioural equivalence similarity",
         value=BEHAVIOURAL_SIMILARITY_FORMULA,
         scope="community_stats",
-        affects="Two channels score 1 only when every behavioural feature matches; unlike a cosine it tells a "
-        "uniformly low profile from a uniformly high one.",
+        affects="Two channels score 1 only when every behavioural feature they share matches; unlike a cosine it "
+        "tells a uniformly low profile from a uniformly high one.",
         source=f"{_SOURCE}: BEHAVIOURAL_SIMILARITY_FORMULA",
         note="Gower (1971).",
+    ),
+    FixedParameter(
+        name="Behavioural equivalence colour scale",
+        value=BEHAVIOURAL_COLOUR_PERCENTILES,
+        scope="community_stats",
+        affects="The colours of the behavioural equivalence heat map run between these percentiles of the "
+        "similarities, the values beyond them taking the end colours; the similarities themselves are untouched.",
+        source=f"{_SOURCE}: BEHAVIOURAL_COLOUR_PERCENTILES",
     ),
     FixedParameter(
         name="Structural equivalence: the pair's own tie",
@@ -906,9 +934,12 @@ def _compare_partitions(labels_a: list, labels_b: list) -> "dict[str, float] | N
     }
 
 
-def _lower_triangle(sim: np.ndarray, n: int) -> list[list[float]]:
-    """Lower triangle (row i → values for j = 0..i) of a symmetric matrix, to halve JSON size."""
-    return [[round(float(sim[i, j]), 4) for j in range(i + 1)] for i in range(n)]
+def _lower_triangle(sim: np.ndarray, n: int) -> "list[list[float | None]]":
+    """Lower triangle (row i → values for j = 0..i) of a symmetric matrix, to halve JSON size.
+
+    A cell without a value (NaN) is written ``None``.
+    """
+    return [[None if np.isnan(sim[i, j]) else round(float(sim[i, j]), 4) for j in range(i + 1)] for i in range(n)]
 
 
 def _compute_structural_equivalence(
@@ -986,18 +1017,26 @@ def _compute_behavioural_equivalence(
     """Behavioural equivalence: Gower similarity of channels' behavioural-measure profiles.
 
     Features are the behavioural measures present in ``measures_labels`` (amplification,
-    content originality, diffusion lag, plus audience/activity volume — followers and
-    message count; see ``BEHAVIOURAL_MEASURE_KEYS``). Missing values (e.g. diffusion lag
-    for a channel with no dated forwards) are imputed to the column **median** — a neutral
-    "unknown" — rather than the earlier ``None → 0`` that read as an extreme (zero
-    originality, instant diffusion). The
-    heavy-tailed volume features (followers, message count; see
-    ``_VOLUME_BEHAVIOURAL_KEYS``) are then log1p-scaled so a few very large channels don't
-    compress everyone else; columns are min-max normalised to [0, 1] and the similarity of
-    two channels is Gower's (1971): ``1 − mean_k |x_ik − x_jk|``, in [0, 1]. Unlike the
-    cosine it replaces — which compares only the *direction* of the profiles, so a channel
-    low on every feature scored 1.0 against one high on every feature, and an all-zero
-    profile 0 against everyone — it reads 1 only when the features themselves match.
+    content and visual originality, diffusion lag, plus audience/activity volume — followers
+    and message count; see ``BEHAVIOURAL_MEASURE_KEYS``). Each is put on a 0–1 scale:
+
+    - a share (``BEHAVIOURAL_SHARE_KEYS``) is on one already and is compared as it is, so a
+      share on which the channels hardly differ hardly tells them apart;
+    - any other feature has no upper bound and is replaced by its rank among the channels
+      that have a value (``BEHAVIOURAL_RANK_RULE``; Podani 1999). On its own scale one
+      channel sets the range: an amplification factor in the hundreds beside a median under
+      one leaves nearly every channel at the bottom of the scale, telling none from another.
+
+    The similarity of two channels is Gower's (1971): ``1 − mean_k |x_ik − x_jk|`` over the
+    features both have, in [0, 1]. A feature either lacks (e.g. diffusion lag without dated
+    forwards) is left out of that pair's mean, as in Gower's coefficient; a value imputed to
+    the median made the channels lacking it identical on it. A pair with no feature in common
+    has no similarity (``None``). Unlike the cosine it replaces — which compares only the
+    *direction* of the profiles — it reads 1 only when the features themselves match.
+
+    ``measures_present`` says which features each channel has (the page tells on how many a
+    pair was compared) and ``color_range`` the similarities the heat map's colours run between
+    (``BEHAVIOURAL_COLOUR_PERCENTILES``; absent when they do not differ).
 
     Returns None for fewer than two nodes or when no behavioural measure was computed.
     """
@@ -1024,49 +1063,55 @@ def _compute_behavioural_equivalence(
             val = node.get(key)
             if val is not None:
                 raw[i, j] = float(val)
+    present = ~np.isnan(raw)
 
-    # Impute missing values to the column median (neutral); an all-missing column → 0.
-    for j in range(m):
-        col = raw[:, j]
-        missing = np.isnan(col)
-        if missing.any():
-            present = col[~missing]
-            col[missing] = float(np.median(present)) if present.size else 0.0
-
-    # Log-scale the heavy-tailed volume features (audience size, message count) before
-    # normalisation. Min-max on raw counts lets a handful of very large channels stretch
-    # the column range so everyone else collapses into a narrow band near 0 — distorting
-    # the cosine. log1p compresses that tail so the normalised feature reflects relative,
-    # order-of-magnitude differences. The bounded rate features (0–1) are left as-is.
-    for j, key in enumerate(keys):
-        if key in _VOLUME_BEHAVIOURAL_KEYS:
-            raw[:, j] = np.log1p(np.clip(raw[:, j], 0.0, None))
-
-    col_min = raw.min(axis=0)
-    col_max = raw.max(axis=0)
-    safe_ranges = np.where(col_max - col_min > 0, col_max - col_min, 1.0)
-    normed = (raw - col_min) / safe_ranges
-
-    # Gower similarity: 1 − the mean, over features, of the absolute difference of [0, 1] values.
+    # Gower similarity: 1 − the mean absolute difference over the features both channels have.
     distance = np.zeros((n, n), dtype=float)
-    for j in range(m):
-        column = normed[:, j]
-        distance += np.abs(column[:, None] - column[None, :])
-    sim = np.clip(1.0 - distance / m, 0.0, 1.0)
+    shared = np.zeros((n, n), dtype=float)
+    for j, key in enumerate(keys):
+        has = present[:, j]
+        if not has.any():
+            continue
+        column = np.zeros(n, dtype=float)
+        if canonical_measure_key(key) in BEHAVIOURAL_SHARE_KEYS:
+            column[has] = raw[has, j]
+        else:
+            ranks = rankdata(raw[has, j])  # tied channels share the mean of their ranks
+            span = ranks.max() - ranks.min()
+            column[has] = (ranks - ranks.min()) / span if span > 0 else 0.0
+        both = has[:, None] & has[None, :]
+        distance += np.where(both, np.abs(column[:, None] - column[None, :]), 0.0)
+        shared += both
+    comparable = shared > 0
+    sim = np.full((n, n), np.nan, dtype=float)
+    sim[comparable] = np.clip(1.0 - distance[comparable] / shared[comparable], 0.0, 1.0)
     np.fill_diagonal(sim, 1.0)
 
-    return {
+    result = {
         "node_ids": [node["id"] for node in nodes],
         "node_labels": [node.get("label") or node["id"] for node in nodes],
         "measures": behavioural,
+        "measures_present": [[bool(flag) for flag in row] for row in present],
         "note": (
             "Behavioural equivalence: Gower similarity of channels' behavioural-measure profiles — 1 minus "
-            "the mean absolute difference of the features (volume features log-scaled, then min-max "
-            "normalised per measure; missing values imputed to the median). 1.0 = same "
-            "behavioural fingerprint, regardless of network position. Lower triangle; diagonal = 1 (self)."
+            "the mean absolute difference over the measures both channels have (a share compared as it is, "
+            "any other measure by its rank among the channels). 1.0 = same behavioural fingerprint, "
+            "regardless of network position. Lower triangle; diagonal = 1 (self)."
         ),
         "cells_lower": _lower_triangle(sim, n),
     }
+    pairs = sim[np.tril_indices(n, -1)]
+    pairs = pairs[~np.isnan(pairs)]
+    if pairs.size:
+        low, high = (round(float(v), 2) for v in np.percentile(pairs, BEHAVIOURAL_COLOUR_PERCENTILES))
+        if high > low:
+            result["color_range"] = [low, high]
+            first, last = BEHAVIOURAL_COLOUR_PERCENTILES
+            result["note"] += (
+                f" The colours run between percentiles {first:g} and {last:g} of the similarities "
+                f"({low:.2f} and {high:.2f}); a cell beyond them takes the end colour."
+            )
+    return result
 
 
 def _compute_cross_tab(
