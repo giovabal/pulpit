@@ -35,7 +35,14 @@ on Telegram. A cross-chat reply (Message.reply_to_peer_id) also names the
 other chat; one that is a user or basic group has no Telegram link.
 
 Pictures link to their full-size file; pages that load webapp/js/post_lightbox.js
-open them in an overlay that steps through the post's pictures.
+open them in an overlay that steps through the post's pictures — and, for an
+album, its videos, which the overlay plays.
+
+An album of two or more pictures and videos is one mosaic (post.album_mosaic:
+the tiles in the order of the album's messages, a placeholder where a file is
+not stored). Without JavaScript it is a grid of equal cells; pages that load
+webapp/js/post_album.js give each tile the place Telegram's apps would, from
+the pictures' and videos' own proportions.
 
 Message tags (chips + the tag editor panel) render only for CAN_VIEW_TAGS /
 CAN_EDIT_TAGS (webapp.context_processors); the page must load
@@ -85,6 +92,36 @@ sharing the same (channel_id, grouped_id).
   </div>
   {% endif %}
   {% with pictures=post.album_pictures videos=post.album_videos audios=post.album_audios stickers=post.album_stickers other_media=post.album_other_media %}
+  {% with tiles=post.album_mosaic %}
+  {% if tiles %}
+  {# Tiles are links: post_lightbox.js opens them in its overlay, post_album.js places them. #}
+  <div class="post-album" data-album>
+    {% for tile in tiles %}
+    {% if tile.kind == "picture" %}
+    <a href="{{ tile.media.picture.url }}" class="post-album-tile post-image-link" data-lightbox="post-{{ post.pk }}">
+      <img src="{{ tile.media.picture.url }}" alt="Message image from {{ post.channel.title }}">
+      <span class="visually-hidden"> — view full size</span>
+    </a>
+    {% elif tile.kind == "video" %}
+    <a href="{{ tile.media.video.url }}" class="post-album-tile post-image-link" data-lightbox="post-{{ post.pk }}" data-lightbox-type="video" aria-label="Play the video from {{ post.channel.title }}">
+      {# No controls: the tile only shows a frame (the time fragment asks for one where a browser would draw none); the overlay plays it. #}
+      <video src="{{ tile.media.video.url }}#t=0.1" preload="metadata" muted playsinline tabindex="-1" aria-hidden="true"></video>
+      <span class="post-album-play" aria-hidden="true"><i class="bi bi-play-fill"></i></span>
+    </a>
+    {% elif tile.kind == "missing_video" %}
+    <div class="post-album-tile post-album-missing" title="Video not downloaded">
+      <i class="bi bi-film" aria-hidden="true"></i>
+      <span class="visually-hidden">Video not downloaded</span>
+    </div>
+    {% else %}
+    <div class="post-album-tile post-album-missing" title="Image not downloaded">
+      <i class="bi bi-image" aria-hidden="true"></i>
+      <span class="visually-hidden">Image not downloaded</span>
+    </div>
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% else %}
   {% for picture in pictures %}
   {% if picture.picture %}
   <figure class="mb-0">
@@ -96,12 +133,15 @@ sharing the same (channel_id, grouped_id).
   </figure>
   {% endif %}
   {% endfor %}
-  {% for _ in post.album_missing_pictures %}
+  {# One placeholder for all of them: an album with no stored file is not a column of grey boxes. #}
+  {% with missing=post.album_missing_pictures|length %}
+  {% if missing %}
   <div class="media-placeholder">
     <i class="bi bi-image" aria-hidden="true"></i>
-    <span>Image not downloaded</span>
+    <span>{% if missing > 1 %}{{ missing }} images{% else %}Image{% endif %} not downloaded</span>
   </div>
-  {% endfor %}
+  {% endif %}
+  {% endwith %}
   {% for video in videos %}
   {% if video.video %}
   <figure class="mb-0">
@@ -109,12 +149,16 @@ sharing the same (channel_id, grouped_id).
   </figure>
   {% endif %}
   {% endfor %}
-  {% for _ in post.album_missing_videos %}
+  {% with missing=post.album_missing_videos|length %}
+  {% if missing %}
   <div class="media-placeholder">
     <i class="bi bi-film" aria-hidden="true"></i>
-    <span>Video not downloaded</span>
+    <span>{% if missing > 1 %}{{ missing }} videos{% else %}Video{% endif %} not downloaded</span>
   </div>
-  {% endfor %}
+  {% endif %}
+  {% endwith %}
+  {% endif %}
+  {% endwith %}
   {% for audio in audios %}
   {% if audio.audio %}
   <figure class="mb-0">

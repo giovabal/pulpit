@@ -1402,6 +1402,112 @@ class MessageAlbumTests(TestCase):
         self.assertFalse(hasattr(self.standalone, "_album_cache"))
 
 
+class AlbumMosaicTests(TestCase):
+    """An album's pictures and videos are the tiles of one mosaic, in the order of its messages."""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        media = tempfile.TemporaryDirectory()
+        self.addCleanup(media.cleanup)
+        override = override_settings(MEDIA_ROOT=media.name)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.channel = make_channel(telegram_id=12, title="c", label=make_label("Org"))
+
+    def _message(self, telegram_id: int, media_type: str, grouped_id: int | None = 7, stored: bool = True) -> Message:
+        from django.core.files.base import ContentFile
+
+        from webapp.models import MessagePicture, MessageVideo
+
+        msg = Message.objects.create(
+            telegram_id=telegram_id, channel=self.channel, grouped_id=grouped_id, media_type=media_type
+        )
+        if stored and media_type == "photo":
+            MessagePicture.objects.create(message=msg, telegram_id=900 + telegram_id).picture.save(
+                f"p{telegram_id}.jpg", ContentFile(b"jpeg-bytes"), save=True
+            )
+        elif stored and media_type == "video":
+            MessageVideo.objects.create(message=msg, telegram_id=900 + telegram_id).video.save(
+                f"v{telegram_id}.mp4", ContentFile(b"mp4-bytes"), save=True
+            )
+        return msg
+
+    def _page(self) -> str:
+        return self.client.get(reverse("channel-detail", kwargs={"pk": self.channel.pk})).content.decode()
+
+    def test_tiles_follow_the_messages_whatever_their_kind(self) -> None:
+        head = self._message(10, "photo")
+        video = self._message(11, "video")
+        self._message(12, "photo", stored=False)
+        self._message(13, "video", stored=False)
+        last = self._message(14, "photo")
+        tiles = head.album_mosaic
+        self.assertEqual(
+            [tile["kind"] for tile in tiles], ["picture", "video", "missing_picture", "missing_video", "picture"]
+        )
+        self.assertEqual([tile["media"] and tile["media"].message_id for tile in tiles][:2], [head.id, video.id])
+        self.assertEqual(tiles[-1]["media"].message_id, last.id)
+        # The page's bulk loader gives the same tiles as the per-message queries.
+        loaded = Message.objects.get(pk=head.pk)
+        Message.attach_album_data([loaded])
+        self.assertEqual(
+            [(t["kind"], t["media"] and t["media"].pk) for t in loaded.album_mosaic],
+            [(t["kind"], t["media"] and t["media"].pk) for t in tiles],
+        )
+
+    def test_no_mosaic_without_two_tiles_or_a_stored_file(self) -> None:
+        alone = self._message(20, "photo", grouped_id=None)
+        self.assertEqual(alone.album_mosaic, [])
+        # An album whose other message carries no picture or video: one tile.
+        single = self._message(30, "photo", grouped_id=8)
+        self._message(31, "document", grouped_id=8)
+        self.assertEqual(single.album_mosaic, [])
+        # No file stored at all.
+        unstored = self._message(40, "photo", grouped_id=9, stored=False)
+        self._message(41, "video", grouped_id=9, stored=False)
+        self.assertEqual(unstored.album_mosaic, [])
+
+    def test_page_draws_the_album_as_one_mosaic(self) -> None:
+        from webapp.models import MessagePicture, MessageVideo
+
+        head = self._message(10, "photo")
+        self._message(11, "video")
+        self._message(12, "photo", stored=False)
+        html = self._page()
+        self.assertEqual(html.count('<div class="post-album" data-album>'), 1)
+        self.assertEqual(html.count("post-album-tile"), 3)
+        picture_url = MessagePicture.objects.get(message=head).picture.url
+        video_url = MessageVideo.objects.get().video.url
+        self.assertIn(
+            f'<a href="{picture_url}" class="post-album-tile post-image-link" data-lightbox="post-{head.pk}">', html
+        )
+        # The video is a link of the same group, which the viewer plays; the tile itself has no controls.
+        self.assertIn(
+            f'<a href="{video_url}" class="post-album-tile post-image-link" data-lightbox="post-{head.pk}"'
+            ' data-lightbox-type="video"',
+            html,
+        )
+        self.assertNotIn("controls", html.split('<div class="post-album" data-album>')[1].split("post-body")[0])
+        self.assertIn('title="Image not downloaded"', html)
+        self.assertIn("webapp/js/post_album.js", html)
+
+    def test_album_with_no_stored_file_is_one_placeholder_per_kind(self) -> None:
+        for telegram_id in (10, 11, 12):
+            self._message(telegram_id, "photo", stored=False)
+        self._message(13, "video", stored=False)
+        html = self._page()
+        self.assertNotIn('<div class="post-album"', html)
+        self.assertEqual(html.count("3 images not downloaded"), 1)
+        self.assertEqual(html.count("Video not downloaded"), 1)
+
+    def test_single_picture_is_drawn_without_a_mosaic(self) -> None:
+        self._message(10, "photo", grouped_id=None)
+        html = self._page()
+        self.assertNotIn('<div class="post-album"', html)
+        self.assertIn('class="post-image"', html)
+
+
 class PinnedMessageFilterTests(TestCase):
     """``?pinned=1`` keeps only messages that are or have been pinned."""
 
@@ -3533,7 +3639,9 @@ class PictureLightboxTests(TestCase):
         head = Message.objects.get(telegram_id=10)
         html = self.client.get(reverse("channel-detail", kwargs={"pk": channel.pk})).content.decode()
         for url in urls:
-            self.assertIn(f'<a href="{url}" class="post-image-link" data-lightbox="post-{head.pk}">', html)
+            self.assertIn(
+                f'<a href="{url}" class="post-album-tile post-image-link" data-lightbox="post-{head.pk}">', html
+            )
         self.assertIn("webapp/js/post_lightbox.js", html)
 
 

@@ -657,6 +657,51 @@ class Message(TelegramBaseModel):
     def album_missing_other_media(self) -> list:
         return self._missing_media_placeholders("document")
 
+    # The ``media_type`` of a message that takes a tile of the mosaic → the kind of its placeholder.
+    _MOSAIC_MISSING_KINDS: ClassVar[dict[str, str]] = {"photo": "missing_picture", "video": "missing_video"}
+
+    def _album_siblings(self) -> list[tuple[int, str]]:
+        """``(id, media_type)`` of every message of this album, in Telegram's order."""
+        cached = getattr(self, "_album_siblings_cache", None)
+        if cached is not None:
+            return cached
+        return list(
+            Message.objects.filter(channel_id=self.channel_id, grouped_id=self.grouped_id)
+            .order_by("telegram_id")
+            .values_list("id", "media_type")
+        )
+
+    @property
+    def album_mosaic(self) -> list[dict[str, Any]]:
+        """The tiles of the album's mosaic, or ``[]`` when the post is drawn without one.
+
+        One tile per picture and video of the album, in the order of its messages — Telegram lays
+        an album out as one grid, pictures and videos mixed: ``{"kind": "picture" | "video", "media":
+        row}``, and ``{"kind": "missing_picture" | "missing_video", "media": None}`` for a message
+        whose file is not stored. Empty for a post with fewer than two tiles (drawn alone, across the card)
+        and for an album with no stored file (one placeholder says so): the template then falls
+        back on ``album_pictures`` / ``album_videos`` and their ``album_missing_*``.
+        """
+        if not self.is_album:
+            return []
+        stored: dict[int, list[dict[str, Any]]] = {}
+        for kind, rows, file_attr in (
+            ("picture", self.album_pictures, "picture"),
+            ("video", self.album_videos, "video"),
+        ):
+            for row in rows:
+                if getattr(row, file_attr, None):
+                    stored.setdefault(row.message_id, []).append({"kind": kind, "media": row})
+        if not stored:
+            return []
+        tiles: list[dict[str, Any]] = []
+        for message_id, media_type in self._album_siblings():
+            if message_id in stored:
+                tiles.extend(stored[message_id])
+            elif media_type in self._MOSAIC_MISSING_KINDS:
+                tiles.append({"kind": self._MOSAIC_MISSING_KINDS[media_type], "media": None})
+        return tiles if len(tiles) > 1 else []
+
     @classmethod
     def attach_album_data(cls, messages: "Iterable[Message]") -> None:
         """Bulk-load album sibling media and sizes for a page of messages.
@@ -672,7 +717,8 @@ class Message(TelegramBaseModel):
           and grouping by the same key.
 
         The results are stored on each album head as ``_album_cache`` (a
-        dict keyed by media type) and ``_album_size_cache`` (an int). The
+        dict keyed by media type), ``_album_size_cache`` (an int) and
+        ``_album_siblings_cache`` (the album's messages in order). The
         property getters read these caches first; if absent (e.g. the view
         didn't call this) they fall back to the original per-message query
         so existing call sites stay correct.
@@ -695,10 +741,15 @@ class Message(TelegramBaseModel):
             return
 
         q = reduce(or_, (Q(channel_id=c, grouped_id=g) for c, g in album_keys))
-        sibling_rows = list(cls.objects.filter(q).values("id", "channel_id", "grouped_id", "media_type"))
+        sibling_rows = list(
+            cls.objects.filter(q).order_by("telegram_id").values("id", "channel_id", "grouped_id", "media_type")
+        )
 
         sibling_ids: list[int] = []
         sizes: dict[tuple[int, int], int] = defaultdict(int)
+        # Per album, its messages in Telegram's order: what ``album_mosaic`` walks to interleave
+        # pictures and videos and to put a placeholder where a file is not stored.
+        siblings: dict[tuple[int, int], list[tuple[int, str]]] = defaultdict(list)
         # Per-album-key counts of sibling messages whose `media_type` is the
         # given value. Powers the `album_missing_*` placeholder properties so
         # a video sibling whose file wasn't downloaded still shows up as a
@@ -708,6 +759,7 @@ class Message(TelegramBaseModel):
             sibling_ids.append(row["id"])
             key = (row["channel_id"], row["grouped_id"])
             sizes[key] += 1
+            siblings[key].append((row["id"], row["media_type"]))
             if row["media_type"]:
                 sibling_type_counts[key][row["media_type"]] += 1
 
@@ -736,6 +788,7 @@ class Message(TelegramBaseModel):
             msg._album_cache = media_lookups.get(key, {k: [] for k in cls._ALBUM_CACHE_KEYS})
             msg._album_size_cache = sizes.get(key, 1)
             msg._album_sibling_type_counts = dict(sibling_type_counts.get(key, {}))
+            msg._album_siblings_cache = siblings.get(key, [])
 
     @classmethod
     def attach_reply_targets(cls, messages: "Iterable[Message]") -> None:

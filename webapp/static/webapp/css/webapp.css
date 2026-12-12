@@ -687,9 +687,11 @@ body {
   margin-bottom: 0;
 }
 
+/* A post's one picture or video: across the card, as an album is, whatever its own size. */
 .post-image {
-  max-width: 100%;
   display: block;
+  width: 100%;
+  height: auto;
 }
 
 .post-image-link {
@@ -700,6 +702,92 @@ body {
 .post-image-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/* ---------- Album mosaic (post_album.js) ---------- */
+/* An album's pictures and videos as one grid, across the card. Without the script, equal cells:
+   three a row, the first tile across the row when one is left over (and for three tiles), the
+   first two sharing a row when two are. With it (.is-laid-out) each tile has the place Telegram's
+   apps give it, in percentages of a box as wide as the card and of the album's proportions. */
+.post-album {
+  --album-gap: 2px;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: var(--album-gap);
+}
+
+.post-album-tile {
+  position: relative;
+  display: block;
+  grid-column: span 2;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.post-album-tile:first-child:nth-last-child(3n+2),
+.post-album-tile:first-child:nth-last-child(3n+2)+.post-album-tile,
+.post-album-tile:first-child:nth-last-child(3)~.post-album-tile {
+  grid-column: span 3;
+  aspect-ratio: 4 / 3;
+}
+
+.post-album-tile:first-child:nth-last-child(3n+1),
+.post-album-tile:first-child:nth-last-child(3) {
+  grid-column: span 6;
+  aspect-ratio: 2;
+}
+
+.post-album.is-laid-out {
+  display: block;
+  position: relative;
+  aspect-ratio: var(--album-ratio);
+}
+
+.post-album.is-laid-out .post-album-tile {
+  position: absolute;
+  aspect-ratio: auto;
+}
+
+.post-album-tile img,
+.post-album-tile video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.post-album-tile[data-lightbox-type="video"] {
+  cursor: pointer;
+}
+
+.post-album-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .55);
+  color: #fff;
+  font-size: 1.75rem;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.post-album-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.post-album-missing i {
+  font-size: 1.75rem;
+  opacity: .5;
 }
 
 .media-placeholder {
@@ -3047,7 +3135,7 @@ a.post-tag.is-dark:hover {
   color: var(--danger);
 }
 
-/* ---------- Picture viewer (post_lightbox.js) ---------- */
+/* ---------- Picture and video viewer (post_lightbox.js) ---------- */
 /* Always dark, whatever the theme: pictures read best on a dim surround. */
 html.lightbox-open {
   overflow: hidden;
@@ -3077,6 +3165,13 @@ html.lightbox-open {
   object-fit: contain;
   box-shadow: 0 8px 32px rgba(0, 0, 0, .6);
   transition: opacity .15s;
+}
+
+.lightbox-video {
+  max-width: 100%;
+  max-height: 100%;
+  background: #000;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .6);
 }
 
 .lightbox.is-loading .lightbox-img {
