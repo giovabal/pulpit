@@ -61,6 +61,8 @@ function _cards(items) {
 }
 
 // columns: [{label, number, title}]; rows: arrays of cell HTML (already escaped) or {html, sort, cls, style, title}.
+// Every table stays in the page's text column and scrolls sideways when it is wider: .export-wide only
+// widens a direct child of .export-wrap, and inside a section it would set the table in from the text.
 function _table(caption, columns, rows, opts) {
     opts = opts || {};
     var head = "<tr>" + columns.map(function(c) {
@@ -76,7 +78,7 @@ function _table(caption, columns, rows, opts) {
                 (c.title ? " title=\"" + escHtml(c.title) + "\"" : "") + ">" + c.html + "</td>";
         }).join("") + "</tr>";
     }).join("");
-    return "<div class=\"table-responsive" + (opts.wide ? " export-wide" : "") + "\"><table class=\"table table-hover table-sm" + (opts.sortable === false ? "" : " sortable") + "\" aria-label=\"" + escHtml(caption) + "\">" +
+    return "<div class=\"table-responsive\"><table class=\"table table-hover table-sm" + (opts.sortable === false ? "" : " sortable") + "\" aria-label=\"" + escHtml(caption) + "\">" +
         "<caption class=\"small text-muted\">" + escHtml(caption) + "</caption><thead>" + head + "</thead><tbody>" + body + "</tbody></table></div>";
 }
 
@@ -177,7 +179,7 @@ function _participation(target, data) {
                 _num(r.effective_number, _dec(r.effective_number, 0)),
                 _num(r.hyperactive_reply_share, _pct(r.hyperactive_reply_share)),
             ];
-        }), { wide: true });
+        }));
     target.innerHTML = html;
     _lorenzChart(document.getElementById("au-lorenz"), data.lorenz, o.gini);
     _activityChart(document.getElementById("au-activity"), data.bins);
@@ -398,7 +400,7 @@ function _overlap(target, data) {
     html.push("<p class=\"small text-muted mb-1\">Shared commenters per pair of channels; the tint is the ratio to the expectation — <span class=\"audience-key audience-key--pos\">more than chance</span>, " +
         "<span class=\"audience-key audience-key--neg\">fewer</span> — and the stars mark significance: " + escHtml(sigLegend("q")) +
         " Pairs with fewer than 3 commenters shared and expected stay untinted. Hover a cell for the figures. Columns follow the rows' numbers.</p>");
-    html.push(_table("Channel × channel shared commenters", columns, rows, { sortable: false, wide: true }));
+    html.push(_table("Channel × channel shared commenters", columns, rows, { sortable: false }));
 
     function chName(key) {
         return function(pr) { return byId[pr[key]] ? _channel(byId[pr[key]].channel) : escHtml(pr[key]); };
@@ -504,7 +506,7 @@ function _channelCommenters(target, data) {
             { html: first === last ? first : first + " – " + last, sort: r.first || "" },
             { html: _isNil(r.cited) ? "<span class=\"text-muted\">" + MISSING + "</span>" : (r.cited ? "yes" : "no"), sort: _isNil(r.cited) ? "" : (r.cited ? 1 : 0) },
         ];
-    }), { wide: true });
+    }));
     target.innerHTML = html;
 }
 

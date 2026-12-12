@@ -182,7 +182,9 @@ h6 {
 /* ── Content wrappers ───────────────────────────────────────── */
 /* Full-bleed grid: text/headings are confined to the centre column
    (≤ 1340 px); .export-wide spans the full grid with 3rem padding so its
-   content is always 3rem from each viewport edge.
+   content is always 3rem from each viewport edge. It works on a direct
+   child of .export-wrap only: deeper, it is no grid item and the margins
+   alone set the block in from the text.
    Side columns are exactly 3rem until the viewport exceeds
    1340 + 2×3rem = 1436 px, then they grow to keep the text centred.   */
 .export-wrap {
