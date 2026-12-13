@@ -1364,7 +1364,9 @@ class Command(BaseCommand):
                 "Generate a behavioural equivalence matrix page (behavioural_equivalence.html) showing "
                 "pairwise Gower similarity of channels' behavioural-measure profiles (amplification, "
                 "content and visual originality, diffusion lag, followers, message count); "
-                "a share compared as it is, any other measure by rank, on the measures both channels have."
+                "a share compared as it is, any other measure by rank, on the measures both channels have. "
+                "Needs at least one of AMPLIFICATION, CONTENTORIGINALITY, VISUALORIGINALITY, DIFFUSIONLAG in "
+                "--measures."
             ),
         )
         parser.add_argument(
@@ -1975,6 +1977,7 @@ class Command(BaseCommand):
         edge_weight_strategy: str,
         vacancy_measures: list[str],
         do_interest_structural: bool = False,
+        do_behavioural_equivalence: bool = False,
     ) -> None:
         """Validate all settings. Raises CommandError on failure.
 
@@ -2027,6 +2030,8 @@ class Command(BaseCommand):
                         f"Add it, or clear the basis to auto-resolve from the computed partitions."
                     )
         measure_names = {i.measure for i in measure_instances}
+        if do_behavioural_equivalence and (error := measures.behavioural_matrix_error(measure_names)):
+            raise CommandError(f"--behavioural-equivalence: {error}. Add one to --measures.")
         if "MODULEROLE" in measure_names and not communities_strategy:
             raise CommandError(
                 "MODULEROLE (Guimerà-Amaral role) needs a community partition: add at least one "
@@ -3336,6 +3341,7 @@ class Command(BaseCommand):
             edge_weight_strategy,
             list(selected_vacancy_measures),
             do_interest_structural=_o("interest_structural", False),
+            do_behavioural_equivalence=bool(_o("behavioural_equivalence", False)),
         )
 
         # Robustness strategies — parse, validate, expand ALL.

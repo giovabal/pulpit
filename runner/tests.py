@@ -1560,6 +1560,29 @@ class ExportCalibrationStateTests(TestCase):
         self.assertIn("/manage/calibration/?export=", page)
 
 
+class BehaviouralMatrixNeedsBehaviourTests(TestCase):
+    """Followers and message count are always computed: alone they would compare sizes under the name of behaviour."""
+
+    def test_the_form_refuses_the_matrix_without_a_measure_of_behaviour(self):
+        from runner.views import _validate_post_constraints
+
+        for measures in ([], ["PAGERANK"], ["PAGERANK", "UPTAKELAG"]):
+            with self.subTest(measures=measures), self.assertRaisesRegex(ValueError, "Behavioural equivalence"):
+                _validate_post_constraints(
+                    "structural_analysis", FakePost({"behavioural_equivalence": "on", "measures": measures})
+                )
+
+    def test_one_measure_of_behaviour_is_enough_and_the_matrix_left_off_asks_for_none(self):
+        from runner.views import _validate_post_constraints
+
+        for measures in (["DIFFUSIONLAG"], ["PAGERANK", "AMPLIFICATION"], ["CONTENTORIGINALITY"], ["ALL"]):
+            with self.subTest(measures=measures):
+                _validate_post_constraints(
+                    "structural_analysis", FakePost({"behavioural_equivalence": "on", "measures": measures})
+                )
+        _validate_post_constraints("structural_analysis", FakePost({"measures": ["PAGERANK"]}))
+
+
 class BuildArgsExportNetworkTests(TestCase):
     def test_a_saved_calibration_is_named_on_the_command_line(self):
         from runner.views import _validate_post_constraints

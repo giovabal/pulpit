@@ -1218,6 +1218,13 @@ def _validate_post_constraints(task: str, post: Any, *, launching: bool = False)
                         f"(currently: {present}), or left blank to auto-resolve"
                     )
 
+        # The behavioural equivalence matrix compares what the channels do: with none of the measures of
+        # behaviour it would compare their sizes (net_measures.behavioural_matrix_error, as the command checks).
+        if post.get("behavioural_equivalence"):
+            matrix_error = net_measures.behavioural_matrix_error({inst.measure for inst in parsed_measures})
+            if matrix_error:
+                raise ValueError(f"Behavioural equivalence: {matrix_error}")
+
         # The consensus matrix and the CONSENSUS strategy aggregate the same inputs: the
         # algorithmic partitions minus KCORE (a shell decomposition), SBM (blocks of channels that cite and are
         # cited alike, not cohesive groups), LEIDEN_TEMPORAL and CONSENSUS itself

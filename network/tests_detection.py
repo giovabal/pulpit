@@ -1805,6 +1805,25 @@ class OptionCheckTests(TestCase):
         self.assertTrue(community.is_selected_basis("LEIDEN_CPM", strategies))
         self.assertFalse(community.is_selected_basis("LEIDEN", strategies))
 
+    def test_the_behavioural_matrix_is_refused_without_a_measure_of_behaviour(self) -> None:
+        from network.community_stats import BEHAVIOURAL_VOLUME_KEYS
+
+        # The measures of behaviour and the two volumes are the matrix's features, and nothing else is.
+        features = set(measures_module.BEHAVIOUR_MEASURES.values()) | BEHAVIOURAL_VOLUME_KEYS
+        self.assertEqual(features, BEHAVIOURAL_MEASURE_KEYS)
+        self.assertLessEqual(set(measures_module.BEHAVIOUR_MEASURES), measures_module.VALID_MEASURES)
+        strategies = parse_strategies(["LEIDEN"])
+
+        def validate(tokens: list[str], **asked: bool) -> None:
+            Command()._validate_settings(strategies, parse_measures(tokens), [], ["CHANNEL"], "", [], **asked)
+
+        for tokens in ([], ["PAGERANK", "UPTAKELAG"]):
+            with self.subTest(tokens=tokens), self.assertRaisesRegex(CommandError, "--behavioural-equivalence"):
+                validate(tokens, do_behavioural_equivalence=True)
+        for tokens in (["VISUALORIGINALITY"], ["PAGERANK", "DIFFUSIONLAG(window=7)"], ["ALL"]):
+            validate(tokens, do_behavioural_equivalence=True)
+        validate(["PAGERANK"])  # not asked for: nothing to check
+
     def test_counts_cannot_be_modelled_on_shares(self) -> None:
         strategies = parse_strategies(["SBM(weights=POISSON)"])
         for weighting in ("PARTIAL_REFERENCES", "PARTIAL_MESSAGES"):

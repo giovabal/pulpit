@@ -72,6 +72,32 @@ BEHAVIOURAL_MEASURE_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# The measures that say what a channel does, and the column each writes: the features of the behavioural
+# equivalence matrix besides the two volumes (fans, messages_count), which every run computes. The matrix
+# needs one of them at least (:func:`behavioural_matrix_error`).
+BEHAVIOUR_MEASURES: dict[str, str] = {
+    "AMPLIFICATION": "amplification_factor",
+    "CONTENTORIGINALITY": "content_originality",
+    "VISUALORIGINALITY": "visual_originality",
+    "DIFFUSIONLAG": "diffusion_lag",
+}
+
+
+def behavioural_matrix_error(measure_names: "set[str] | frozenset[str]") -> str:
+    """Why no behavioural equivalence matrix can be made of a run's measures (their tokens' names), or ``""``.
+
+    Followers and message count are computed whatever the measures, so the matrix could always be filled: with
+    none of :data:`BEHAVIOUR_MEASURES` beside them it would compare how large two channels are, under the name
+    of how they behave. Asked for that way it is refused before anything is computed.
+    """
+    if measure_names & set(BEHAVIOUR_MEASURES):
+        return ""
+    return (
+        f"it needs at least one measure of what a channel does ({', '.join(BEHAVIOUR_MEASURES)}): followers and "
+        "message count alone would compare the channels' sizes"
+    )
+
+
 VALID_NETWORK_STAT_GROUPS: frozenset[str] = frozenset(
     {
         "SIZE",
