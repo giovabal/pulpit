@@ -25,6 +25,7 @@ from network.management.commands.structural_analysis import (
     Command,
     _fit_summary_text,
     _groups_text,
+    _not_cohesive_text,
     _resolve_community_basis,
 )
 from network.measures import _centrality as centrality, canonical_measure_key, parse_measures
@@ -1130,6 +1131,137 @@ class ConsensusInputTests(TestCase):
         self.assertEqual(fits[strategies[2].key]["identical_inputs"], [["Leiden", "Leiden directed"]])
         self.assertIn("Leiden and Leiden directed are the same partition here", out.getvalue())
         self.assertIn("2 communities, 3 channels without a tie", out.getvalue())
+
+
+class FitsWithinReachTests(TestCase):
+    """A block model's fits are not all witnesses of the same standing: a description length is a log-probability."""
+
+    REPORTED = [0, 0, 0, 1, 1, 1]
+    MOVED = [0, 0, 0, 1, 1, 0]
+    ONE_BLOCK = [0, 0, 0, 0, 0, 0]
+
+    def test_only_the_fits_the_model_does_not_rule_out_are_counted(self) -> None:
+        # The best fit, one fit half a nat above it, and three that stopped at a single block ten nats above.
+        runs = [(100.0, self.REPORTED), (100.5, self.MOVED), *[(110.0, self.ONE_BLOCK)] * 3]
+        diagnostics: dict = {}
+        best = community._best_sbm_run(runs, diagnostics_out=diagnostics, compare_on=None, agreement_out=None)
+        self.assertEqual(best, 0)
+        self.assertEqual(diagnostics["within_reach"], 1)
+        self.assertAlmostEqual(diagnostics["reach_nats"], 4.6052)
+        # The stability over all four other fits is dragged down by the three that found nothing.
+        self.assertLess(diagnostics["stability"], 0.2)
+        self.assertGreater(diagnostics["stability_within_reach"], diagnostics["stability"])
+
+    def test_a_fit_that_stands_alone_has_no_stability_within_reach(self) -> None:
+        runs = [(100.0, self.REPORTED), (105.0, self.MOVED), (130.0, self.ONE_BLOCK)]
+        diagnostics: dict = {}
+        community._best_sbm_run(runs, diagnostics_out=diagnostics, compare_on=None, agreement_out=None)
+        self.assertEqual(diagnostics["within_reach"], 0)
+        self.assertIsNone(diagnostics["stability_within_reach"])
+        self.assertIn("0 of the other fits within 4.6 nats", _fit_summary_text(diagnostics))
+
+    def test_a_modularity_detector_has_no_such_figure(self) -> None:
+        diagnostics: dict = {}
+        community._select_best_run(
+            [(0.4, self.REPORTED), (0.3, self.MOVED)], objective="modularity", diagnostics_out=diagnostics
+        )
+        self.assertNotIn("within_reach", diagnostics)
+        self.assertNotIn("within", _fit_summary_text(diagnostics))
+
+
+class CohesionReadingTests(TestCase):
+    """The planted-partition model does not ask its groups to be communities: its result is read for it."""
+
+    @staticmethod
+    def _model(edges: list[tuple[int, int]], nodes: int) -> community.SbmModel:
+        return community.SbmModel(strategy="SBM_ASSORTATIVE", nodes=nodes, edges=tuple(edges))
+
+    def test_two_triangles_are_communities(self) -> None:
+        model = self._model([(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (2, 3)], 6)
+        reading = community._cohesion_reading(model, [0, 0, 0, 1, 1, 1])
+        # Six of seven ties inside; each group holds half the degrees: 6/7 − 2 · (1/2)².
+        self.assertAlmostEqual(reading["modularity_fitted"], round(6 / 7 - 0.5, 4))
+        self.assertEqual((reading["groups_compared"], reading["groups_not_cohesive"]), (2, 0))
+        self.assertIs(reading["assortative"], True)
+
+    def test_those_that_cite_and_those_that_are_cited_are_not(self) -> None:
+        # Every tie runs from one side to the other: no tie inside either group.
+        model = self._model([(source, target) for source in (0, 1, 2) for target in (3, 4, 5)], 6)
+        reading = community._cohesion_reading(model, [0, 0, 0, 1, 1, 1])
+        self.assertAlmostEqual(reading["modularity_fitted"], -0.5)
+        self.assertEqual((reading["groups_compared"], reading["groups_not_cohesive"]), (2, 2))
+        self.assertIs(reading["assortative"], False)
+        self.assertIn("fewer ties inside", _not_cohesive_text(reading))
+
+    def test_one_group_among_cohesive_ones_is_counted_and_the_partition_stays_assortative(self) -> None:
+        # Two groups of five channels all tied to one another, and two channels tied to three of each group
+        # and not to each other.
+        first, second = range(5), range(5, 10)
+        edges = [(a, b) for group in (first, second) for a in group for b in group if a < b]
+        edges += [(hub, other) for hub in (10, 11) for other in (0, 1, 2, 5, 6, 7)]
+        reading = community._cohesion_reading(self._model(edges, 12), [0] * 5 + [1] * 5 + [2] * 2)
+        self.assertIs(reading["assortative"], True)
+        self.assertEqual((reading["groups_compared"], reading["groups_not_cohesive"]), (3, 1))
+        self.assertEqual(_not_cohesive_text(reading), "")
+
+    def test_a_single_group_claims_nothing(self) -> None:
+        model = self._model([(0, 1), (1, 2), (2, 0)], 4)
+        reading = community._cohesion_reading(model, [0, 0, 0, 0])
+        self.assertIsNone(reading["assortative"])
+        self.assertEqual((reading["groups_compared"], reading["groups_not_cohesive"]), (0, 0))
+        self.assertEqual(community._cohesion_reading(self._model([], 3), [0, 1, 2]), {})
+
+    def test_a_result_without_communities_is_no_automatic_basis_for_the_roles(self) -> None:
+        graph = nx.DiGraph()
+        graph.graph[community.COMMUNITY_STABILITY_KEY] = {
+            "sbm_assortative": {"communities": {}, "fit": {"assortative": False}},
+            "leiden": {"communities": {}, "fit": {}},
+        }
+        flagged = community.not_cohesive_partitions(graph)
+        self.assertEqual(flagged, {"sbm_assortative"})
+        (auto,) = parse_measures(["MODULEROLE"])
+        self.assertEqual(_resolve_community_basis(auto, ["sbm_assortative", "labelgroup3"], flagged), "labelgroup3")
+        self.assertEqual(_resolve_community_basis(auto, ["sbm_assortative", "labelgroup3"]), "sbm_assortative")
+        (explicit,) = parse_measures(["MODULEROLE(basis=SBM_ASSORTATIVE)"])
+        self.assertEqual(_resolve_community_basis(explicit, ["sbm_assortative"], flagged), "sbm_assortative")
+
+    def _consensus(self, tokens: list[str]) -> tuple[dict, str, list]:
+        graph = two_blocs_and_leftovers()
+        for node in graph:
+            graph.nodes[node]["data"] = {}
+        channel_dict = {node: {"data": graph.nodes[node]["data"]} for node in graph}
+        strategies = parse_strategies(tokens)
+        command = Command()
+        out = io.StringIO()
+        command.stdout = OutputWrapper(out)
+        fits: dict = {}
+        options = {"community_palette": "viridis", "community_palette_reversed": False, "community_backbone_alpha": 0.0}
+        not_communities = {
+            "modularity_fitted": -0.1,
+            "groups_compared": 2,
+            "groups_not_cohesive": 2,
+            "assortative": False,
+        }
+        with mock.patch.object(community, "_cohesion_reading", return_value=not_communities):
+            command._compute_communities(graph, channel_dict, [], strategies, options, fits_out=fits)
+        return fits, out.getvalue(), strategies
+
+    def test_a_result_without_communities_is_no_vote_in_the_consensus(self) -> None:
+        if not HAS_GRAPH_TOOL:
+            self.skipTest("graph-tool not installed")
+        fits, log, strategies = self._consensus(["LEIDEN", "LEIDEN_DIRECTED", "SBM_ASSORTATIVE", "CONSENSUS"])
+        self.assertEqual(fits[strategies[3].key]["inputs_left_out"], [strategies[2].label])
+        self.assertIn("(from 2 partitions)", log)
+        self.assertIn(f"{strategies[2].label} left out", log)
+        self.assertIn("fewer ties inside", log)
+
+    def test_it_stays_when_fewer_than_two_other_inputs_remain(self) -> None:
+        if not HAS_GRAPH_TOOL:
+            self.skipTest("graph-tool not installed")
+        fits, log, strategies = self._consensus(["LEIDEN", "SBM_ASSORTATIVE", "CONSENSUS"])
+        self.assertNotIn("inputs_left_out", fits[strategies[2].key])
+        self.assertIn("(from 2 partitions)", log)
+        self.assertIn("counts all the same", log)
 
 
 class ModuleRoleEdgeTests(TestCase):

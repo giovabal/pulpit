@@ -10,9 +10,13 @@ A *removal order* is a list of node IDs ordered from "first to remove" to
   removal (``_dyn`` suffix).  Much more aggressive and much costlier.
 
 Tie-breaking is deterministic (ascending node ID) so non-random strategies
-are reproducible without an ``rng``.  All current strategies sort *descending*
-by score; the ``inverse`` flag on :class:`StrategySpec` exists for future
-strategies whose low values flag the critical nodes.
+are reproducible without an ``rng``.  A strategy whose score ties many nodes
+at once names its own rule first (``tie_fn`` on :class:`StrategySpec`): the
+collective-influence score is zero for every node as soon as no node has a
+connected neighbour two steps away, long before the graph is in pieces, and
+node IDs would then decide most of the order.  All current strategies sort
+*descending* by score; the ``inverse`` flag on :class:`StrategySpec` exists
+for future strategies whose low values flag the critical nodes.
 
 A single registry — :data:`STRATEGY_SPECS` — drives the available
 strategies, their human labels, score functions, and sort direction.
@@ -69,6 +73,8 @@ import numpy as np
 # diameter); 2 is a cheaper approximation, keeping the per-node cost
 # proportional to the two-hop neighbourhood.
 CI_RADIUS = 2
+# What orders the nodes the collective-influence score ties (``_collective_influence_ties``).
+CI_TIES_RULE = "the score at each smaller radius, then the number of neighbours, then the node ID"
 
 # PageRank attack order (``pagerank`` / ``pagerank_dyn``): networkx's defaults, named and passed
 # explicitly.  Robustness-scoped — independent of the PAGERANK measure's settings.
@@ -99,12 +105,17 @@ class StrategySpec:
     ``inverse``         when True, sort *ascending* — used for measures where
                         low values flag critical nodes
     ``kind``            ``"random"``, ``"static"``, or ``"dynamic"``
+    ``tie_fn``          ``(g: nx.DiGraph) -> dict[node, tuple[float, ...]]``:
+                        what orders the nodes the score ties, each value
+                        *descending*, before the node ID; ``None`` = the ID
+                        alone
     """
 
     label: str
     score_fn: Callable[[nx.DiGraph], dict[Any, float]] | None
     inverse: bool = False
     kind: Literal["random", "static", "dynamic"] = "static"
+    tie_fn: Callable[[nx.DiGraph], dict[Any, tuple[float, ...]]] | None = None
 
 
 # ── Score functions ─────────────────────────────────────────────────────────
@@ -167,11 +178,10 @@ def _undirected_adjacency(g: nx.DiGraph) -> dict[Any, set]:
     return adj
 
 
-def _collective_influence(g: nx.DiGraph) -> dict[Any, float]:
+def _ci_scores(adj: dict[Any, set], radius: int) -> dict[Any, float]:
     # CI_ℓ(i) = (k_i − 1) · Σ_{j ∈ ∂Ball(i, ℓ)} (k_j − 1) — Morone & Makse
     # (2015) eq. (5) — on the undirected simple projection, unweighted.  The
     # frontier ∂Ball is the set of nodes at distance exactly ℓ from i.
-    adj = _undirected_adjacency(g)
     scores: dict[Any, float] = {}
     for node, neighbours in adj.items():
         k = len(neighbours)
@@ -180,13 +190,27 @@ def _collective_influence(g: nx.DiGraph) -> dict[Any, float]:
             continue
         visited = {node} | neighbours
         frontier = neighbours
-        for _ in range(CI_RADIUS - 1):
+        for _ in range(radius - 1):
             frontier = {j for x in frontier for j in adj[x]} - visited
             if not frontier:
                 break
             visited |= frontier
         scores[node] = float((k - 1) * sum(len(adj[j]) - 1 for j in frontier))
     return scores
+
+
+def _collective_influence(g: nx.DiGraph) -> dict[Any, float]:
+    return _ci_scores(_undirected_adjacency(g), CI_RADIUS)
+
+
+def _collective_influence_ties(g: nx.DiGraph) -> dict[Any, tuple[float, ...]]:
+    # What orders the nodes CI_ℓ ties: the same score at each smaller radius, down to ℓ = 1, then the number
+    # of neighbours (the order of CI_0 = (k − 1)², which also tells one neighbour from none).  CI_ℓ is zero
+    # for a node with nothing connected ℓ steps away — the centre of a star, at ℓ = 2 — so on a few hundred
+    # nodes every score reaches zero while a large component still holds.
+    adj = _undirected_adjacency(g)
+    smaller = [_ci_scores(adj, radius) for radius in range(CI_RADIUS - 1, 0, -1)]
+    return {node: (*(scores[node] for scores in smaller), float(len(adj[node]))) for node in adj}
 
 
 def _fragmentation_damage(g: nx.DiGraph) -> dict[Any, float]:
@@ -241,7 +265,9 @@ STRATEGY_SPECS: dict[str, StrategySpec] = {
     # Bridges / cut positions
     "betweenness": StrategySpec("Betweenness", _weighted_betweenness),
     # Dismantling (optimal-percolation / key-player lineage)
-    "collective_influence": StrategySpec("Collective Influence", _collective_influence),
+    "collective_influence": StrategySpec(
+        "Collective Influence", _collective_influence, tie_fn=_collective_influence_ties
+    ),
     # Visibility (metadata, not structure)
     "subscribers": StrategySpec("Subscribers", _subscribers),
     # Dynamic variants
@@ -251,7 +277,9 @@ STRATEGY_SPECS: dict[str, StrategySpec] = {
     "betweenness_dyn": StrategySpec("Betweenness (dyn)", _weighted_betweenness, kind="dynamic"),
     # The canonical CI algorithm is adaptive (remove the top-CI node, rescore);
     # the static variant above is the one-shot ranking counterpart.
-    "collective_influence_dyn": StrategySpec("Collective Influence (dyn)", _collective_influence, kind="dynamic"),
+    "collective_influence_dyn": StrategySpec(
+        "Collective Influence (dyn)", _collective_influence, kind="dynamic", tie_fn=_collective_influence_ties
+    ),
     # Greedy fragmentation is inherently adaptive — a static variant would rank
     # almost every node by the same 2(s−1) formula and degenerate to tie-breaks.
     "fragmentation_dyn": StrategySpec("Greedy fragmentation (dyn)", _fragmentation_damage, kind="dynamic"),
@@ -273,6 +301,17 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         source=f"{_SOURCE}: CI_RADIUS",
         note="Morone & Makse (2015) test ℓ = 1–5 and find the result settled from ℓ = 3–4; 2 is a cheaper "
         "approximation.",
+    ),
+    FixedParameter(
+        name="Collective-influence ties",
+        value=CI_TIES_RULE,
+        scope="robustness",
+        affects="The order of the nodes the collective-influence score ties. The score is zero for a node with "
+        "nothing connected ℓ hops away (the centre of a star), so every score reaches zero while a large component "
+        "still holds; these nodes then go by the score at the smaller radii and by their number of neighbours, "
+        "not by their ID.",
+        source=f"{_SOURCE}: CI_TIES_RULE",
+        note="Pulpit's own rule; the paper's networks are large enough for the ties not to matter.",
     ),
     FixedParameter(
         name="PageRank attack: damping factor α",
@@ -416,7 +455,7 @@ def removal_order(
     if spec.score_fn is None:
         raise ValueError(f"strategy {canonical!r} has no score function")
     scores = spec.score_fn(G)
-    return _sort_by_scores(G, scores, inverse=spec.inverse)
+    return _sort_by_scores(G, scores, inverse=spec.inverse, ties=spec.tie_fn(G) if spec.tie_fn else None)
 
 
 def _random_order(G: nx.DiGraph, rng: np.random.Generator | None) -> list[Any]:
@@ -427,11 +466,25 @@ def _random_order(G: nx.DiGraph, rng: np.random.Generator | None) -> list[Any]:
     return [nodes[i] for i in indices]
 
 
-def _sort_by_scores(G: nx.DiGraph, scores: dict[Any, float], *, inverse: bool) -> list[Any]:
-    # Descending by score (or ascending if ``inverse``), ascending by node ID for ties.
-    if inverse:
-        return sorted(G.nodes(), key=lambda n: (scores.get(n, float("inf")), n))
-    return sorted(G.nodes(), key=lambda n: (-scores.get(n, 0.0), n))
+def _rank_key(
+    scores: dict[Any, float], *, inverse: bool, ties: dict[Any, tuple[float, ...]] | None = None
+) -> Callable[[Any], tuple]:
+    # First to remove = smallest key: descending by score (ascending if ``inverse``), then the strategy's
+    # own tie values, each descending, then ascending by node ID.
+    missing = float("inf") if inverse else 0.0
+    sign = 1.0 if inverse else -1.0
+
+    def key(node: Any) -> tuple:
+        broken = tuple(-value for value in ties[node]) if ties is not None else ()
+        return (sign * scores.get(node, missing), *broken, node)
+
+    return key
+
+
+def _sort_by_scores(
+    G: nx.DiGraph, scores: dict[Any, float], *, inverse: bool, ties: dict[Any, tuple[float, ...]] | None = None
+) -> list[Any]:
+    return sorted(G.nodes(), key=_rank_key(scores, inverse=inverse, ties=ties))
 
 
 def _dynamic_order(G: nx.DiGraph, spec: StrategySpec) -> list[Any]:
@@ -445,10 +498,13 @@ def _dynamic_order(G: nx.DiGraph, spec: StrategySpec) -> list[Any]:
         if not scores:
             order.extend(sorted(g.nodes()))
             break
-        if spec.inverse:
-            nid = min(g.nodes(), key=lambda n: (scores.get(n, float("inf")), n))
-        else:
-            nid = min(g.nodes(), key=lambda n: (-scores.get(n, 0.0), n))
+        nid = min(g.nodes(), key=_rank_key(scores, inverse=spec.inverse))
+        if spec.tie_fn is not None:
+            # The tie values are read only where the score leaves more than one node first.
+            missing = float("inf") if spec.inverse else 0.0
+            first = [n for n in g.nodes() if scores.get(n, missing) == scores.get(nid, missing)]
+            if len(first) > 1:
+                nid = min(first, key=_rank_key(scores, inverse=spec.inverse, ties=spec.tie_fn(g)))
         order.append(nid)
         g.remove_node(nid)
     return order

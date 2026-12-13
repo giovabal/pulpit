@@ -201,7 +201,7 @@ Edge direction is fixed: a forward of Y's content by X produces an X→Y edge (c
 | `outputs.vertical_layout` | Orient the graph viewport vertically (`--vertical-layout`) | `false` |
 | `outputs.structural_similarity` | Generate the pairwise structural equivalence matrix (Lorrain & White 1971: cosine of weighted in+out tie profiles over third channels) | `false` |
 | `outputs.behavioural_equivalence` | Generate the pairwise behavioural equivalence matrix (Gower similarity of behavioural-measure profiles) | `false` |
-| `outputs.dominance` | Run the dominance analysis: David's score ranking and roles per channel, two-sided dependence per connected pair with hypergeometric validation, SpringRank / transitivity / consistency tests of the whole network ([docs](dominance.md)) | `false` |
+| `outputs.dominance` | Run the dominance analysis: SpringRank ranking (with David's score) and roles per channel, two-sided dependence per connected pair with hypergeometric validation, SpringRank / transitivity / consistency tests of the whole network ([docs](dominance.md)) | `false` |
 | `outputs.mrqap` | Fit the dyadic regression of citation ties — same label per partition group, reverse tie, activity and audience — with MRQAP permutation p-values ([docs](dyadic-models.md)) | `false` |
 | `outputs.dyadic_export` | Write `dyads/`: actors, ties, timestamped citation events and yearly waves for ERGM, relational event models and RSiena ([docs](dyadic-models.md)) | `false` |
 | `outputs.consensus_matrix` | Generate the community-detection consensus matrix (requires ≥ 2 non-metadata (non-LABELGROUP) strategies in `communities.strategies`) | `false` |

@@ -634,7 +634,7 @@ _MEASURE_DESCRIPTIONS: dict[str, str] = {
     "HDEGREE": "Largest h such that h channels each cited the channel at least h times.",
     "MODULEROLE": "Guimerà–Amaral within-module degree z, participation coefficient and role, read against the "
     "basis partition, with the share of the channel's neighbours inside its own group and how firm the role is.",
-    "AMPLIFICATION": "Forwards received from channels in scope per own message.",
+    "AMPLIFICATION": "Forwards received from channels in scope per own post known: stored, or named by a forward.",
     "CONTENTORIGINALITY": "1 − the share of the channel's messages that are forwards.",
     "VISUALORIGINALITY": "Share of the channel's picture posts whose images are not copies of another channel's "
     "earlier post.",
@@ -780,8 +780,44 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
             fit_text += _settled_text(fit, unit="channel-period pairs", where=" across the periods")
         else:
             fit_text += _settled_text(fit, unit="channels")
+        fit_text += _within_reach_text(fit)
         parts.append(fit_text)
+    if fit.get("assortative") is False:
+        parts.append(
+            f"not assortative here: modularity {format_value(fit.get('modularity_fitted'))} on the graph fitted, "
+            "its groups hold fewer ties inside than their degrees give — the shortest description divides the "
+            "channels that cite from those that are cited; no input for CONSENSUS, no automatic basis for the roles"
+        )
+    elif fit.get("groups_not_cohesive"):
+        parts.append(
+            f"{format_value(fit['groups_not_cohesive'])} of its {format_value(fit.get('groups_compared'))} groups of "
+            "two channels or more hold no more ties inside than their degrees give (cohesion ≤ 1 in the community "
+            "table): not communities"
+        )
+    for name in fit.get("inputs_left_out") or []:
+        parts.append(f"{name} left out of the inputs: not a partition into communities here")
     return "; ".join(parts) or "—"
+
+
+def _within_reach_text(fit: dict[str, Any]) -> str:
+    """The fits of a block model that come within reach of the reported one (``community._fits_within_reach``),
+    as a continuation of its PARAMETERS.md sentence; empty for any other partition."""
+    if not isinstance(fit.get("within_reach"), numbers.Real):
+        return ""
+    others = int(fit.get("runs", 1)) - 1
+    text = (
+        f"; {format_value(fit['within_reach'])} of the {format_value(others)} other fits within "
+        f"{format_value(fit.get('reach_nats'))} nats of the reported one (partitions the model finds at most "
+        "100 times less probable)"
+    )
+    if isinstance(fit.get("stability_within_reach"), numbers.Real):
+        text += (
+            f", stability among them = {format_value(fit['stability_within_reach'])} — the stability over all the "
+            "fits also counts the ones that stopped further, which say where the optimiser stops"
+        )
+    else:
+        text += ": the reported fit stands alone, and more fits could find a shorter description"
+    return text
 
 
 def _starts_text(fit: dict[str, Any]) -> str:

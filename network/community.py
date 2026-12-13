@@ -722,6 +722,13 @@ SBM_FIT_BETA = math.inf
 #: minimum. Fit k has its own seed (``SBM_SEED + k``), so the set of fits is reproducible. Thirty, not graph-tool's
 #: handful: the fits also measure each channel's assignment stability, a share too coarse to read over ten.
 SBM_FIT_RESTARTS = 30
+#: An SBM-family fit is *within reach* of the reported one when the model finds its partition at most this many
+#: times less probable: a description length at most ``ln`` of it nats longer (``SBM_REACH_NATS``). The fit
+#: summary counts the other fits within reach and gives their agreement with the reported one, beside the
+#: agreement of all of them: a fit that stopped further away says where the optimiser stops, not where the
+#: channels belong.
+SBM_REACH_ODDS = 100
+SBM_REACH_NATS = math.log(SBM_REACH_ODDS)
 #: A channel is *settled* in a partition when at least this share of the other seeded fits put it in the community
 #: reported for it (its assignment stability). Counted in every fit summary, and the level the split-half check
 #: (:func:`_fit_convergence`) is restricted to.
@@ -765,6 +772,12 @@ PP_GREEDY_BETA = math.inf
 #: Which planted-partition model is fitted: False = the non-uniform one of Zhang & Peixoto (2020, §III.A), a
 #: within-community rate for each community and one rate between communities; True = one within rate for all.
 PP_UNIFORM = False
+#: How a planted-partition result is read for cohesion (:func:`_cohesion_reading`).
+PP_COHESION_RULE = (
+    "on the undirected, unweighted graph the model is fitted on, a group of degree sum d is expected d²/4m ties "
+    "inside (m the ties); the partition is assortative when the share of ties inside its groups exceeds the share "
+    "expected (modularity above 0), and a group is cohesive when it holds more ties inside than expected"
+)
 
 _SOURCE = "network/community.py"
 _LEIDENALG_STRATEGIES = ("LEIDEN", "LEIDEN_DIRECTED", "LEIDEN_CPM", "LEIDEN_TEMPORAL", "CONSENSUS")
@@ -1072,7 +1085,22 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "in the community table.",
         constant="SBM_FIT_RESTARTS",
         note="A single agglomerative fit can stop in a poor local minimum; graph-tool's documentation advises "
-        "repeating it and keeping the smallest description length.",
+        "repeating it and keeping the smallest description length. Whether the number is enough on a network is "
+        "a check of the calibration (SBM fits), which a saved calibration can raise.",
+    ),
+    *_per_strategy(
+        _SBM_STRATEGIES,
+        name="Fits within reach: odds",
+        value=SBM_REACH_ODDS,
+        affects="A fit is within reach of the reported one when the model finds its partition at most this many "
+        "times less probable (a description length at most ln of it nats longer). The fit summary counts the "
+        "other fits within reach and gives their agreement with the reported one: a low stability over all the "
+        "fits with a high one within reach means that the optimiser often stops far from the best partition, "
+        "not that the partition is uncertain; no other fit within reach means that more fits could still find "
+        "a shorter description.",
+        constant="SBM_REACH_ODDS",
+        note="A description length is minus the log of the partition's posterior probability, up to a constant: "
+        "a difference in nats is a log of posterior odds (Peixoto 2014).",
     ),
     FixedParameter(
         name="Refinement sweeps",
@@ -1098,6 +1126,18 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "fits are compared.",
         source=f"{_SOURCE}: PP_GREEDY_NITER",
         note="The value in graph-tool's PPBlockState documentation example.",
+    ),
+    FixedParameter(
+        name="Planted-partition result: cohesion",
+        value=PP_COHESION_RULE,
+        scope="strategy:SBM_ASSORTATIVE",
+        affects="The model does not ask its groups to hold more ties inside than between: where the channels "
+        "divide into those that cite and those that are cited, the shortest description is that division. A "
+        "result that is not assortative is reported with a warning, is no input for CONSENSUS (while two other "
+        "inputs remain) and is never the automatic basis of the module roles; the fit summary counts the groups "
+        "that are not cohesive.",
+        source=f"{_SOURCE}: PP_COHESION_RULE",
+        note="Pulpit's own reading of the fitted partition; the description length itself is unchanged.",
     ),
     FixedParameter(
         name="Planted-partition model",
@@ -2340,17 +2380,24 @@ def detect_louvain(
     )
 
 
+#: The SBM-family strategies :func:`seeded_fits` draws fits of: the SBM as a bare ``SBM`` token fits it
+#: (``SBM_DEFAULT_MODE``, unweighted) and the assortative one.
+SEEDED_SBM_FITS: tuple[str, ...] = ("sbm", "sbm_assortative")
+
+
 def seeded_fits(
     graph: nx.DiGraph, strategy: str, seeds: Iterable[int]
 ) -> tuple[list[tuple[float, list[int]]], list[int]]:
-    """The fits a modularity strategy chooses its partition among, one per seed in ``seeds``.
+    """The fits a best-of-N strategy chooses its partition among, one per seed in ``seeds``.
 
-    ``strategy`` is ``"leiden_directed"``, ``"leiden"`` or ``"louvain"``: each fit is the very run the detector
-    makes (:func:`_leiden_fit`, :func:`_louvain_run`), on the graph it builds. Returns the fits as
-    ``(modularity, community per node)`` over one node order and the positions the fits are compared on, the
-    channels with a tie (:func:`_tied_indices`). A detection is the best of the fits of seeds
-    ``SEED … SEED + RUNS − 1``; ``network.calibration`` draws more of them to see what other seeds would have
-    reported.
+    ``strategy`` is ``"leiden_directed"``, ``"leiden"``, ``"louvain"`` or one of :data:`SEEDED_SBM_FITS`
+    (``"sbm"``: the SBM in its default mode, ``"sbm_assortative"``): each fit is the very run the detector
+    makes (:func:`_leiden_fit`, :func:`_louvain_run`, :func:`sbm_fit`), on the graph it builds. Returns the fits
+    as ``(quality, community per node)`` over one node order — the modularity, or minus the description length
+    for the SBM family, so that the best fit is the highest whatever the strategy — and the positions the fits
+    are compared on, the channels with a tie (:func:`_tied_indices`). A detection is the best of the fits of
+    seeds ``SEED … SEED + RUNS − 1``; ``network.calibration`` draws more of them to see what other seeds would
+    have reported. Raises ``ValueError`` for an SBM-family strategy without graph-tool.
     """
     node_ids, node_id_map = _node_id_index(graph)
     runs: list[tuple[float, list[int]]] = []
@@ -2372,6 +2419,11 @@ def seeded_fits(
             _leiden_fit(ig_graph, leidenalg.ModularityVertexPartition, seed, weights="weight" if weights else None)
             for seed in seeds
         )
+    elif strategy in SEEDED_SBM_FITS:
+        model = assortative_model(graph) if strategy == "sbm_assortative" else sbm_model(graph)
+        for seed in seeds:
+            description_length, blocks = sbm_fit(model, seed - SBM_SEED)
+            runs.append((-description_length, [int(block) for block in blocks]))
     else:
         raise ValueError(f"no seeded fits for strategy {strategy!r}")
     return runs, _tied_indices(graph, node_ids)
@@ -2495,6 +2547,15 @@ def _seeded_graph_tool(gt: Any, seed: int = SBM_SEED) -> Iterator[None]:
         np.random.set_state(saved)  # noqa: NPY002
 
 
+def graph_tool_installed() -> bool:
+    """Whether the SBM family can be fitted here: graph-tool is an optional package, not installable by pip."""
+    try:
+        _import_graph_tool()
+    except ImportError:
+        return False
+    return True
+
+
 def _graph_tool_for(strategy: str) -> Any:
     """``graph_tool.all`` for an SBM-family strategy, or a ``ValueError`` that says how to install it."""
     try:
@@ -2603,8 +2664,9 @@ def _best_sbm_run(
     agreement_out: "list[_FitAgreement] | None",
 ) -> int:
     """Which of the fits has the lowest description length (the earliest of equals), recording how the others
-    agree with it (:func:`_select_best_run`, over ``compare_on``)."""
-    return _select_best_run(
+    agree with it (:func:`_select_best_run`, over ``compare_on``) and how the ones within reach of it do
+    (:func:`_fits_within_reach`)."""
+    best = _select_best_run(
         runs,
         objective="description length (nats)",
         minimise=True,
@@ -2612,6 +2674,34 @@ def _best_sbm_run(
         compare_on=compare_on,
         agreement_out=agreement_out,
     )
+    if diagnostics_out is not None:
+        diagnostics_out.update(_fits_within_reach(runs, best, compare_on))
+    return best
+
+
+def _fits_within_reach(runs: list[tuple[float, Any]], best: int, compare_on: "list[int] | None") -> dict[str, Any]:
+    """The other fits whose description length is within :data:`SBM_REACH_NATS` of the best one's: how many
+    (``within_reach``) and their mean Adjusted Rand Index to it (``stability_within_reach``, ``None`` when there
+    is none), with the distance itself (``reach_nats``).
+
+    A description length is a log-probability, so the fits are not all witnesses of the same standing: one that
+    stopped ten nats above the best is a partition the model finds twenty thousand times less probable, and
+    where it put the channels says nothing of where they belong. The stability over all the fits counts it
+    like the others, and reads low wherever the optimiser often stops short — a period in which most fits
+    return a single block, say — however firmly the fits that come close agree. And when no other fit comes
+    within reach, the reported one stands alone: more fits could find a shorter description still.
+    """
+    shortest = float(runs[best][0])
+    near = [
+        labels
+        for index, (length, labels) in enumerate(runs)
+        if index != best and float(length) - shortest <= SBM_REACH_NATS
+    ]
+    return {
+        "reach_nats": round(SBM_REACH_NATS, 4),
+        "within_reach": len(near),
+        "stability_within_reach": _agreement(runs[best][1], near, compare_on).stability if near else None,
+    }
 
 
 def _sbm_posterior(
@@ -2713,6 +2803,9 @@ def _record_posterior_agreement(
                 **_fit_convergence(fits, agreement, minimise=True),
             }
         )
+        # The fits within reach are counted from the best point fit, which is not the partition reported here.
+        for key in ("reach_nats", "within_reach", "stability_within_reach"):
+            diagnostics_out.pop(key, None)
     return agreement
 
 
@@ -2941,9 +3034,61 @@ def detect_sbm_assortative(
         blocks = runs[best][1]
         community_map = {node_ids[index]: int(blocks[index]) for index in range(len(node_ids))}
 
+    if diagnostics_out is not None:
+        diagnostics_out.update(_cohesion_reading(model, [community_map[node_id] for node_id in node_ids]))
     final_map, palette = _finalize_partition(graph, community_map, palette_name, reverse=reverse)
     _publish_stability(stability_out, agreements[-1] if agreements else None, node_ids, final_map, graph)
     return final_map, palette, confidence
+
+
+def _cohesion_reading(model: SbmModel, labels: Sequence[Any]) -> dict[str, Any]:
+    """Whether the groups of a planted-partition result are communities: figures of its fit summary.
+
+    The planted-partition model gives each group a rate of ties inside it and all of them one rate between
+    groups, and nothing in it asks the first to be the higher: where the channels divide into those that cite
+    and those that are cited, the shortest description is that division, two groups with fewer ties inside
+    than between. Read on the graph the model was fitted on (undirected, unweighted), against the ties each
+    group's degrees give it (``PP_COHESION_RULE``): ``modularity_fitted``, the share of ties inside the groups
+    less the share expected; ``groups_not_cohesive``, of the ``groups_compared`` groups of two channels or more,
+    those holding no more ties inside than expected; and ``assortative``, whether the modularity is above zero
+    (``None`` with a single group, which claims no community at all).
+    """
+    inside: Counter = Counter()
+    degree: Counter = Counter()
+    tied: set[int] = set()
+    for source, target in model.edges:
+        if source == target:
+            continue
+        tied.update((source, target))
+        degree[labels[source]] += 1
+        degree[labels[target]] += 1
+        if labels[source] == labels[target]:
+            inside[labels[source]] += 1
+    ties = sum(degree.values()) / 2
+    if not ties:
+        return {}
+    members = Counter(labels[position] for position in tied)
+    # A single group claims no community: there is nothing to hold against the ties expected.
+    compared = [group for group in degree if members[group] >= 2] if len(degree) > 1 else []
+    modularity = sum(inside[group] / ties - (degree[group] / (2 * ties)) ** 2 for group in degree)
+    return {
+        "modularity_fitted": round(modularity, 4),
+        "groups_compared": len(compared),
+        "groups_not_cohesive": sum(1 for group in compared if inside[group] <= degree[group] ** 2 / (4 * ties)),
+        "assortative": None if len(degree) < 2 else bool(modularity > 0),
+    }
+
+
+def not_cohesive_partitions(graph: nx.DiGraph) -> set[str]:
+    """The partition keys of ``graph`` whose detection says its groups are not communities: an
+    ``SBM_ASSORTATIVE`` result that is not assortative (:func:`_cohesion_reading`, from the fit summaries
+    :func:`write_assignment_stability` left on the graph). Such a partition is no input for CONSENSUS and no
+    automatic basis for the module roles."""
+    return {
+        key
+        for key, entry in (graph.graph.get(COMMUNITY_STABILITY_KEY) or {}).items()
+        if (entry.get("fit") or {}).get("assortative") is False
+    }
 
 
 def _write_confidence(

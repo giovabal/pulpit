@@ -302,10 +302,12 @@ def dominance(old: Path, new: Path, lines: list[str], folder: str = "data") -> N
     before = {node["id"]: node for node in a["nodes"]}
     shared = [node for node in b["nodes"] if node["id"] in before]
     if len(shared) > 2:
-        scores = ([before[n["id"]]["david_score"] for n in shared], [n["david_score"] for n in shared])
-        rho = float(spearmanr(*scores).statistic)
-        if rho < 1 - 1e-9:
-            lines.append(f"David's score: rank correlation {rho:.4f} over {len(shared)} channels")
+        for key, name in (("springrank", "SpringRank"), ("david_score", "David's score")):
+            if any(key not in node or key not in before[node["id"]] for node in shared):
+                continue
+            rho = float(spearmanr([before[n["id"]][key] for n in shared], [n[key] for n in shared]).statistic)
+            if rho < 1 - 1e-9:
+                lines.append(f"{name}: rank correlation {rho:.4f} over {len(shared)} channels")
     moves: dict[str, int] = {}
     for node in shared:
         if before[node["id"]]["role"] != node["role"]:

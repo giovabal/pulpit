@@ -17,6 +17,7 @@ from network.measures._centrality import (
     pagerank_scores,
 )
 from network.measures._content import (
+    AMPLIFICATION_MIN_STORED_SHARE,
     FIXED_PARAMETERS as _CONTENT_FIXED_PARAMETERS,
     apply_amplification_factor,
     apply_content_originality,
@@ -52,6 +53,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
 
 __all__ = [
     "ALL_MEASURES",
+    "AMPLIFICATION_MIN_STORED_SHARE",
     "FIXED_PARAMETERS",
     "ALL_NETWORK_STAT_GROUPS",
     "ALL_STRATEGIES",

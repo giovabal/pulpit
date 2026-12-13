@@ -4,8 +4,9 @@
 <details class="export-method">
   <summary>How to read this page</summary>
   <p>A forward is a deferral: when X forwards Y, X took up Y's content and Y won that
-  interaction. Channels are ranked by <em>David's score</em> (each pair's citations split between its sides in proportion to
-  the dependence each places on the other, corrected for sparse dyads) and by SpringRank, and typed <span class="badge text-bg-danger">dominant</span> (has satellites, is nobody's satellite),
+  interaction. Each pair's citations are split between its sides in proportion to the dependence each places on the
+  other, and channels are ranked by <em>SpringRank</em>, the single order that best explains those pairs; David's score
+  is shown beside it. They are typed <span class="badge text-bg-danger">dominant</span> (has satellites, is nobody's satellite),
   <span class="badge text-bg-warning">dependent</span> (a satellite: at least half of its content or of its reach comes from one partner),
   <span class="badge text-bg-info">broker</span> (both), <span class="badge text-bg-success">allied</span> (neither, but in a validated mutual pair)
   or <span class="badge text-bg-secondary">peripheral</span> (none of these).
@@ -40,7 +41,7 @@
 <p class="text-muted small" id="dm-node-count">Loading…</p>
 <div class="table-responsive export-wide">
   <table class="table table-hover table-sm sortable" id="dm-nodes" aria-label="Dominance ranking of channels">
-    <caption class="sr-only">One row per channel with at least one citation partner: role, David's score, SpringRank, satellites and dependences. Sort by clicking a column heading.</caption>
+    <caption class="sr-only">One row per channel with at least one citation partner: role, SpringRank, David's score, satellites and dependences. Sort by clicking a column heading.</caption>
     <thead></thead>
     <tbody></tbody>
   </table>

@@ -18,6 +18,9 @@ ACTIVITY_ONGOING_DAYS = 30
 #: column use the unweighted coefficient, as Guimerà & Amaral (2005) define it and calibrate the role thresholds on.
 PARTICIPATION_WEIGHT = "weight"
 
+#: Message ids looked up in one query (an ``IN`` list has a ceiling on some databases).
+_ID_BATCH = 500
+
 #: The values fixed in this module (``PARAMETERS.md``); the base node measures are always computed.
 FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
     FixedParameter(
@@ -166,18 +169,71 @@ def per_channel_forwards_received(
     environment_depth: int | None = None,
 ) -> dict[int, int]:
     """Return ``{channel_id: count_of_messages_in_other_in_target_channels_forwarding_from_it}``."""
+    fwd_q = _forwards_received_q(channel_pks, start_date, end_date, environment_depth)
+    return {
+        item["forwarded_from_id"]: item["total"]
+        for item in Message.objects.alive().filter(fwd_q).values("forwarded_from_id").annotate(total=Count("id"))
+    }
+
+
+def _forwards_received_q(
+    channel_pks: list[int],
+    start_date: datetime.date | None,
+    end_date: datetime.date | None,
+    environment_depth: int | None,
+) -> Q:
+    """The forwards :func:`per_channel_forwards_received` counts: made by another channel of the list, inside the
+    analysis dates and the forwarding channel's periods."""
     # ~Q(channel=forwarded_from): re-forwarding one's own posts is not amplification
     # by others — the graph drops self-citation edges for the same reason.
-    fwd_q = (
+    return (
         Q(forwarded_from_id__in=channel_pks, channel_id__in=channel_pks)
         & ~Q(channel_id=F("forwarded_from_id"))
         & make_date_q(start_date, end_date)
         & channel_cutoff_q(environment_depth=environment_depth)
     )
-    return {
-        item["forwarded_from_id"]: item["total"]
-        for item in Message.objects.alive().filter(fwd_q).values("forwarded_from_id").annotate(total=Count("id"))
-    }
+
+
+def per_channel_unstored_forwarded_posts(
+    channel_pks: list[int],
+    start_date: datetime.date | None,
+    end_date: datetime.date | None,
+    *,
+    environment_depth: int | None = None,
+) -> dict[int, int]:
+    """Return ``{channel_id: posts}``: the channel's posts of the analysis that are known only from the forwards
+    other channels made of them.
+
+    A forward carries the id and the date of the post it forwards, so the forwards
+    :func:`per_channel_forwards_received` counts name posts the channel made. The ones dated inside the analysis
+    dates that are not among the channel's stored messages there (``per_channel_message_counts(alive=False)``:
+    same dates, same periods, deleted ones included) are counted here — posts made before the crawl could
+    store them, by a channel that was removed or that deleted them since. A forward without a post id names no
+    post, and one without a date cannot be placed in a dated analysis: neither counts.
+    """
+    forwarded: dict[int, set[int]] = {}
+    for source_pk, post_id in (
+        Message.objects.alive()
+        .filter(_forwards_received_q(channel_pks, start_date, end_date, environment_depth))
+        .filter(make_date_q(start_date, end_date, field="fwd_from_date"), fwd_from_channel_post__isnull=False)
+        .values_list("forwarded_from_id", "fwd_from_channel_post")
+        .distinct()
+    ):
+        forwarded.setdefault(source_pk, set()).add(post_id)
+    own_q = make_date_q(start_date, end_date) & channel_cutoff_q(environment_depth=environment_depth)
+    unstored: dict[int, int] = {}
+    for source_pk, post_ids in forwarded.items():
+        ids = sorted(post_ids)
+        stored: set[int] = set()
+        for at in range(0, len(ids), _ID_BATCH):
+            stored.update(
+                Message.objects.filter(own_q, channel_id=source_pk, telegram_id__in=ids[at : at + _ID_BATCH])
+                .values_list("telegram_id", flat=True)
+                .distinct()
+            )
+        if len(stored) < len(ids):
+            unstored[source_pk] = len(ids) - len(stored)
+    return unstored
 
 
 def apply_base_node_measures(
@@ -210,10 +266,10 @@ def apply_base_node_measures(
 
     channel_pks = channel_pks_from_graph_data(graph_data, channel_dict)
     # Count only alive (non-lost) messages, so the displayed "Messages" column
-    # reconciles with the Amplification / Content-originality denominators and the
-    # network-wide content metrics — all of which run on Message.objects.alive().
-    # Counting lost placeholders would inflate the column with un-fetchable rows the
-    # ratios never count, so the figures could not be derived from one another.
+    # reconciles with the Content-originality denominator and the network-wide
+    # content metrics, which run on Message.objects.alive(). The amplification
+    # factor alone divides by more: the posts deleted since and the ones known
+    # only from their forwards were forwarded too (apply_amplification_factor).
     message_counts = per_channel_message_counts(
         channel_pks, start_date, end_date, alive=True, environment_depth=environment_depth
     )

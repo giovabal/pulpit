@@ -40,7 +40,7 @@ from network.vacancy_analysis import (
     orphaned_amplifier_pks,
     vacancy_cases,
 )
-from webapp.models import ChannelVacancy, Message
+from webapp.models import ChannelVacancy, LabelGroup, LabelParent, Message
 from webapp.test_helpers import make_channel, make_label
 
 UTC = datetime.timezone.utc
@@ -185,6 +185,56 @@ class VacancyScorerFixture(SmallFixture, TestCase):
         cls.vacancy = ChannelVacancy.objects.create(
             channel=cls.vacancy_ch, closure_date=datetime.date(2024, 1, 1), successor=cls.c1
         )
+
+
+class ContainerPrimaryGroupBrokerageTests(SmallFixture, TestCase):
+    """A primary group whose labels only contain other labels: the organisation is read through the labels below.
+
+    No channel holds a label of a container group, so reading that group alone leaves every channel without an
+    organisation and every candidate without a brokerage score.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        LabelGroup.objects.update(is_primary=False)  # the migrations leave a primary group: one at a time
+        regions = LabelGroup.objects.create(name="Region", is_partition=True, is_primary=True, is_container=True)
+        areas = LabelGroup.objects.create(name="Area", is_partition=True)
+        north = make_label(name="North", group=regions, is_in_target=False)
+        south = make_label(name="South", group=regions, is_in_target=False)
+        north_a = make_label(name="North A", group=areas)
+        north_b = make_label(name="North B", group=areas)
+        south_a = make_label(name="South A", group=areas)
+        for child, parent in ((north_a, north), (north_b, north), (south_a, south)):
+            LabelParent.objects.create(label=child, parent=parent)
+        cls.vacancy_ch = make_channel(telegram_id=1, label=north_a, title="Vacancy")
+        cls.o1 = make_channel(telegram_id=2, label=north_a, title="Orphan 1")
+        cls.o2 = make_channel(telegram_id=3, label=north_b, title="Orphan 2")
+        cls.s1 = make_channel(telegram_id=4, label=south_a, title="Source 1")
+        cls.c1 = make_channel(telegram_id=5, label=north_a, title="Candidate 1")
+        cls.c2 = make_channel(telegram_id=6, label=north_b, title="Candidate 2")
+
+        def msg(tid, channel, date, fwd):
+            Message.objects.create(telegram_id=tid, channel=channel, date=date, forwarded_from=fwd)
+
+        before = datetime.datetime(2023, 6, 15, tzinfo=UTC)
+        after = datetime.datetime(2024, 2, 1, tzinfo=UTC)
+        msg(1, cls.o1, before, cls.vacancy_ch)
+        msg(1, cls.o2, before, cls.vacancy_ch)
+        msg(1, cls.vacancy_ch, before, cls.s1)
+        # c1 takes the vacancy's place: a southern source, a northern audience. c2 is read by the north as well,
+        # but draws on the north.
+        msg(2, cls.o1, after, cls.c1)
+        msg(1, cls.c1, after, cls.s1)
+        msg(2, cls.o2, after, cls.c2)
+        msg(1, cls.c2, after, cls.o1)
+        ChannelVacancy.objects.create(channel=cls.vacancy_ch, closure_date=datetime.date(2024, 1, 1))
+        vacancy = compute_vacancy_analysis(selected_measures={"BROKERAGE"})["vacancies"][0]
+        cls.by_pk = {c["pk"]: c for c in vacancy["candidates"]}
+
+    def test_organisation_is_the_container_label_above_the_held_one(self) -> None:
+        # The two orphans hold different areas of one region: the vacancy spans the single pair (South, North).
+        self.assertEqual(self.by_pk[self.c1.pk]["scores"]["BROKERAGE"], 1.0)
+        self.assertEqual(self.by_pk[self.c2.pk]["scores"]["BROKERAGE"], 0.0)
 
 
 class ComputeVacancyAnalysisTests(VacancyScorerFixture):

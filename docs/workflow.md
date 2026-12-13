@@ -356,7 +356,7 @@ Results are written to `data/robustness.json` (always) and rendered as `robustne
 
 ### Dominance: dominant and dependent channels
 
-Enable with **Dominance** in the Outputs fieldset (or `--dominance` on the CLI). For a milieu where citation is positive — one organisation's chapters, a movement family — Pulpit treats each forward as a deferral and ranks channels by **David's score** (with the de Vries correction for sparse dyads) and SpringRank, types them *dominant* / *dependent* / *broker* / *peripheral* from the satellites that depend on them and their own dependence on a partner, lists every connected pair with each side's content and reach dependence (Emerson's power-dependence, both ways) and a hypergeometric validation of each link (links under `--dominance-min-events` citations, default 3, are listed but not tested), and tests whether the network has a hierarchy at all — SpringRank energy, triangle transitivity and rank consistency against `--dominance-permutations` orientation-shuffled nulls (default 200). Written to `data/dominance.json` (always), `dominance.html` (with `--html`), `.xlsx` (with `--xlsx`) and two `.csv` files (with `--csv`); recomputed per year on a timeline export; adds a David's score column to the channel table and map. See [Dominance analysis](dominance.md).
+Enable with **Dominance** in the Outputs fieldset (or `--dominance` on the CLI). For a milieu where citation is positive — one organisation's chapters, a movement family — Pulpit treats each forward as a deferral and ranks channels by **SpringRank**, with David's score (de Vries correction for sparse dyads) beside it, types them *dominant* / *dependent* / *broker* / *peripheral* from the satellites that depend on them and their own dependence on a partner, lists every connected pair with each side's content and reach dependence (Emerson's power-dependence, both ways) and a hypergeometric validation of each link (links under `--dominance-min-events` citations, default 3, are listed but not tested), and tests whether the network has a hierarchy at all — SpringRank energy, triangle transitivity and rank consistency against `--dominance-permutations` orientation-shuffled nulls (default 200). Written to `data/dominance.json` (always), `dominance.html` (with `--html`), `.xlsx` (with `--xlsx`) and two `.csv` files (with `--csv`); recomputed per year on a timeline export; adds a David's score column to the channel table and map. See [Dominance analysis](dominance.md).
 
 ### Homophily, significance and dyadic models
 
@@ -496,7 +496,7 @@ python manage.py structural_analysis --robustness --robustness-alpha-grid 0,0.01
 python manage.py structural_analysis --robustness --robustness-replay --timeline-step year  # validate against recorded closures
 
 # Dominance analysis (dominant / dependent channels: dominance.html / .xlsx / .csv)
-python manage.py structural_analysis --dominance --html --xlsx                          # David's score ranking + roles, two-sided dependence per pair, hierarchy tests
+python manage.py structural_analysis --dominance --html --xlsx                          # SpringRank ranking + roles, two-sided dependence per pair, hierarchy tests
 python manage.py structural_analysis --dominance --dominance-min-events 5 --dominance-permutations 1000   # stricter floor, finer p-values
 
 # Timeline by quarter, and 12-month sliding windows stepped by quarter

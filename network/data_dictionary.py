@@ -1374,10 +1374,14 @@ COLUMNS: dict[str, str] = {
         "its in-strength (Hill 1973); empty when nobody cites it."
     ),
     "h_degree": "Largest h such that h channels each cited this one at least h times (Zhao, Rousseau & Ye 2011; Zhao & Ye 2012).",
-    "amplification_factor": "Forwards the channel received from in-target channels, per message it posted.",
+    "amplification_factor": "Forwards the channel received from in-target channels, per post it is known to have "
+    "made: its stored messages, the deleted ones included, and the posts known only from the forwards made of them. "
+    "Empty with no stored message, and when the stored ones are under half of the known posts.",
     "content_originality": "Share of the channel's messages that are not forwards.",
     "visual_originality": "Share of the channel's picture posts that do not re-post another channel's earlier image.",
-    "david_s_score": "David's score of dominance, corrected for sparse pairs (de Vries et al. 2006); higher = more dominant.",
+    "david_s_score": "David's score of dominance, corrected for sparse pairs (de Vries et al. 2006); higher = more dominant. "
+    "A sum over the channel's partners: where most pairs never interact it follows their number, and SpringRank is "
+    "the ranking to read.",
     "normalised_david_s_score": "David's score rescaled to run from 0 to n − 1, n being the number of ranked channels.",
     "linking_posts_share": "Share of the channel's messages carrying a web link.",
     "distinct_sites": "Different web sites the channel links to.",
@@ -1466,7 +1470,8 @@ COLUMNS: dict[str, str] = {
     # Dominance
     "role": "The role assigned to the row: a channel's dominance role, or a site category's role in the link shares.",
     "david_rank": "The channel's rank by David's score, 1 = most dominant.",
-    "springrank": "SpringRank score: the channel's position in the hierarchy that best fits the pairs (De Bacco et al. 2018).",
+    "springrank": "SpringRank score: the channel's position in the hierarchy that best fits the pairs (De Bacco et al. "
+    "2018); higher = more dominant. The ranking the dominance analysis lists the channels by.",
     "springrank_rank": "The channel's rank by SpringRank, 1 = highest.",
     "citations_made": "Citations the channel makes of the other channels of the analysis.",
     "partners": "Channels it exchanges enough citations with to enter the ranking (at least the minimum number of events).",
@@ -1598,7 +1603,8 @@ COLUMNS: dict[str, str] = {
     "residual_size": "Size of what remains, as a share of the intact network.",
     "random_mean": "Mean of the same quantity on the random networks.",
     "random_sd": "Standard deviation of the same quantity on the random networks.",
-    "efficiency": "Weighted global efficiency of what remains (Latora & Marchiori 2001).",
+    "efficiency": "Weighted global efficiency of what remains, over the pairs of channels of the intact network "
+    "(Latora & Marchiori 2001).",
     "share_of_the_network": "Share of the network's channels the row removes.",
     "random_residual": "Residual size after removing as many channels at random.",
     "within_communities": "Share of the ties inside communities still standing.",

@@ -139,7 +139,17 @@ FIT_STRATEGIES: dict[str, tuple[str, str, Callable[[], int], Callable[[], int]]]
     ),
     "leiden": ("Leiden", "leiden_runs", lambda: community.LEIDEN_RUNS, lambda: community.LEIDEN_SEED),
     "louvain": ("Louvain", "louvain_runs", lambda: community.LOUVAIN_RUNS, lambda: community.LOUVAIN_SEED),
+    # The block models (community.SEEDED_SBM_FITS): read only where graph-tool is installed.
+    "sbm": ("SBM", "sbm_fits", lambda: community.SBM_FIT_RESTARTS, lambda: community.SBM_SEED),
+    "sbm_assortative": (
+        "Assortative SBM",
+        "sbm_fits",
+        lambda: community.SBM_FIT_RESTARTS,
+        lambda: community.SBM_SEED,
+    ),
 }
+#: Why a strategy of the fits check was not read (``_unit_fits``'s ``unavailable``).
+NO_GRAPH_TOOL = "graph-tool is not installed"
 #: Optimisers of the modularity check: (label, directed, optimiser of ``_null_modularities``).
 MODULARITY_OPTIMISERS: dict[str, tuple[str, bool, str]] = {
     "leiden_directed": ("Leiden directed", True, "leiden"),
@@ -336,6 +346,19 @@ PARAMETERS: tuple[Parameter, ...] = (
         check="fits",
     ),
     Parameter(
+        key="sbm_fits",
+        name="SBM: seeded fits",
+        short="SBM fits",
+        holder=community,
+        constant="SBM_FIT_RESTARTS",
+        function="Every stochastic block model, the assortative one included, is fitted this many times from "
+        "different seeds, and the fit with the shortest description length is reported.",
+        depends="A fit stops at the first partition it cannot improve by its own moves, and on a network of a "
+        "few hundred channels few fits stop near the shortest description there is. With too few of them the "
+        "reported blocks depend on the seeds, and a longer search would find a more probable partition.",
+        check="fits",
+    ),
+    Parameter(
         key="flow_reference_graphs",
         name="Label flows: reference graphs",
         short="Flow reference graphs",
@@ -480,7 +503,7 @@ CHECKS: tuple[Check, ...] = (
         method="More fits are drawn than an analysis runs. Two separate sets of N fits are taken, many times "
         "over, and the partitions the two would report are compared, over all channels and over those the "
         "fits settle.",
-        parameters=("leiden_runs", "louvain_runs"),
+        parameters=("leiden_runs", "louvain_runs", "sbm_fits"),
     ),
     Check(
         key="modularity",
@@ -992,6 +1015,8 @@ def _unit_fits(strategy: str) -> dict[str, Any]:
     _label, _parameter, read_runs, read_seed = FIT_STRATEGIES[strategy]
     runs = read_runs()
     pool_size = int(_SHARED["effort"]["fit_pool"]) * runs
+    if strategy in community.SEEDED_SBM_FITS and not community.graph_tool_installed():
+        return {"strategy": strategy, "runs": runs, "pool": 0, "compared": 0, "rows": [], "unavailable": NO_GRAPH_TOOL}
     fits, tied = community.seeded_fits(
         _SHARED["graphs"][_SHARED["modularity_graph"]], strategy, range(read_seed(), read_seed() + pool_size)
     )
@@ -1347,6 +1372,8 @@ def _fits_verdict(result: dict[str, Any]) -> dict[str, Any]:
     """Whether the fits an analysis runs are enough for one strategy: ``holds`` when two separate sets report
     the same partition over the settled channels (or over all, where none can be told settled); ``raise`` to
     the smallest number tested that does; ``limit`` when doubling the fits gains nothing."""
+    if result.get("unavailable"):
+        return {"verdict": "skipped", "suggested": None}
     by_size = {row["multiple"]: row for row in result.get("rows", [])}
     at = by_size.get(1.0)
     if at is None:
@@ -1539,7 +1566,13 @@ def _units_of(check: str, graphs: Graphs, kinds: list[Kind], effort: Effort, set
             for chain in range(effort.chains)
         ]
     if check == "fits":
-        return [("fits", strategy) for strategy in FIT_STRATEGIES]
+        # The block models are read on request only: a fit of theirs takes seconds where a Leiden one takes
+        # milliseconds, and an analysis without them has nothing to learn from it.
+        return [
+            ("fits", strategy)
+            for strategy in FIT_STRATEGIES
+            if settings["block_models"] or strategy not in community.SEEDED_SBM_FITS
+        ]
     if check == "modularity":
         return [
             ("modularity", kind.key, index, optimiser, classes)
@@ -1583,6 +1616,7 @@ def calibrate(
     jobs: int = 1,
     optimisers: Sequence[str] = DEFAULT_OPTIMISERS,
     weight_classes: Sequence[int] | None = None,
+    block_models: bool = False,
     robustness_null_model: str = "configuration",
     robustness_nulls: int = 20,
     robustness_sample: int = 500,
@@ -1593,7 +1627,8 @@ def calibrate(
     """Run ``checks`` on ``graphs`` and return the calibration's payload (JSON-serialisable).
 
     ``weight_classes`` are the numbers of weight classes the modularity check tries (the one in use always);
-    ``optimisers`` the modularity optimisers it tests (:data:`MODULARITY_OPTIMISERS`). The ``robustness_*``
+    ``optimisers`` the modularity optimisers it tests (:data:`MODULARITY_OPTIMISERS`); with ``block_models``
+    the fits check also reads the stochastic block models (``sbm_fits``; slow). The ``robustness_*``
     arguments are the analysis' run options of the same names. ``progress`` receives lines for the log,
     ``checkpoint`` the payload after every check, so that a calibration that is stopped keeps what it finished.
     """
@@ -1683,6 +1718,7 @@ def calibrate(
 
     settings = {
         "optimisers": list(optimisers),
+        "block_models": bool(block_models),
         "weight_classes": classes,
         "label_groups": label_groups,
         "robustness": {
@@ -2013,6 +2049,9 @@ def _fits_conclusion(parameter: Parameter, rows: list[dict[str, Any]]) -> dict[s
     rows = [row for row in rows if row["parameter"] == parameter.key]
     if not rows:
         return {"verdict": "skipped", "suggested": None, "detail": "Not checked."}
+    if all(row.get("unavailable") for row in rows):
+        return {"verdict": "skipped", "suggested": None, "detail": f"Not checked: {rows[0]['unavailable']}."}
+    rows = [row for row in rows if not row.get("unavailable")]
     order = ("raise", "limit", "unclear", "holds")
     # Several strategies share the parameter. One for which no number of fits tested is enough has none to
     # suggest, and then the parameter has none either: the number that is enough for another strategy is not

@@ -6,7 +6,7 @@ import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed
 // ── Column definitions ─────────────────────────────────────────────────────────
 var BASE_KEYS = ["fans", "messages_count", "in_deg", "out_deg"];
 var INFLUENCE_KEYS = { "pagerank": 1, "hits_hub": 1, "hits_authority": 1, "in_degree_centrality": 1, "out_degree_centrality": 1, "independent_amplifiers": 1, "effective_amplifiers": 1, "h_degree": 1 };
-var STRUCTURAL_KEYS = { "burt_constraint": 1, "within_module_z": 1, "participation": 1, "participation_weighted": 1, "inside_share": 1, "inside_share_expected": 1, "inside_share_q": 1, "role_stability": 1, "role_leave_one_out": 1, "reciprocity": 1, "david_score": 1 };
+var STRUCTURAL_KEYS = { "burt_constraint": 1, "within_module_z": 1, "participation": 1, "participation_weighted": 1, "inside_share": 1, "inside_share_expected": 1, "inside_share_q": 1, "role_stability": 1, "role_leave_one_out": 1, "reciprocity": 1, "david_score": 1, "springrank": 1 };
 var CONTENT_KEYS = { "content_originality": 1, "visual_originality": 1, "amplification_factor": 1, "diffusion_lag": 1, "uptake_lag": 1, "uptake_forwards": 1 };
 var LINK_KEYS = { "link_share": 1, "distinct_sites": 1, "platform_diversity": 1, "monetisation_share": 1, "mainstream_share": 1, "alternative_share": 1 };
 // Columns named as shares: written as percentages, like every share of the export pages.
@@ -37,11 +37,12 @@ var COL_TOOLTIPS = {
     "inside_share_q": "Inside share q: Benjamini–Hochberg q-value of the difference between the inside share and the expected one (labels permuted, the graph fixed; exact, two-sided). Low and above the expected → the channel cites its own label more than the composition gives; high → the two cannot be told apart, which for a channel with few neighbours is the rule",
     "role_stability": "Role stability (0–1): share of the method's other seeded fits under whose partition the channel has the role reported for it; below 0.75 → the role depends on which of the near-equal fits is reported. No value for a label group",
     "role_leave_one_out": "Role kept, one neighbour less (0–1): share of the channel's neighbours without which its role would be the same; 1 → the role survives the loss of any one tie, 0 → a channel with a single neighbour",
+    "springrank": "SpringRank (dominance): the channel's position in the single order that best explains who depends on whom — each pair of channels with enough citations sets its two channels one step apart, the one the other depends on above (De Bacco et al. 2018); higher → its partners rely on it more than it relies on them; no value for channels with no pair of enough citations. From the Dominance analysis",
     "david_score": "David's score (dominance): sum of the channel's dyadic dominance proportions over its citation partners — each pair's citations split in proportion to the dependence each side places on the other, corrected for sparse dyads (de Vries et al. 2006); positive → its partners rely on it more than it relies on them, negative → dependent; no value for channels with no pair of enough citations. From the Dominance analysis",
     "reciprocity": "Reciprocity (0–1): share of the channel's citation partners that are mutual; 1 → every partner is a two-way alliance, 0 → purely one-way ties; no value for channels with no tie",
     "content_originality": "Content originality (0–1): share of messages that are not forwards",
     "visual_originality": "Visual originality (0–1): share of picture posts whose images are not copies of another channel's earlier post",
-    "amplification_factor": "Amplification factor: forwards received from the studied channels per own message",
+    "amplification_factor": "Amplification factor: forwards received from the studied channels per own post — the stored messages, deleted ones included, and the posts known only from the forwards made of them; empty when under half of the known posts are stored",
     "link_share": "Linking posts share: share of the channel's messages carrying at least one outbound web link (links to Telegram excluded). From the Outbound links analysis",
     "distinct_sites": "Distinct sites: number of different web sites the channel links to in the period",
     "platform_diversity": "Platform diversity: effective number of equally used link categories (Hill number of order 2 over the categorised links; 1 → all in one category). No value when no link is categorised",

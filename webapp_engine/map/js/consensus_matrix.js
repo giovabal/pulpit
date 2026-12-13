@@ -44,7 +44,17 @@ function _render(d) {
             k === "consensus" || k.indexOf("consensus_") === 0 ||
             k === "leiden_temporal" || k.indexOf("leiden_temporal_") === 0;
     }
+    // A method of cohesive groups that found none on this network (an assortative SBM whose groups hold fewer
+    // ties inside than expected: its fit says so) is no vote either, while two others remain.
+    // Mirrors the inputs the structural_analysis command leaves out of CONSENSUS.
+    function _notCohesive(s) {
+        var entry = data.strategies[s];
+        return !!(entry && entry.fit && entry.fit.assortative === false);
+    }
     var nonOrgKeys = strategies.filter(function(s) { return !_consensusExcluded(s); });
+    if (nonOrgKeys.filter(function(s) { return !_notCohesive(s); }).length >= 2) {
+        nonOrgKeys = nonOrgKeys.filter(function(s) { return !_notCohesive(s); });
+    }
     if (nonOrgKeys.length < 2) {
         var msg = document.createElement("p");
         msg.className = "text-muted";

@@ -223,6 +223,13 @@ class Command(BaseCommand):
             "(default: leiden_directed,leiden; louvain is slow).",
         )
         parser.add_argument(
+            "--block-models",
+            dest="block_models",
+            action="store_true",
+            help="Also check the number of fits of the stochastic block models (SBM, SBM_ASSORTATIVE): slow, "
+            "and it needs graph-tool. For a network analysed with one of them.",
+        )
+        parser.add_argument(
             "--weight-classes",
             dest="weight_classes",
             default="",
@@ -505,6 +512,7 @@ class Command(BaseCommand):
             "seed": options["seed"],
             "jobs": jobs,
             "optimisers": optimisers,
+            "block_models": bool(options["block_models"]),
             "weight_classes": weight_classes,
             "robustness_null_model": opts.robustness_null_model,
             "robustness_nulls": opts.robustness_null,

@@ -19,19 +19,25 @@ hypergeometric statistically-validated-networks test (Tumminello et al. 2011; di
 Hatzopoulos et al. 2015), Benjamini–Hochberg corrected — and the pair is labelled ``alliance``
 (both directions validated), ``dependence`` (one) or ``unvalidated`` (none).
 
-**Nodes — David's score and roles.** David's score (David 1987; Gammell et al. 2003) is the
-standard dominance index for groups without formal ranks: it sums a node's dyadic dominance
-proportions, adds those of the nodes it dominates, and subtracts the mirror terms. The dyadic
-proportion is **read from the pair's dependences, not from raw citation counts**:
+**Nodes — SpringRank, David's score and roles.** Both rankings read one wins matrix, built
+**from the pair's dependences, not from raw citation counts**:
 ``P(i over j) = dependence(j on i) / (dependence(i on j) + dependence(j on i))``, the share of the
 pair's dependence that flows toward ``i`` — so the two sides of every pair "split" its citations
 in proportion to how much each relies on the other, and a distributor that is a source's only
 outlet wins that dyad even though it is the one doing the citing. This is what keeps the ranking
-and the roles on the same footing. Each proportion is shrunk toward a draw by the de Vries,
-Stevens & Vervaecke (2006) correction ``D = P − (P − 0.5) / (n + 1)`` with ``n`` the pair's
-citation count, so sparse dyads barely count. The score is normalised as in de Vries et al.
-(2006). SpringRank (De Bacco, Larremore & Moore 2018) gives a second, real-valued ranking of the
-same dependence-weighted interactions. Roles come from two transparent
+and the roles on the same footing. **SpringRank** (De Bacco, Larremore & Moore 2018) is the ranking
+the channels are listed by, the one written to the channel table and the one rank consistency is
+read on: it places each pair one step apart, the winner above, so a pair that never interacts
+says nothing and moves nobody. **David's score** (David 1987; Gammell et al. 2003), the standard
+dominance index for groups without formal ranks, is reported beside it: it sums a node's dyadic
+proportions, adds those of the nodes it dominates, and subtracts the mirror terms, each proportion
+shrunk toward a draw by the de Vries, Stevens & Vervaecke (2006) correction
+``D = P − (P − 0.5) / (n + 1)`` with ``n`` the pair's citation count, and is normalised as in
+de Vries et al. (2006). It was designed for groups in which nearly every pair has met; a pair that
+never interacts adds nothing to the sum, so in a citation network, where most pairs never do, a
+channel's score follows its number of partners — many partners send it to an end of the list, few
+keep it in the middle (``validation/dominance_ranking_unknown_pairs.py``). ``rank_agreement``, the
+rank correlation of the two, says how far that goes on the network at hand. Roles come from two transparent
 quantities: a node's *satellites* (partners that depend on it for at least ``SATELLITE_SHARE`` of
 their content or of their reach and sit clearly on the dependent side of the pair) and its own
 largest such dependence on a partner — ``dominant`` has satellites and is nobody's satellite,
@@ -48,7 +54,7 @@ triangle transitivity (Shizuka & McDonald 2012) — the share of fully known tri
 transitive rather than cyclic, rescaled so random is 0 and no cyclic triad 1 — asks whether
 dominance is transitive, and unlike Landau's h and de Vries's h′ it is not biased by the unknown
 dyads that dominate a sparse network; rank consistency — the share of dependence-weighted
-interactions flowing toward the higher-ranked side under the fitted ranking — asks how strictly
+interactions flowing toward the higher-ranked side under the SpringRank ranking — asks how strictly
 the order is respected. Steepness (de Vries et al. 2006) is deliberately not reported: it assumes
 a group in which everyone meets everyone, and on the star and tree shapes citation networks take
 its slope falls *below* random because equal satellites form plateaus.
@@ -67,7 +73,7 @@ import networkx as nx
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
-from scipy.stats import hypergeom
+from scipy.stats import hypergeom, spearmanr
 
 # FDR level (Benjamini–Hochberg q) under which a directed link counts as validated.
 DEFAULT_Q_THRESHOLD = 0.05
@@ -90,8 +96,11 @@ SATELLITE_ASYMMETRY = 0.25
 DOMINANT_MIN_SATELLITES = 2
 # Weak spring to the origin (the regularised SpringRank form) — makes the system positive-definite.
 SPRINGRANK_ALPHA = 0.01
-# SpringRank is refitted on at most this many of the null draws (one sparse solve each).
+# SpringRank is refitted on at most this many of the null draws (one sparse solve each): the draws behind
+# the p-values of its energy and of rank consistency, which is read on its ranking.
 SPRINGRANK_MAX_NULLS = 100
+# The ranking the channels are listed by, written to the channel table and read by rank consistency.
+RANKING = "SpringRank"
 # Above this many ranked nodes the permutation count is cut (dense N×N null draws) to
 # max(LARGE_N_MIN_PERMUTATIONS, permutations // LARGE_N_PERMUTATION_DIVISOR).
 LARGE_N = 3000
@@ -119,9 +128,9 @@ ROLES: tuple[str, ...] = (ROLE_DOMINANT, ROLE_DEPENDENT, ROLE_BROKER, ROLE_ALLIE
 SHARE_BASIS_CITING = "citing_messages"
 SHARE_BASIS_EVENTS = "graph_events"
 
-# Node-attribute key injected into the channel table / map when the analysis is on.
-DAVID_SCORE_KEY = "david_score"
-DAVID_SCORE_LABEL = "David's score"
+# Node-attribute key injected into the channel table / map when the analysis is on: the SpringRank score.
+RANK_SCORE_KEY = "springrank"
+RANK_SCORE_LABEL = "SpringRank"
 
 _SOURCE = "network/dominance.py"
 
@@ -180,9 +189,21 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         name="SpringRank null draws",
         value=SPRINGRANK_MAX_NULLS,
         scope="dominance",
-        affects="The SpringRank-energy p-value is computed on at most this many of the orientation-shuffled "
-        "null networks; transitivity and rank consistency use all of them.",
+        affects="The p-values of the SpringRank energy and of rank consistency, read on the SpringRank ranking, "
+        "are computed on at most this many of the orientation-shuffled null networks; transitivity uses all of "
+        "them.",
         source=f"{_SOURCE}: SPRINGRANK_MAX_NULLS",
+    ),
+    FixedParameter(
+        name="Ranking of the channels",
+        value=RANKING,
+        scope="dominance",
+        affects="The ranking the channels are listed by, the score written to the channel table and the map, and "
+        "the order rank consistency is read on. David's score is reported beside it.",
+        source=f"{_SOURCE}: RANKING",
+        note="David's score sums over a channel's partners and a pair that never interacts adds nothing, so "
+        "where most pairs never do it follows the number of partners (validation/"
+        "dominance_ranking_unknown_pairs.py); until 0.31 it was the ranking used.",
     ),
     FixedParameter(
         name="Large-network threshold",
@@ -305,7 +326,7 @@ def triangle_transitivity(wins: np.ndarray) -> tuple[float | None, int]:
 
 def rank_consistency(wins: np.ndarray, scores: np.ndarray) -> float | None:
     """Share of the wins mass that flows toward the higher-scored side of each pair — how strictly
-    the interactions respect the fitted order (0.5 = no order; 1 = every pair's dependence runs
+    the interactions respect the order of ``scores`` (0.5 = no order; 1 = every pair's dependence runs
     entirely toward its higher-scored side, so mutual pairs lower it even under a perfect order).
     Equal scores split their dyad's mass. ``None`` on an empty matrix."""
     total = float(wins.sum())
@@ -346,6 +367,14 @@ def _null_wins(wins: np.ndarray, iu: tuple[np.ndarray, np.ndarray], rng: np.rand
     return out
 
 
+def _rank_agreement(a: np.ndarray, b: np.ndarray) -> float | None:
+    """Spearman rank correlation of two rankings of the same nodes; ``None`` under three nodes or when one
+    of them ranks every node alike."""
+    if len(a) < 3 or np.ptp(a) == 0 or np.ptp(b) == 0:
+        return None
+    return float(spearmanr(a, b).statistic)
+
+
 def _p_value(null: list[float], observed: float, *, upper: bool) -> float | None:
     if not null:
         return None
@@ -365,10 +394,10 @@ def compute_dominance(
     permutations: int = DEFAULT_PERMUTATIONS,
     seed: int = DOMINANCE_SEED,
 ) -> dict:
-    """Per pair: two-sided dependence, validation, net balance and relation. Per node: David's score
-    (raw, normalised, rank), SpringRank, satellites, own dependence, reach concentration, role.
-    Whole network: SpringRank energy, triangle transitivity and rank consistency against the
-    orientation-shuffled null.
+    """Per pair: two-sided dependence, validation, net balance and relation. Per node: SpringRank (the
+    ranking the nodes are listed by), David's score (raw, normalised, rank), satellites, own dependence,
+    reach concentration, role. Whole network: SpringRank energy, triangle transitivity and rank
+    consistency against the orientation-shuffled null, and how far the two rankings agree.
     Returns a JSON-serialisable ``{"meta", "pairs", "nodes"}``; self-loops are ignored."""
     min_events = max(int(min_events), 1)
     permutations = max(int(permutations), 0)
@@ -522,23 +551,24 @@ def compute_dominance(
     )
     iu = np.triu_indices(n, 1)
     n_upper = (wins + wins.T)[iu]
-    observed_consistency = rank_consistency(wins, ds_vec)
+    # Rank consistency is read on the SpringRank ranking, in the data and in each null network alike.
+    observed_consistency = rank_consistency(wins, spring)
     observed_transitivity, triads = triangle_transitivity(wins)
     null_consistency: list[float] = []
     null_transitivity: list[float] = []
     null_energy: list[float] = []
     for trial in range(effective):
         nw = _null_wins(wins, iu, rng)
-        null_ds = david_scores(nw)[0]
-        value = rank_consistency(nw, null_ds)
-        if value is not None:
-            null_consistency.append(value)
         if triads:
             t_null, _ = triangle_transitivity(nw)
             if t_null is not None:
                 null_transitivity.append(t_null)
         if trial < SPRINGRANK_MAX_NULLS:
-            null_energy.append(springrank(nw, alpha=SPRINGRANK_ALPHA)[1])
+            null_spring, null_spring_energy = springrank(nw, alpha=SPRINGRANK_ALPHA)
+            null_energy.append(null_spring_energy)
+            value = rank_consistency(nw, null_spring)
+            if value is not None:
+                null_consistency.append(value)
     unknown = int((n_upper == 0).sum())
     hierarchy = {
         "n_ranked": n,
@@ -559,6 +589,10 @@ def compute_dominance(
         if observed_consistency is not None
         else None,
         "consistency_null_mean": float(np.mean(null_consistency)) if null_consistency else None,
+        # What David's score gives on the same pairs, and how far the two rankings agree: low where most pairs
+        # never interact and David's score follows the number of partners.
+        "consistency_david": rank_consistency(wins, ds_vec),
+        "rank_agreement": _rank_agreement(ds_vec, spring),
     }
 
     # Per node: the dependences partners place on it (either resource), the validated links either
@@ -633,7 +667,7 @@ def compute_dominance(
                 "sources_validated": int(sources_validated.get(nid, 0)),
             }
         )
-    nodes.sort(key=lambda r: r["david_rank"])
+    nodes.sort(key=lambda r: r["springrank_rank"])
 
     meta = _meta_base(q_threshold, min_events, permutations)
     meta.update(
@@ -654,12 +688,12 @@ def compute_dominance(
 
 
 def inject_node_scores(graph_data: GraphData, payload: dict) -> list[tuple[str, str]]:
-    """Write each ranked node's David's score onto ``graph_data`` (``None`` for nodes outside the
+    """Write each ranked node's SpringRank score onto ``graph_data`` (``None`` for nodes outside the
     interacting set) and return the ``(key, label)`` pair for ``measures_labels``."""
-    scores = {row["id"]: row["david_score"] for row in payload.get("nodes", [])}
+    scores = {row["id"]: row["springrank"] for row in payload.get("nodes", [])}
     for node in graph_data["nodes"]:
-        node[DAVID_SCORE_KEY] = scores.get(node["id"])
-    return [(DAVID_SCORE_KEY, DAVID_SCORE_LABEL)]
+        node[RANK_SCORE_KEY] = scores.get(node["id"])
+    return [(RANK_SCORE_KEY, RANK_SCORE_LABEL)]
 
 
 # ── Flat column layouts shared by the XLSX and CSV writers ───────────────────
@@ -696,11 +730,11 @@ NODE_COLUMNS: tuple[tuple[str, Any], ...] = (
     ("Channel", lambda r: r["label"]),
     ("Label", lambda r: r["organization"]),
     ("Role", lambda r: r["role"]),
+    ("SpringRank", lambda r: r["springrank"]),
+    ("SpringRank rank", lambda r: r["springrank_rank"]),
     ("David's score", lambda r: r["david_score"]),
     ("Normalised David's score", lambda r: r["david_norm"]),
     ("David rank", lambda r: r["david_rank"]),
-    ("SpringRank", lambda r: r["springrank"]),
-    ("SpringRank rank", lambda r: r["springrank_rank"]),
     ("Citations received", lambda r: r["cited"]),
     ("Citations made", lambda r: r["citing"]),
     ("Partners", lambda r: r["partners"]),

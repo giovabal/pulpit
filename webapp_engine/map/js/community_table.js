@@ -501,6 +501,21 @@ function _fitNote(fit) {
         text += " Two halves of the fits agree on the best partition at ARI " + fmtFixed(fit.split_half, 2) +
             (isNil(fit.split_half_settled) ? "" : " (" + fmtFixed(fit.split_half_settled, 2) + " over the settled channels)") + ".";
     }
+    // A block model: the other fits the model does not rule out against the reported one.
+    if (!isNil(fit.within_reach)) {
+        text += " " + fmtInt(fit.within_reach) + " of the other fits come within " + fmtFixed(fit.reach_nats, 1) +
+            " nats of the reported one" + (isNil(fit.stability_within_reach) ?
+                ": it stands alone, and more fits could find a shorter description." :
+                " and agree with it at ARI " + fmtFixed(fit.stability_within_reach, 2) +
+                "; the fits that stopped further say where the search stops, not where the channels belong.");
+    }
+    if (fit.assortative === false) {
+        text += " Not communities here: the groups hold fewer ties inside than their degrees give (modularity " +
+            fmtFixed(fit.modularity_fitted, 3) + " on the graph fitted). The shortest description divides the channels that cite from those that are cited.";
+    } else if (fit.groups_not_cohesive) {
+        text += " " + fmtInt(fit.groups_not_cohesive) + " of its " + fmtInt(fit.groups_compared) +
+            " groups of two channels or more hold no more ties inside than their degrees give (cohesion of 1 or less): not communities.";
+    }
     return text;
 }
 

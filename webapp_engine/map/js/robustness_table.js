@@ -159,7 +159,7 @@ function _renderScope(payload, meta) {
         (c.n_null > 0 ? ", each compared with " + fmtInt(c.n_null) + " random networks " +
             (_NULL_MODEL_TEXT[c.null_model || "configuration"] || _NULL_MODEL_TEXT.configuration) : ", with no random networks to compare with") + ".");
     if (payload.efficiency && payload.efficiency.baseline !== undefined) {
-        extra.push("Weighted efficiency of the intact strongly connected core: " + _fmt(payload.efficiency.baseline, 3) + ".");
+        extra.push("Weighted efficiency of the intact network: " + _fmt(payload.efficiency.baseline, 3) + ".");
     }
     var target = document.getElementById("rb-preamble");
     target.innerHTML = "";

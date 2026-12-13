@@ -1733,6 +1733,14 @@ class CalibrationApiTests(_ApiTestCase):
         self.assertEqual(resp.json()["task"]["status"], "running")
 
     @override_settings(WEB_ACCESS="ALL")
+    def test_run_asks_for_the_block_models_only_when_told(self):
+        for body, asked in (({"block_models": True}, True), ({"block_models": False}, False), ({}, False)):
+            with self.subTest(body=body), mock.patch("runner.tasks.launch") as launch, self._status(self.RUNNING):
+                resp = self.jpost(_api("calibration/run/"), {"checks": ["fits"], "like_export": "", **body})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual("--block-models" in launch.call_args.args[1], asked)
+
+    @override_settings(WEB_ACCESS="ALL")
     def test_run_refuses_what_the_command_does_not_name(self):
         bad = [
             {"checks": []},

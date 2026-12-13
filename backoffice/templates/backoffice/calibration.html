@@ -114,17 +114,21 @@
     </div>
 
     <details class="bo-calib-more">
-      <summary>More options for the modularity test</summary>
+      <summary>More options</summary>
       <div class="bo-calib-options">
         <label class="bo-calib-option" for="bo-calib-classes">
-          <span class="bo-calib-option-label">Other numbers of weight classes to try</span>
+          <span class="bo-calib-option-label">Other numbers of weight classes to try in the modularity test</span>
           <input id="bo-calib-classes" class="form-control form-control-sm" type="text" inputmode="numeric"
                  placeholder="e.g. 1, 3, 8" autocomplete="off">
           <span class="bo-maint-hint">The number in use is always tested. Each other number repeats the test.</span>
         </label>
         <label class="bo-calib-option bo-calib-option--check" for="bo-calib-louvain">
           <input id="bo-calib-louvain" type="checkbox">
-          <span>Also test with Louvain (slow)</span>
+          <span>Also run the modularity test with Louvain (slow)</span>
+        </label>
+        <label class="bo-calib-option bo-calib-option--check" for="bo-calib-block-models">
+          <input id="bo-calib-block-models" type="checkbox">
+          <span>Also check the number of fits of the stochastic block models (slow)</span>
         </label>
       </div>
     </details>

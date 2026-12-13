@@ -28,10 +28,12 @@ Four families of metrics:
    initial value.
 
 3. **Weighted global efficiency** — :func:`weighted_global_efficiency`
-   computes Latora-Marchiori (PRL 2001) global efficiency on the largest SCC
-   with edge distance ``d_ij = 1 / w_ij``; :func:`efficiency_curve` samples it
-   along a removal order on a coarse grid (it costs an all-pairs Dijkstra per
-   evaluation, so a per-removal curve is prohibitive).
+   computes Latora-Marchiori (PRL 2001) global efficiency with edge distance
+   ``d_ij = 1 / w_ij``, a pair without a directed path counting 0;
+   :func:`efficiency_curve` samples it along a removal order on a coarse grid
+   (it costs an all-pairs Dijkstra per evaluation, so a per-removal curve is
+   prohibitive), always over the pairs of the intact graph, as the
+   attack-tolerance studies read it (Crucitti et al. 2003).
 
 4. **One-shot residuals** — :func:`residual_sizes` evaluates all four sizes
    once after a block removal, the building block of the ban-wave scenarios
@@ -49,6 +51,10 @@ References:
     Latora, V. & Marchiori, M. (2001). Efficient behavior of small-world
         networks. *Phys. Rev. Lett.* 87(19), 198701.
         https://doi.org/10.1103/PhysRevLett.87.198701
+    Crucitti, P., Latora, V., Marchiori, M. & Rapisarda, A. (2003).
+        Efficiency of scale-free networks: error and attack tolerance.
+        *Physica A* 320, 622-642.
+        https://doi.org/10.1016/S0378-4371(02)01545-5
 """
 
 from collections.abc import Iterable
@@ -66,6 +72,8 @@ _VALID_METRICS: frozenset[str] = frozenset({"WCC", "SCC", "REACH", "STRENGTH"})
 CRITICAL_DROP_TO = 0.05
 # The weighted-efficiency curve is evaluated at this many + 1 evenly spaced removal counts.
 EFFICIENCY_GRID_POINTS = 20
+# The pairs the weighted efficiency is a mean over (``weighted_global_efficiency``'s ``n0``).
+EFFICIENCY_PAIRS_RULE = "every ordered pair of channels of the intact graph; a pair without a directed path counts 0"
 
 _SOURCE = "network/robustness/metrics.py"
 
@@ -87,7 +95,19 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="The weighted global efficiency is evaluated at this many + 1 evenly spaced removal counts "
         "(always including none and all removed), not after every removal.",
         source=f"{_SOURCE}: EFFICIENCY_GRID_POINTS",
-        note="Each evaluation costs an all-pairs Dijkstra over the largest SCC.",
+        note="Each evaluation costs an all-pairs Dijkstra over what is left of the graph.",
+    ),
+    FixedParameter(
+        name="Efficiency-curve pairs",
+        value=EFFICIENCY_PAIRS_RULE,
+        scope="robustness",
+        affects="The weighted global efficiency E(f) is the sum of 1/distance over every ordered pair still "
+        "joined by a directed path, divided by the number of ordered pairs of the intact graph. A removed channel "
+        "is a channel nothing reaches, so the curve can only fall along an attack.",
+        source=f"{_SOURCE}: EFFICIENCY_PAIRS_RULE",
+        note="Latora & Marchiori (2001); Crucitti et al. (2003) for its reading under attack. Taken over the "
+        "pairs of the largest strongly connected group alone, as in earlier versions, it rose as an attack cut "
+        "that group down to its few most tightly tied channels.",
     ),
 )
 
@@ -323,46 +343,43 @@ def weighted_global_efficiency(
     *,
     weight: str = "weight",
     nodes: set[Any] | None = None,
+    n0: int | None = None,
 ) -> float:
-    """Weighted Latora-Marchiori efficiency of the largest SCC of *G*.
+    """Weighted Latora-Marchiori efficiency of *G*: the mean of ``1 / d`` over its ordered pairs of nodes.
 
-    Edge distance is ``d = 1 / w``; pair efficiency is ``1 / d`` (equal to
-    the edge weight when the directed path has length 1).  When *nodes* is
-    given the restriction happens *before* the SCC search.  Returns 0 if the
-    SCC has fewer than two nodes.
+    Edge distance is ``1 / w`` and ``d`` the shortest directed distance, so a pair's efficiency equals the edge
+    weight when the path is one tie long; a pair without a directed path counts 0 (an edge without positive
+    weight carries no recorded relation and is no path).  When *nodes* is given the graph is restricted to them
+    first.  ``n0`` is the number of nodes the pairs are counted over, the graph's own by default: along an
+    attack it is the intact graph's (:func:`efficiency_curve`), so that a removed node is one nothing reaches
+    and the value can only fall — over the survivors' own pairs it rises whenever an attack leaves a few
+    tightly tied nodes.  Returns 0 with fewer than two nodes.
 
     This is **not** the whole-graph "Global Efficiency" reported in the
     network-statistics table (:func:`network.community_stats._network_summary`),
-    which is *unweighted* and averaged over *all* ordered pairs (unreachable
-    pairs contributing 0).  This robustness variant is *weighted* (``1/w``) and
-    restricted to the largest strongly-connected core, so it is a relative
-    core-cohesion indicator (pre-attack vs post-attack), not a probability and
-    not comparable to that table's value.  Unlike the unweighted form (which
-    lives in ``[0, 1]``) it can exceed 1 when edge weights are above 1.
+    which is *unweighted*, and it is read on the graph the attacks run on, the
+    backbone.  Unlike the unweighted form (which lives in ``[0, 1]``) it has no
+    upper bound of 1 when edge weights are above 1: read it against its own
+    value on the intact graph, not across differently weighted networks.
     """
     g = G.subgraph(nodes) if nodes is not None else G
-    if g.number_of_nodes() < 2:
+    over = g.number_of_nodes() if n0 is None else n0
+    if over < 2 or g.number_of_nodes() < 2:
         return 0.0
 
-    sccs = nx.strongly_connected_components(g)
-    largest = max(sccs, key=len, default=set())
-    if len(largest) < 2:
-        return 0.0
-
-    scc = g.subgraph(largest)
-    n_scc = len(largest)
-
-    def _dist(_u: Any, _v: Any, data: dict) -> float:
+    def _dist(_u: Any, _v: Any, data: dict) -> float | None:
         w = data.get(weight, 0.0)
-        return float("inf") if w <= 0 else 1.0 / w
+        return None if w <= 0 else 1.0 / w
 
     total_inv = 0.0
-    for source in largest:
-        lengths = nx.single_source_dijkstra_path_length(scc, source, weight=_dist)
+    for source in g:
+        if g.out_degree(source) == 0:
+            continue
+        lengths = nx.single_source_dijkstra_path_length(g, source, weight=_dist)
         for target, d in lengths.items():
             if target != source and d > 0:
                 total_inv += 1.0 / d
-    return float(total_inv / (n_scc * (n_scc - 1)))
+    return float(total_inv / (over * (over - 1)))
 
 
 def residual_sizes(
@@ -446,14 +463,15 @@ def efficiency_curve(
     approximately evenly spaced removal counts, always including ``q = 0``
     and ``q = N``.  Returns ``(fractions, values)`` where ``fractions[i]`` is
     the fraction of nodes removed at evaluation point *i*.  Efficiency weighs
-    *how well* the surviving core is knit rather than how many nodes remain
+    *how closely* what is left is tied rather than how many nodes remain
     (the weighted functioning measure of Bellingeri & Cassi 2018), so it can
-    degrade sharply while the residual-size curves still look healthy.  Taken
-    inside the largest strongly-connected core and over that core's own pairs,
-    it can also rise when an attack strips the core's loosely tied members.
+    degrade sharply while the residual-size curves still look healthy.  Every
+    point is a mean over the ordered pairs of the intact *G*
+    (``EFFICIENCY_PAIRS_RULE``), so the curve never rises.
     """
     n = len(removal_order)
-    if n == 0 or G.number_of_nodes() == 0:
+    n0 = G.number_of_nodes()
+    if n == 0 or n0 == 0:
         return [0.0], [weighted_global_efficiency(G, weight=weight)]
     grid = sorted({round(i * n / n_points) for i in range(n_points + 1)})
     g = G.copy()
@@ -463,7 +481,7 @@ def efficiency_curve(
     for q in range(n + 1):
         if next_i < len(grid) and q == grid[next_i]:
             fractions.append(q / n)
-            values.append(weighted_global_efficiency(g, weight=weight))
+            values.append(weighted_global_efficiency(g, weight=weight, n0=n0))
             next_i += 1
         if q < n:
             nid = removal_order[q]

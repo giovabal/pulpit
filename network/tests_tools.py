@@ -114,7 +114,8 @@ class CompareExportsTests(SimpleTestCase):
         dominance = {
             "meta": {"links": 9, "tested_links": 4, "validated_links": validated, "relations": {}, "roles": {}},
             "nodes": [
-                {"id": n, "david_score": score, "role": role} for n, score in (("a", 1.0), ("b", 0.0), ("c", -1.0))
+                {"id": n, "david_score": score, "springrank": score, "role": role}
+                for n, score in (("a", 1.0), ("b", 0.0), ("c", -1.0))
             ],
         }
         (root / "data" / "dominance.json").write_text(json.dumps(dominance))

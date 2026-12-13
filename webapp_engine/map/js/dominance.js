@@ -2,7 +2,7 @@
 //
 // Three blocks (see network/dominance.py for the definitions):
 //   - hierarchy: SpringRank energy, triangle transitivity and rank consistency against orientation-shuffled nulls
-//   - channels:  one row per ranked channel — role, David's score, SpringRank, satellites, dependences
+//   - channels:  one row per ranked channel — role, SpringRank, David's score, satellites, dependences
 //   - pairs:     one row per connected pair, oriented dependent → dominant
 //
 // Year switcher: same pattern as robustness_table.js — when opened from a per-year data
@@ -43,11 +43,11 @@ var ROLE_LABEL = { dominant: "Dominant", dependent: "Dependent", broker: "Broker
 var ROLE_CLASS = { dominant: "text-bg-danger", dependent: "text-bg-warning", broker: "text-bg-info", allied: "text-bg-success", peripheral: "text-bg-secondary" };
 
 var NODE_COLUMNS = [
-    { label: "Rank", number: true, title: "Rank by David's score: 1 is the channel its partners depend on most" },
+    { label: "Rank", number: true, title: "Rank by SpringRank: 1 is the channel at the top of the order that best explains who depends on whom" },
     { label: "Channel", number: false, title: "The channel, with its label" },
     { label: "Role", number: false, title: "Dominant: has satellites and is nobody's satellite. Dependent: a satellite of another channel. Broker: both. Allied: neither, but in a validated mutual pair. Peripheral: none of these" },
-    { label: "David's score", number: true, title: "Sum, over the channel's citation partners, of the part of each pair's citations it wins, minus the part it loses; a pair's citations are split by the dependence each side places on the other, corrected for pairs with few citations (David 1987; de Vries et al. 2006). Positive: its partners rely on it more than it relies on them" },
-    { label: "SpringRank", number: true, title: "Position in the single ordering that best explains who depends on whom (De Bacco et al. 2018), with the channel's rank in it" },
+    { label: "SpringRank", number: true, title: "Position in the single ordering that best explains who depends on whom: each pair sets its two channels one step apart, the one the other depends on above (De Bacco et al. 2018). The channels are ranked by it" },
+    { label: "David's score", number: true, title: "Sum, over the channel's citation partners, of the part of each pair's citations it wins, minus the part it loses, corrected for pairs with few citations (David 1987; de Vries et al. 2006), with the channel's rank by it. A sum over partners: where most pairs of channels never interact it follows the number of partners, and SpringRank is the order to read" },
     { label: "Satellites", number: true, title: "Partners that get at least half of their cited content from this channel, or at least half of their received citations, in a clearly one-sided pair" },
     { label: "Supplies", number: true, title: "How much its partners depend on it, summed over them: the share of each partner's citing output that goes to this channel, plus the share of each cited partner's received citations that come from it. It can exceed 1" },
     { label: "Relies", number: true, title: "Its largest dependence on a single partner, as the dependent side of a clearly one-sided pair: the larger of the share of its citing output going to that partner and the share of its received citations coming from it. Empty when it is on the dependent side of no such pair" },
@@ -93,13 +93,20 @@ function _renderHierarchy(meta) {
             "Share of fully known triads that are transitive rather than cyclic, rescaled so random = 0 and no cyclic triad = 1 (Shizuka & McDonald 2012); unbiased by the " + _fmtShare(h.unknown_share) + " of dyads that never interact."
         ],
         ["How strict is it? Rank consistency", _fmtShare(h.consistency) + " (" + _fmtP(h.consistency_p) + "; random ≈ " + _fmtShare(h.consistency_null_mean) + ")",
-            "Share of dependence-weighted interactions flowing toward the higher-ranked side: 50% = no order, 100% = every pair's dependence runs entirely toward its higher-ranked side (mutual pairs pull it down even when the order is perfect)."
+            "Share of dependence-weighted interactions flowing toward the side SpringRank ranks higher: 50% = no order, 100% = every pair's dependence runs entirely toward its higher-ranked side (mutual pairs pull it down even when the order is perfect)."
         ],
     ];
+    if (!_isNil(h.rank_agreement)) {
+        rows.push(["Do the two rankings agree? Rank correlation", _fmtNum(h.rank_agreement, 2) +
+            (_isNil(h.consistency_david) ? "" : " (rank consistency by David's score: " + _fmtShare(h.consistency_david) + ")"),
+            "Between SpringRank and David's score. David's score adds up wins and losses over a channel's partners, and " + _fmtShare(h.unknown_share) +
+            " of the pairs never interact: the lower the correlation, the more it follows the number of partners. The channels are ranked by SpringRank."
+        ]);
+    }
     var html = "<h2 id=\"hierarchy\">Hierarchy</h2>" +
         "<p class=\"text-muted small mb-2\">Is there a hierarchy? " + fmtInt(h.n_ranked) + " ranked channels, each test against " +
         fmtInt(h.permutations) + " random orientations of the same pairs" +
-        (h.springrank_nulls && h.springrank_nulls < h.permutations ? " (the SpringRank energy against the first " + fmtInt(h.springrank_nulls) + ")" : "") + ".</p>" +
+        (h.springrank_nulls && h.springrank_nulls < h.permutations ? " (the SpringRank energy and the rank consistency against the first " + fmtInt(h.springrank_nulls) + ")" : "") + ".</p>" +
         "<div class=\"table-responsive\"><table class=\"table table-sm mb-0\"><tbody>";
     rows.forEach(function(r) {
         html += "<tr><th scope=\"row\" class=\"fw-semibold\">" + r[0] + "</th><td>" + r[1] + "</td><td class=\"text-muted small\">" + r[2] + "</td></tr>";
@@ -139,22 +146,22 @@ function _renderNodes() {
     var table = document.getElementById("dm-nodes");
     _header(table, NODE_COLUMNS);
     var nodes = _payload.nodes || [];
-    var dsMin = Infinity,
-        dsMax = -Infinity;
+    var srMin = Infinity,
+        srMax = -Infinity;
     nodes.forEach(function(n) {
-        if (n.david_score < dsMin) dsMin = n.david_score;
-        if (n.david_score > dsMax) dsMax = n.david_score;
+        if (n.springrank < srMin) srMin = n.springrank;
+        if (n.springrank > srMax) srMax = n.springrank;
     });
     var rows = [];
     nodes.forEach(function(n) {
         if (role !== "all" && n.role !== role) return;
         if (!_matches(needle, [n.label, n.organization])) return;
         rows.push("<tr>" +
-            _numCell(n.david_rank, fmtInt(n.david_rank)) +
+            _numCell(n.springrank_rank, fmtInt(n.springrank_rank)) +
             _channelCell(n) +
             "<td data-sort-value=\"" + n.role + "\">" + _badge(ROLE_LABEL[n.role] || n.role, ROLE_CLASS[n.role] || "text-bg-secondary") + "</td>" +
-            _numCell(n.david_score, _fmtNum(n.david_score, 2), divergingHeatmapBg(n.david_score, 0, dsMin, dsMax)) +
-            _numCell(n.springrank, _fmtNum(n.springrank, 2) + " <span class=\"text-muted small\">#" + n.springrank_rank + "</span>") +
+            _numCell(n.springrank, _fmtNum(n.springrank, 2), divergingHeatmapBg(n.springrank, 0, srMin, srMax)) +
+            _numCell(n.david_score, _fmtNum(n.david_score, 2) + " <span class=\"text-muted small\">#" + n.david_rank + "</span>") +
             _numCell(n.satellites, fmtInt(n.satellites)) +
             _numCell(n.supplies, _fmtNum(n.supplies, 2)) +
             _shareCell(n.relies) +

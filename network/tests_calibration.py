@@ -364,6 +364,7 @@ class ValuesTests(TestCase):
                 "weight_classes": null_model.MUTUAL_WEIGHT_CLASSES,
                 "leiden_runs": community.LEIDEN_RUNS,
                 "louvain_runs": community.LOUVAIN_RUNS,
+                "sbm_fits": community.SBM_FIT_RESTARTS,
                 "flow_reference_graphs": label_mixing.FLOW_REFERENCE_GRAPHS,
             },
         )
@@ -492,6 +493,11 @@ class CalibrateTests(TestCase):
         self.assertNotIn(
             "skipped", {verdicts[key] for key in ("swaps", "reciprocal_swaps", "leiden_runs", "louvain_runs")}
         )
+        # The block models are read on request only.
+        self.assertEqual(verdicts["sbm_fits"], "skipped")
+        self.assertEqual(
+            {row["strategy"] for row in payload["checks"]["fits"]["rows"]}, {"leiden_directed", "leiden", "louvain"}
+        )
         # The structure-free graphs carry the data's habits, fitted for each wiring.
         habits = payload["habits"]["full"]
         for baseline in ("configuration", "reciprocal"):
@@ -599,6 +605,51 @@ class CalibrateTests(TestCase):
         both = calibration.Graphs.build(graph, community_backbone_alpha=0.3, robustness_alpha=0.3)
         self.assertEqual(list(both.named()), ["full", "detection", "backbone"])
         self.assertLess(both.backbone.number_of_edges(), both.full.number_of_edges())
+
+
+class BlockModelFitsTests(TestCase):
+    """The fits check on the stochastic block models: on request, with the number of fits a calibration sets."""
+
+    setUp = CalibrateTests.setUp
+
+    def test_block_models_are_read_on_request(self) -> None:
+        if not community.graph_tool_installed():
+            self.skipTest("graph-tool is not installed")
+        with calibration.applied({"leiden_runs": 4, "louvain_runs": 4, "sbm_fits": 2}):
+            payload = calibration.calibrate(self.graphs, checks="fits", effort="tiny", seed=9, block_models=True)
+        rows = {row["strategy"]: row for row in payload["checks"]["fits"]["rows"]}
+        self.assertEqual(set(rows), set(calibration.FIT_STRATEGIES))
+        for strategy in community.SEEDED_SBM_FITS:
+            self.assertEqual(rows[strategy]["parameter"], "sbm_fits")
+            self.assertEqual(rows[strategy]["runs"], 2)
+            self.assertEqual(rows[strategy]["pool"], 2 * TINY.fit_pool)
+        verdict = next(row for row in payload["parameters"] if row["key"] == "sbm_fits")
+        self.assertEqual(verdict["value"], 2)
+        self.assertNotEqual(verdict["verdict"], "skipped")
+
+    def test_the_pool_holds_the_fits_a_detection_chooses_among(self) -> None:
+        if not community.graph_tool_installed():
+            self.skipTest("graph-tool is not installed")
+        graph = self.graphs.full
+        with patch.object(community, "SBM_FIT_RESTARTS", 3):
+            fit: dict = {}
+            community.detect_sbm_assortative(graph, "tab20", diagnostics_out=fit)
+            seeds = range(community.SBM_SEED, community.SBM_SEED + 3)
+            fits, _tied = community.seeded_fits(graph, "sbm_assortative", seeds)
+        # Minus the description length, so that the best fit is the highest for every strategy.
+        self.assertAlmostEqual(max(quality for quality, _labels in fits), -fit["best"], places=5)
+        self.assertAlmostEqual(min(quality for quality, _labels in fits), -fit["worst"], places=5)
+
+    def test_without_graph_tool_the_block_models_are_not_checked(self) -> None:
+        with patch.object(community, "graph_tool_installed", return_value=False):
+            payload = calibration.calibrate(self.graphs, checks="fits", effort="tiny", seed=9, block_models=True)
+        verdict = next(row for row in payload["parameters"] if row["key"] == "sbm_fits")
+        self.assertEqual(verdict["verdict"], "skipped")
+        self.assertIn(calibration.NO_GRAPH_TOOL, verdict["detail"])
+        # The strategies that were read still have their verdict, and the table lists them alone.
+        self.assertNotEqual(next(r for r in payload["parameters"] if r["key"] == "leiden_runs")["verdict"], "skipped")
+        table = next(t for t in calibration.tables(payload) if t["key"] == "fits")
+        self.assertNotIn("SBM", {row[0] for row in table["rows"]})
 
 
 @tag(STARTS_PROCESSES)

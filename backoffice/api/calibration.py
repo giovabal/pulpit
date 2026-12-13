@@ -365,6 +365,9 @@ def _arguments(data: Any) -> list[str]:
             raise ValueError("Unknown optimiser.")
         arguments += ["--optimisers", ",".join(key for key in calibration.MODULARITY_OPTIMISERS if key in optimisers)]
 
+    if data.get("block_models"):
+        arguments += ["--block-models"]
+
     classes = data.get("weight_classes")
     if classes:
         try:

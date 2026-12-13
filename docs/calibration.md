@@ -19,6 +19,7 @@ Run it from **Manage → Calibration** (`/manage/calibration/`) or from a termin
 | Weight classes of mutual ties (`MUTUAL_WEIGHT_CLASSES`) | 5 | In the random networks that keep reciprocity, a heavy mutual tie stays answered by a heavy one: each channel's mutual ties are sorted by weight into this many classes, and pairs exchange partners within the same two classes only. | Modularity test |
 | Leiden: seeded fits (`LEIDEN_RUNS`) | 100 | Every Leiden detection runs this many times and reports the best fit. | Partitions are reproducible |
 | Louvain: seeded fits (`LOUVAIN_RUNS`) | 50 | The same for Louvain. | Partitions are reproducible |
+| SBM: seeded fits (`SBM_FIT_RESTARTS`) | 30 | Every stochastic block model, the assortative one included, is fitted this many times and reports the fit with the shortest description length. | Partitions are reproducible, on request |
 | Label flows: reference graphs (`FLOW_REFERENCE_GRAPHS`) | 200 | The ties each label is expected to send to each other label are the mean over this many rewirings. | Label flows |
 
 The page lists them with Pulpit's own values, which are read from the code. An analysis uses those unless a [saved calibration](#saved-calibrations) is chosen for it. The values an analysis read are recorded in its export's [`PARAMETERS.md`](export-formats.md#parametersmd--the-parameters-of-the-run).
@@ -43,6 +44,7 @@ python manage.py calibrate --like-export my_export         # the network that ex
 python manage.py calibrate --timeline-step year            # the whole range and the network of every year
 python manage.py calibrate --timeline-step quarter --timeline-window 12   # 12-month windows, one per quarter
 python manage.py calibrate --checks modularity --weight-classes 1,3,8
+python manage.py calibrate --checks fits --block-models     # also the number of fits of the block models
 python manage.py calibrate --calibration "Spring corpus"    # check a saved calibration's values
 ```
 
@@ -57,6 +59,7 @@ python manage.py calibrate --calibration "Spring corpus"    # check a saved cali
 | `--timeline-window MONTHS` | With a step: sliding windows of this many months, as in `structural_analysis`. |
 | `--optimisers` | Optimisers the modularity check tests: `leiden_directed`, `leiden` (both by default), `louvain` (slow). |
 | `--weight-classes` | Other numbers of weight classes for the modularity check to try. The number in use is always tested. |
+| `--block-models` | Also check the number of fits of the stochastic block models (`SBM`, `SBM_ASSORTATIVE`). Slow, and it needs graph-tool; for a network analysed with one of them. On the page: *Also check the number of fits of the stochastic block models*, under *More options*. |
 | `--seed` | Seed of every random draw (default 42). A calibration with the same seed on the same network gives the same result. |
 | `--no-save` | Do not keep the result. |
 | `--json PATH` | Also write the result to a file. |
@@ -93,11 +96,13 @@ Each graph the random networks are drawn from is checked on its own: the whole n
 
 ### Partitions are reproducible
 
-Leiden and Louvain report the best of many seeded fits. More fits than an analysis runs are drawn here (four times as many, eight at thorough effort). Then, many times over, two separate sets of N fits are taken from them and the partitions the two would report are compared by Adjusted Rand Index, over all the channels with a tie and over those the fits [settle](community-detection.md#where-the-partition-is-settled).
+Leiden, Louvain and the block models report the best of many seeded fits. More fits than an analysis runs are drawn here (four times as many, eight at thorough effort). Then, many times over, two separate sets of N fits are taken from them and the partitions the two would report are compared by Adjusted Rand Index, over all the channels with a tie and over those the fits [settle](community-detection.md#where-the-partition-is-settled).
 
 The number in use **holds** when two sets agree at 0.95 or more where the fits settle. It is **too low** when a larger number tested does. And **no value settles it** when the largest number of fits tested (twice the number in use, four times at the thorough effort) gains nothing over it: the network then has several partitions of nearly the same quality, which no number of fits tells apart, and a statement about a community should rest on the settled channels.
 
-The block models (`SBM`, `SBM_ASSORTATIVE`), `LEIDEN_TEMPORAL`, `LEIDEN_CPM` and the Leiden step of `CONSENSUS` are not checked here, though the last two run the same number of fits. Their fit summary, in every export, gives the split-half agreement of the fits that run.
+**The block models** are read on request only (`--block-models`; *More options* on the page): a fit of theirs takes seconds where a Leiden fit takes milliseconds, and an analysis without them has nothing to learn from it. The check then draws the same pools for the `SBM` in its default mode and for `SBM_ASSORTATIVE`, and both answer for one value, the number of fits of every block model. A block-model fit stops at the first partition it cannot improve, and on a few hundred channels few fits stop near the shortest description there is: on a yearly network of a real corpus two sets of 30 fits of the nested SBM agreed at 0.92 where the fits settle and a set found the best fit known 22% of the time, against 0.965 and 46% for sets of 60, so the check read *too low* and suggested 60. On the whole range of that corpus the value held, at 0.98 where the fits settle and 0.87 over all the channels: the fits differ there on the channels they do not settle. The assortative SBM held at 30 on both. Without graph-tool the value is listed as not checked. With `refine=MCMC` the reported partition is sampled from the best fit, which depends on the fits in the same way.
+
+`LEIDEN_TEMPORAL`, `LEIDEN_CPM` and the Leiden step of `CONSENSUS` are not checked here, though the last two run the same number of fits. Their fit summary, in every export, gives the split-half agreement of the fits that run.
 
 ### Tests on graphs without structure
 
@@ -236,7 +241,7 @@ If a test reads high and no parameter explains it, the random networks lose some
 ## What it does not check
 
 - **The smallest periods.** A period under 20 channels with a tie or 50 ties is not checked. The tests have little power on such a network, calibrated or not, and a result there says little either way.
-- **The block models and Leiden temporal**, whose fits are costly, and **Leiden CPM and the consensus step**. Read their fit summaries.
+- **Leiden temporal**, whose fits are costly, **Leiden CPM and the consensus step**, and the block models unless asked for (`--block-models`), in their weighted and flat forms never. Read their fit summaries.
 - **The numbers of random networks** behind a z-score (`MODULARITY_NULL_SAMPLES`, `NETWORK_NULL_SAMPLES`, `LABEL_PERMUTATIONS`). They set how precisely a z or a p is known, not whether it is right, and their effect is stated with each result.
 - **Structure the three habits do not describe.** The structure-free graphs carry the network's degrees, its mutual ties and the three habits of its weights. A habit of another kind, kept by neither the graphs nor the random networks, goes unseen.
 - **The measures and the thresholds taken from the literature**, such as the role thresholds of Guimerà & Amaral or the near-copy similarity: those are conventions, discussed where they are used.

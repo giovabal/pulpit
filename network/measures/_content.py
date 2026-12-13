@@ -9,6 +9,7 @@ from network.measures._base import (
     channel_pks_from_graph_data,
     per_channel_forwards_received,
     per_channel_message_counts,
+    per_channel_unstored_forwarded_posts,
 )
 from network.near_copies import forward_header_q
 from network.parameters import FixedParameter
@@ -19,6 +20,10 @@ import networkx as nx
 
 #: Decimal places the amplification factor is reported to.
 AMPLIFICATION_DECIMALS = 4
+#: A channel gets an amplification factor when its stored messages are at least this share of its known posts
+#: (the stored ones and the ones known only from the forwards made of them). Below it the channel's output is
+#: known mostly through what was forwarded, and forwards per forwarded post is at least 1 for any channel.
+AMPLIFICATION_MIN_STORED_SHARE = 0.5
 #: Decimal places content originality is reported to.
 CONTENT_ORIGINALITY_DECIMALS = 4
 #: Forward (or near-copy) lags below this many hours — a forward dated before its original — are discarded,
@@ -69,6 +74,18 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="measure:AMPLIFICATION",
         affects="Decimal places the amplification factor is reported to; channels equal at this precision tie.",
         source=f"{_SOURCE}: AMPLIFICATION_DECIMALS",
+    ),
+    FixedParameter(
+        name="Amplification factor: least share of the known posts that is stored",
+        value=AMPLIFICATION_MIN_STORED_SHARE,
+        scope="measure:AMPLIFICATION",
+        affects="The factor divides the forwards received by the channel's known posts: its stored messages, the "
+        "deleted ones included, plus the posts known only from the forwards made of them. A channel whose stored "
+        "messages are less than this share of them has no factor: the posts nobody forwarded are unknown, so the "
+        "ratio would be forwards per forwarded post, at least 1 whatever the channel.",
+        source=f"{_SOURCE}: AMPLIFICATION_MIN_STORED_SHARE",
+        note="On a real corpus the share is under a quarter or over three quarters for nearly every channel "
+        "with such a post: the value falls in the gap.",
     ),
     FixedParameter(
         name="Content originality decimals",
@@ -139,31 +156,57 @@ def apply_amplification_factor(
     start_date: datetime.date | None = None,
     end_date: datetime.date | None = None,
     environment_depth: int | None = None,
+    summary_out: dict[str, int] | None = None,
 ) -> list[tuple[str, str]]:
-    """Add amplification factor (forwards received / own message count) to each node.
+    """Add amplification factor (forwards received / own posts known) to each node.
 
-    With near-copy or image-copy edges on, the copies other channels made of a channel's posts count as
-    forwards received (``graph.graph["near_copies"]`` / ``["image_copies"]``). ``None`` for a channel with no message
-    in the analysis — a ratio over no output is undefined (dead leaves, whose messages are
-    outside the analysis, in particular), like content originality.
+    The posts are the channel's stored messages of the analysis, the ones deleted since included (a forward of
+    a post outlives it), plus the posts known only from the forwards made of them
+    (:func:`per_channel_unstored_forwarded_posts`): over the messages still up alone, a channel whose history is
+    not stored — removed before the crawl, or emptied since — divides the forwards of all its posts by the few
+    that are left. With near-copy or image-copy edges on, the copies other channels made of a channel's posts
+    count as forwards received (``graph.graph["near_copies"]`` / ``["image_copies"]``).
+
+    ``None`` for a channel with no stored message in the analysis — a ratio over no output is undefined (dead
+    leaves, whose messages are outside the analysis, in particular), like content originality — and for one
+    whose stored messages are less than ``AMPLIFICATION_MIN_STORED_SHARE`` of its known posts: the posts nobody
+    forwarded are then unknown, and the ratio would be forwards per forwarded post, at least 1 whatever the
+    channel. ``summary_out`` receives the count of each: ``{"channels", "no_posts", "history_not_stored"}``.
     """
     key = "amplification_factor"
 
     channel_pks = channel_pks_from_graph_data(graph_data, channel_dict)
-    message_counts = per_channel_message_counts(channel_pks, start_date, end_date, environment_depth=environment_depth)
+    stored_counts = per_channel_message_counts(
+        channel_pks, start_date, end_date, alive=False, environment_depth=environment_depth
+    )
+    unstored_counts = per_channel_unstored_forwarded_posts(
+        channel_pks, start_date, end_date, environment_depth=environment_depth
+    )
     forwards_received = per_channel_forwards_received(
         channel_pks, start_date, end_date, environment_depth=environment_depth
     )
     _, copies_received = _near_copy_counts(graph)
 
+    counts = {"channels": 0, "no_posts": 0, "history_not_stored": 0}
     for node in graph_data["nodes"]:
         channel_entry = channel_dict.get(node["id"])
         if channel_entry is None:
             continue
         pk = channel_entry["channel"].pk
-        mc = message_counts.get(pk, 0)
+        stored = stored_counts.get(pk, 0)
+        known = stored + unstored_counts.get(pk, 0)
         fr = forwards_received.get(pk, 0) + copies_received.get(pk, 0)
-        node[key] = round(fr / mc, AMPLIFICATION_DECIMALS) if mc > 0 else None
+        if stored == 0:
+            node[key] = None
+            counts["no_posts"] += 1
+        elif stored < AMPLIFICATION_MIN_STORED_SHARE * known:
+            node[key] = None
+            counts["history_not_stored"] += 1
+        else:
+            node[key] = round(fr / known, AMPLIFICATION_DECIMALS)
+            counts["channels"] += 1
+    if summary_out is not None:
+        summary_out.update(counts)
 
     return [(key, "Amplification factor")]
 

@@ -266,6 +266,7 @@ _MODULE_ROLE_NON_COHESIVE_BASES: frozenset[str] = frozenset({"sbm"})
 def _resolve_community_basis(
     instance: "measures.MeasureInstance",
     available_bases: "list[str]",
+    not_cohesive: "frozenset[str] | set[str]" = frozenset(),
 ) -> str | None:
     """Resolve the concrete community-partition key for a partition-based measure instance.
 
@@ -274,13 +275,16 @@ def _resolve_community_basis(
     resolving to the first selected instance of that family (e.g. ``basis=LEIDEN_CPM`` →
     ``leiden_cpm_resolution_0_01`` when that is the first CPM instance). An empty/auto basis takes the
     first available cohesive family in ``_MODULE_ROLE_AUTO_BASES`` order, then a label-group partition —
-    never KCORE or SBM. Returns None when no usable partition is available (KCORE is never one).
+    never KCORE or SBM, and never a partition of ``not_cohesive`` (``community.not_cohesive_partitions``: an
+    assortative SBM that found no communities on this graph), which an explicit basis still takes. Returns
+    None when no usable partition is available (KCORE is never one).
     """
 
-    def _family_match(family: str) -> str | None:
-        if family in available_bases:
+    def _family_match(family: str, among: "list[str] | None" = None) -> str | None:
+        among = available_bases if among is None else among
+        if family in among:
             return family
-        return next((b for b in available_bases if community.canonical_strategy_key(b) == family), None)
+        return next((b for b in among if community.canonical_strategy_key(b) == family), None)
 
     explicit = (instance.params_dict.get("basis") or "").lower()
     if explicit:
@@ -288,8 +292,9 @@ def _resolve_community_basis(
         if match is not None and community.canonical_strategy_key(match) in _MODULE_ROLE_INVALID_BASES:
             return None
         return match
+    cohesive = [b for b in available_bases if b not in not_cohesive]
     for family in _MODULE_ROLE_AUTO_BASES:
-        match = _family_match(family)
+        match = _family_match(family, cohesive)
         if match:
             return match
     return next((b for b in available_bases if community.is_metadata_strategy(b)), None)
@@ -322,7 +327,23 @@ def _fit_summary_text(fit: dict[str, Any], *, unit: str = "channels") -> str:
         text += f"; split-half {fit['split_half']:.2f}"
         if fit.get("split_half_settled") is not None:
             text += f" ({fit['split_half_settled']:.2f} on the settled)"
+    if fit.get("within_reach") is not None:
+        # A block model: the other fits the model does not rule out against the reported one.
+        text += f"; {fit['within_reach']} of the other fits within {fit['reach_nats']:.1f} nats"
+        if fit.get("stability_within_reach") is not None:
+            text += f", stability {fit['stability_within_reach']:.2f} among them"
     return text
+
+
+def _not_cohesive_text(fit: dict[str, Any]) -> str:
+    """What to say of an ``SBM_ASSORTATIVE`` result whose groups are not communities (``community._cohesion_reading``):
+    a warning for the run log. Empty for an assortative result, and for a single group."""
+    if fit.get("assortative") is not False:
+        return ""
+    return (
+        f"its groups hold fewer ties inside than their degrees give (modularity {fit['modularity_fitted']:.3f}): "
+        "the shortest description here divides the channels that cite from those that are cited, not communities"
+    )
 
 
 def _roles_text(summary: dict[str, Any]) -> str:
@@ -345,6 +366,19 @@ def _roles_text(summary: dict[str, Any]) -> str:
             f"for {inside['below']} (q < {inside['alpha']:g})"
         )
     return text
+
+
+def _amplification_text(summary: dict[str, int]) -> str:
+    """The channels an AMPLIFICATION run left without a factor because their history is not stored, for the run
+    log and PARAMETERS.md (``measures.apply_amplification_factor``'s ``summary_out``). Empty when there is none."""
+    left_out = summary.get("history_not_stored", 0)
+    if not left_out:
+        return ""
+    share = f"{measures.AMPLIFICATION_MIN_STORED_SHARE:.0%}"
+    return (
+        f"no factor for {left_out} channel{'s' if left_out != 1 else ''} whose stored messages are under {share} "
+        "of the posts known from the forwards made of them"
+    )
 
 
 def _uptake_cohort_text(cohort: dict[str, Any], window_days: int) -> str:
@@ -607,7 +641,7 @@ class ResolvedOptions:
     coordination_window: int = 300
     coordination_min_events: int = 3
 
-    # Dominance analysis (David's score ranking, two-sided dependence per pair, hierarchy tests)
+    # Dominance analysis (SpringRank ranking, two-sided dependence per pair, hierarchy tests)
     do_dominance: bool = False
     dominance_min_events: int = 3
     dominance_permutations: int = 200
@@ -1239,11 +1273,12 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Run the dominance analysis (data/dominance.json; dominance.html with --html, .xlsx with --xlsx, "
-                ".csv with --csv): who dominates whom when a forward is an endorsement. Ranks channels by David's "
-                "score and SpringRank, types them dominant / dependent / broker / peripheral, lists every connected "
-                "pair with each side's content and reach dependence (Emerson's power-dependence) and a "
-                "hypergeometric validation of each link, and tests the whole network for a hierarchy (SpringRank energy, "
-                "triangle transitivity, rank consistency). Adds a David's score column to the channel table and map."
+                ".csv with --csv): who dominates whom when a forward is an endorsement. Ranks channels by "
+                "SpringRank, with David's score beside it, types them dominant / dependent / broker / peripheral, "
+                "lists every connected pair with each side's content and reach dependence (Emerson's "
+                "power-dependence) and a hypergeometric validation of each link, and tests the whole network for a "
+                "hierarchy (SpringRank energy, "
+                "triangle transitivity, rank consistency). Adds a SpringRank column to the channel table and map."
             ),
         )
         parser.add_argument(
@@ -2159,6 +2194,8 @@ class Command(BaseCommand):
             )
         except ValueError as e:
             raise CommandError(str(e)) from e
+        # The partitions a detector of cohesive groups returned without cohesive groups (key → label).
+        not_cohesive: dict[str, str] = {}
         for instance in direct:
             self.stdout.write(f"- {instance.label} … ", ending="")
             self.stdout.flush()
@@ -2190,6 +2227,8 @@ class Command(BaseCommand):
                 raise CommandError(str(e)) from e
             if fit and fits_out is not None:
                 fits_out[instance.key] = fit
+            if fit.get("assortative") is False:
+                not_cohesive[instance.key] = instance.label
             community.write_assignment_stability(graph, channel_dict, instance.key, stability, fit)
             community.apply_to_graph(graph, channel_dict, community_map, community_palette, instance)
             strategy_results[instance.key] = (community_map, community_palette)
@@ -2205,6 +2244,8 @@ class Command(BaseCommand):
             elif fit:
                 note = f" ({_fit_note(fit)[2:]})"
             self.stdout.write(f"{groups}{note}")
+            if warning := _not_cohesive_text(fit):
+                self.stdout.write(self.style.WARNING(f"  {instance.label}: {warning}"))
             self.stdout.flush()
         for instance in temporal_instances:
             entry = (temporal_results or {}).get(instance.key)
@@ -2251,6 +2292,12 @@ class Command(BaseCommand):
                 for inst in direct
                 if community.consensus_eligible(inst.name) and inst.key in strategy_results
             }
+            # A partition that is not one of cohesive groups is no vote on them: left out, while two others remain.
+            left_out = [key for key in input_maps if key in not_cohesive]
+            if len(input_maps) - len(left_out) < 2:
+                left_out = []
+            for key in left_out:
+                del input_maps[key]
             self.stdout.write(f"- {instance.label} … ", ending="")
             self.stdout.flush()
             fit = {}
@@ -2273,6 +2320,8 @@ class Command(BaseCommand):
             same = [[labels[key] for key in keys] for keys in community.identical_partitions(input_maps, detect_on)]
             if same:
                 fit["identical_inputs"] = same
+            if left_out:
+                fit["inputs_left_out"] = [not_cohesive[key] for key in left_out]
             if fit and fits_out is not None:
                 fits_out[instance.key] = fit
             community.write_assignment_stability(graph, channel_dict, instance.key, stability, fit)
@@ -2280,6 +2329,17 @@ class Command(BaseCommand):
             strategy_results[instance.key] = (community_map, community_palette)
             groups = _groups_text(instance.name, community_map, detect_on)
             self.stdout.write(f"{groups} (from {len(input_maps)} partitions)")
+            if left_out:
+                names_out = " and ".join(not_cohesive[key] for key in left_out)
+                self.stdout.write(self.style.WARNING(f"  {names_out} left out: not a partition into communities here"))
+            elif any(key in not_cohesive for key in input_maps):
+                names_in = " and ".join(not_cohesive[key] for key in input_maps if key in not_cohesive)
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"  {names_in} is not a partition into communities here, and counts all the same: fewer "
+                        "than two other inputs remain"
+                    )
+                )
             for names in same:
                 self.stdout.write(
                     self.style.WARNING(
@@ -2483,7 +2543,8 @@ class Command(BaseCommand):
             # Resolve the community basis up-front for partition-based measures so we can skip
             # cleanly (and label the progress line / output columns with the concrete basis).
             if m == "MODULEROLE":
-                basis = _resolve_community_basis(inst, available_bases)
+                not_cohesive = community.not_cohesive_partitions(graph)
+                basis = _resolve_community_basis(inst, available_bases, not_cohesive)
                 if basis is None:
                     self.stdout.write(
                         self.style.WARNING(
@@ -2506,6 +2567,14 @@ class Command(BaseCommand):
                         )
                     )
                     notes[inst.token()] += " — SBM blocks are role classes, not cohesive modules: read with care"
+                elif basis in not_cohesive:
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"- {_MEASURE_PROGRESS[m]}: basis {basis_label} found no communities on this network "
+                            "(fewer ties inside its groups than their degrees give): its roles are not module roles"
+                        )
+                    )
+                    notes[inst.token()] += " — its groups are not cohesive on this network: read with care"
                 # A bare MODULEROLE auto-resolves to the same basis an explicit
                 # instance may already name; the two would emit identical suffixed
                 # columns twice. Parse-time dedup can't see this (it runs before
@@ -2528,6 +2597,7 @@ class Command(BaseCommand):
             if m in step_fn:
                 labels = getattr(measures, step_fn[m])(graph_data, graph)
             elif m == "AMPLIFICATION":
+                amplified: dict[str, int] = {}
                 labels = measures.apply_amplification_factor(
                     graph_data,
                     graph,
@@ -2535,7 +2605,11 @@ class Command(BaseCommand):
                     start_date=start_date,
                     end_date=end_date,
                     environment_depth=environment_depth,
+                    summary_out=amplified,
                 )
+                if history_text := _amplification_text(amplified):
+                    notes[inst.token()] = history_text
+                    done += f" ({history_text})"
             elif m == "CONTENTORIGINALITY":
                 labels = measures.apply_content_originality(
                     graph_data,
@@ -3764,11 +3838,11 @@ class Command(BaseCommand):
             )
 
         # Dominance runs on the finished graph_data (it reads the channel labels) and before the
-        # exports so its David's score joins measures_labels — a sizeable column in the channel
+        # exports so its SpringRank score joins measures_labels — a sizeable column in the channel
         # table, the map's size-by menu, CSV/XLSX and GEXF/GraphML.
         global_dominance_payload: dict | None = None
         if opts.do_dominance:
-            self.stdout.write("- dominance (David's score, dependences, hierarchy tests) … ", ending="")
+            self.stdout.write("- dominance (SpringRank, dependences, hierarchy tests) … ", ending="")
             self.stdout.flush()
             global_dominance_payload = dominance.compute_dominance(
                 graph,
@@ -3779,7 +3853,7 @@ class Command(BaseCommand):
             measures_labels += dominance.inject_node_scores(graph_data, global_dominance_payload)
             self.stdout.write("done")
 
-        # The outbound-link layer's per-channel measures join measures_labels like David's score.
+        # The outbound-link layer's per-channel measures join measures_labels like the dominance score.
         global_links_payload: dict | None = None
         if opts.do_links:
             self.stdout.write("- outbound links (sites, categories, co-linking) … ", ending="")

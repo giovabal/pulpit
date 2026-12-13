@@ -4596,6 +4596,69 @@ class ApplyAmplificationFactorTests(TestCase):
         node_map = {n["id"]: n for n in self.graph_data["nodes"]}
         self.assertEqual(node_map[str(self.ch2.pk)]["amplification_factor"], 0.0)
 
+    def _factor(self, summary: dict | None = None) -> float | None:
+        apply_amplification_factor(self.graph_data, self.graph, self.channel_dict, summary_out=summary)
+        return {n["id"]: n for n in self.graph_data["nodes"]}[str(self.ch1.pk)]["amplification_factor"]
+
+    def test_deleted_post_is_still_a_post(self) -> None:
+        # A forward outlives the post it forwards: over the posts still up alone, a channel that deleted three
+        # of its four posts would read 2 forwards per post.
+        Message.objects.filter(channel=self.ch1, telegram_id__in=(1, 2, 3)).update(is_lost=True)
+        self.assertAlmostEqual(self._factor(), 0.5)
+
+    def test_post_known_only_from_its_forwards_counts(self) -> None:
+        # Post 9 was never stored: the two forwards of it are the only trace, and one post. Post 4 is stored.
+        Message.objects.filter(channel=self.ch2).update(fwd_from_channel_post=9)
+        Message.objects.create(telegram_id=7, channel=self.ch2, forwarded_from=self.ch1, fwd_from_channel_post=4)
+        self.assertAlmostEqual(self._factor(), 3 / 5)
+
+    def test_forwarded_post_outside_the_dates_is_not_a_post_of_the_analysis(self) -> None:
+        when = datetime.datetime(2024, 3, 1, tzinfo=datetime.timezone.utc)
+        Message.objects.update(date=when)
+        old = datetime.datetime(2023, 3, 1, tzinfo=datetime.timezone.utc)
+        Message.objects.filter(channel=self.ch2).update(fwd_from_channel_post=9, fwd_from_date=old)
+        Message.objects.create(
+            telegram_id=7,
+            channel=self.ch2,
+            forwarded_from=self.ch1,
+            date=when,
+            fwd_from_channel_post=8,
+            fwd_from_date=when,
+        )
+        apply_amplification_factor(
+            self.graph_data,
+            self.graph,
+            self.channel_dict,
+            start_date=datetime.date(2024, 1, 1),
+            end_date=datetime.date(2024, 12, 31),
+        )
+        node_map = {n["id"]: n for n in self.graph_data["nodes"]}
+        # Three forwards made in 2024, over the four stored posts of 2024 and post 8, made in 2024 and not stored;
+        # post 9 was made the year before.
+        self.assertAlmostEqual(node_map[str(self.ch1.pk)]["amplification_factor"], 3 / 5)
+
+    def test_no_factor_when_the_history_is_not_stored(self) -> None:
+        # One stored post, and five known only from the forwards made of them: what the channel posted and
+        # nobody forwarded is unknown, and forwards per forwarded post is at least 1 for any channel.
+        Message.objects.filter(channel=self.ch1, telegram_id__in=(2, 3, 4)).delete()
+        for post in range(20, 25):
+            Message.objects.create(
+                telegram_id=post, channel=self.ch2, forwarded_from=self.ch1, fwd_from_channel_post=post
+            )
+        summary: dict = {}
+        self.assertIsNone(self._factor(summary))
+        self.assertEqual(summary, {"channels": 1, "no_posts": 0, "history_not_stored": 1})
+
+    def test_half_of_the_known_posts_stored_is_enough(self) -> None:
+        for post in range(20, 24):
+            Message.objects.create(
+                telegram_id=post, channel=self.ch2, forwarded_from=self.ch1, fwd_from_channel_post=post
+            )
+        summary: dict = {}
+        # Four stored posts, four known from their forwards; the two forwards of the fixture name no post.
+        self.assertAlmostEqual(self._factor(summary), 6 / 8)
+        self.assertEqual(summary["history_not_stored"], 0)
+
 
 # ---------------------------------------------------------------------------
 # measures/_content.py — apply_content_originality
@@ -5864,13 +5927,39 @@ class RIndexAndThresholdTests(TestCase):
 
 
 class WeightedGlobalEfficiencyTests(TestCase):
-    def test_returns_zero_for_acyclic_graph(self) -> None:
-        # A → B has no two-node SCC, so efficiency is 0.
+    def test_one_way_tie_counts_for_its_own_pair_only(self) -> None:
+        # A → B at distance 1/2: 1/d = 2 for the pair (A, B), nothing for (B, A), over two ordered pairs.
         from network.robustness import weighted_global_efficiency
 
         g = nx.DiGraph()
         g.add_edge("A", "B", weight=2.0)
-        self.assertEqual(weighted_global_efficiency(g), 0.0)
+        self.assertAlmostEqual(weighted_global_efficiency(g), 1.0)
+
+    def test_pairs_outside_the_largest_strong_component_count(self) -> None:
+        # A ↔ B, and C cited by B: (A, B), (B, A), (B, C) at distance 1, (A, C) at distance 2, over six pairs.
+        from network.robustness import weighted_global_efficiency
+
+        g = nx.DiGraph()
+        g.add_edges_from([("A", "B"), ("B", "A"), ("B", "C")], weight=1.0)
+        self.assertAlmostEqual(weighted_global_efficiency(g), (1 + 1 + 1 + 0.5) / 6)
+
+    def test_pairs_are_counted_over_the_intact_graph_when_told_its_size(self) -> None:
+        # What is left of a ten-channel network: one mutual pair. Over its own two pairs it reads 1, as if
+        # the attack had made the network better tied; over the ninety pairs of the intact network, 2/90.
+        from network.robustness import weighted_global_efficiency
+
+        g = nx.DiGraph()
+        g.add_edges_from([("A", "B"), ("B", "A")], weight=1.0)
+        self.assertAlmostEqual(weighted_global_efficiency(g), 1.0)
+        self.assertAlmostEqual(weighted_global_efficiency(g, n0=10), 2 / 90)
+
+    def test_tie_without_weight_is_no_path(self) -> None:
+        from network.robustness import weighted_global_efficiency
+
+        g = nx.DiGraph()
+        g.add_edge("A", "B", weight=0.0)
+        g.add_edge("B", "C", weight=1.0)
+        self.assertAlmostEqual(weighted_global_efficiency(g), 1 / 6)
 
     def test_two_node_bidirectional_matches_formula(self) -> None:
         # Distance = 1/weight = 0.5; 1/d = 2.0 per ordered pair; sum / (n*(n-1)) = 4/2 = 2.0.
@@ -5898,9 +5987,8 @@ class WeightedGlobalEfficiencyTests(TestCase):
         g.add_node("A")
         self.assertEqual(weighted_global_efficiency(g), 0.0)
 
-    def test_nodes_argument_restricts_before_scc_search(self) -> None:
-        # Full graph: bidirectional triangle A↔B↔C↔A → one SCC = {A, B, C}.
-        # Restricted to {A, B}: only the A↔B pair, SCC = {A, B}, efficiency = 1.
+    def test_nodes_argument_restricts_the_graph_first(self) -> None:
+        # Full graph: bidirectional triangle A↔B↔C↔A. Restricted to {A, B}: only the A↔B pair, efficiency = 1.
         from network.robustness import weighted_global_efficiency
 
         g = nx.DiGraph()
@@ -5955,7 +6043,26 @@ class EfficiencyCurveTests(TestCase):
         self.assertEqual(fractions[-1], 1.0)
         self.assertEqual(len(fractions), len(values))
         self.assertEqual(fractions, sorted(fractions))
-        self.assertEqual(values[-1], 0.0)  # empty residual has no SCC
+        self.assertEqual(values[-1], 0.0)  # nothing is left
+
+    def test_curve_never_rises(self) -> None:
+        # A loose ring of light ties around one heavy mutual pair: removing the ring first leaves the pair,
+        # whose own two pairs are far better tied than the network's were. Over the intact network's pairs
+        # the loss of every other channel still reads as a loss.
+        from network.robustness import efficiency_curve
+
+        g = nx.DiGraph()
+        ring = [f"r{i}" for i in range(8)]
+        for a, b in zip(ring, ring[1:] + ring[:1], strict=True):
+            g.add_edge(a, b, weight=0.1)
+        g.add_edge("r0", "x", weight=0.1)
+        g.add_edge("x", "r0", weight=0.1)
+        g.add_edge("x", "y", weight=5.0)
+        g.add_edge("y", "x", weight=5.0)
+        for order in (ring + ["x", "y"], ["x", "y"] + ring, sorted(g.nodes())):
+            _, values = efficiency_curve(g, order, n_points=10)
+            self.assertEqual(values, sorted(values, reverse=True))
+            self.assertGreater(values[0], values[-2])
 
     def test_baseline_point_matches_weighted_global_efficiency(self) -> None:
         from network.robustness import efficiency_curve, weighted_global_efficiency
@@ -6921,6 +7028,41 @@ class DismantlingAttackTests(TestCase):
         self.assertEqual(set(order), set(self._bridge_graph().nodes()))
         # The three high-degree connectors (a, d, x) lead the ranking.
         self.assertEqual(set(order[:3]), {"a", "d", "x"})
+
+    def test_collective_influence_ties_go_by_the_neighbourhood_not_the_id(self) -> None:
+        from network.robustness import removal_order
+        from network.robustness.attacks import _collective_influence
+
+        # Two stars: nothing is two steps from a centre but leaves, so every score is zero. The centres carry
+        # the highest IDs: by ID alone they would be removed last, and both stars would stand to the end.
+        g = nx.DiGraph()
+        g.add_edges_from((leaf, "y") for leaf in "abcd")
+        g.add_edges_from((leaf, "z") for leaf in "efghij")
+        self.assertEqual(set(_collective_influence(g).values()), {0.0})
+        for name in ("collective_influence", "collective_influence_dyn"):
+            with self.subTest(strategy=name):
+                order = removal_order(g, name)
+                self.assertEqual(order[:2], ["z", "y"])  # the larger star first
+                self.assertEqual(sorted(order), sorted(g.nodes()))
+
+    def test_collective_influence_ties_read_the_smaller_radius_before_the_degree(self) -> None:
+        from network.robustness import removal_order
+
+        # "m" and "n" both have three neighbours and nothing two steps away. The neighbours of "n" are tied to
+        # each other: at radius 1 it scores 2 · (2 + 2 + 2), "m" among its leaves 0.
+        g = nx.DiGraph()
+        g.add_edges_from([("a", "m"), ("b", "m"), ("c", "m")])
+        g.add_edges_from([("x", "n"), ("y", "n"), ("z", "n"), ("x", "y"), ("y", "z"), ("z", "x")])
+        self.assertEqual(removal_order(g, "collective_influence")[0], "n")
+        self.assertEqual(removal_order(g, "collective_influence_dyn")[0], "n")
+
+    def test_a_strategy_without_a_tie_rule_still_goes_by_id(self) -> None:
+        from network.robustness import removal_order
+
+        g = nx.DiGraph()
+        g.add_nodes_from(["c", "a", "b"])
+        for name in ("in_strength", "in_strength_dyn"):
+            self.assertEqual(removal_order(g, name), ["a", "b", "c"])
 
     def test_fragmentation_dyn_targets_articulation_point(self) -> None:
         from network.robustness import removal_order
@@ -8464,6 +8606,32 @@ class DominanceStatisticsTests(TestCase):
         self.assertGreater(energy, 0.0)
         self.assertEqual(springrank(np.zeros((3, 3)))[1], 0.0)
 
+    def test_springrank_keeps_a_chain_that_davids_score_breaks_where_pairs_never_meet(self) -> None:
+        from network.dominance import david_scores, rank_consistency, springrank
+
+        # Eight channels at the top that never meet each other; y loses to each of them, w loses to y, z to w.
+        wins = np.zeros((11, 11))
+        y, w, z = 8, 9, 10
+        wins[:8, y] = 10
+        wins[y, w] = 10
+        wins[w, z] = 10
+        spring, david = springrank(wins)[0], david_scores(wins)[0]
+        self.assertGreater(spring[y], spring[w])
+        self.assertGreater(spring[w], spring[z])
+        self.assertAlmostEqual(rank_consistency(wins, spring), 1.0)
+        # David's score is a sum over partners: y's eight losses put it under z, two steps below it.
+        self.assertGreater(david[z], david[y])
+        self.assertLess(rank_consistency(wins, david), 1.0)
+
+    def test_rank_agreement(self) -> None:
+        from network.dominance import _rank_agreement
+
+        up = np.array([1.0, 2.0, 3.0, 4.0])
+        self.assertAlmostEqual(_rank_agreement(up, up * 3), 1.0)
+        self.assertAlmostEqual(_rank_agreement(up, -up), -1.0)
+        self.assertIsNone(_rank_agreement(up, np.zeros(4)))  # one ranking tells no channel from another
+        self.assertIsNone(_rank_agreement(up[:2], up[:2]))
+
 
 class ComputeDominanceTests(TestCase):
     """Emerson power-dependence per pair and the node ranking / typology on a small citation graph."""
@@ -8595,6 +8763,8 @@ class ComputeDominanceTests(TestCase):
         self.assertEqual(hub["satellites"], 3)  # a, d, e devote ≥ half of their citing output to S
         self.assertEqual(hub["david_rank"], 1)
         self.assertEqual(hub["springrank_rank"], 1)
+        # Listed by SpringRank, the ranking rank consistency is read on.
+        self.assertEqual([n["springrank_rank"] for n in payload["nodes"]], list(range(1, len(payload["nodes"]) + 1)))
         self.assertEqual(self._node(payload, "a")["role"], "dependent")
         self.assertEqual(self._node(payload, "U")["role"], "dependent")  # all of U's reach comes from b
         self.assertEqual(self._node(payload, "b")["role"], "peripheral")  # spreads its citations, one satellite
@@ -8615,6 +8785,10 @@ class ComputeDominanceTests(TestCase):
         self.assertGreater(h["consistency"], 0.5)
         self.assertLessEqual(h["consistency_p"], 1.0)
         self.assertEqual(h["springrank_nulls"], 50)
+        # Rank consistency is read on SpringRank; what David's score gives, and how far the two agree, beside it.
+        self.assertGreaterEqual(h["consistency"], h["consistency_david"])
+        self.assertGreater(h["rank_agreement"], 0.0)
+        self.assertLessEqual(h["rank_agreement"], 1.0)
         self.assertIsNotNone(h["unknown_share"])
         none = compute_dominance(*self._fixture(), permutations=0)["meta"]["hierarchy"]
         self.assertIsNone(none["consistency_p"])
@@ -8718,10 +8892,11 @@ class ComputeDominanceTests(TestCase):
         graph_data["nodes"].append({"id": "lonely", "label": "lonely"})
         payload = compute_dominance(graph, graph_data, permutations=0)
         labels = inject_node_scores(graph_data, payload)
-        self.assertEqual(labels, [("david_score", "David's score")])
+        self.assertEqual(labels, [("springrank", "SpringRank")])
         by_id = {n["id"]: n for n in graph_data["nodes"]}
-        self.assertIsNone(by_id["lonely"]["david_score"])
-        self.assertAlmostEqual(by_id["S"]["david_score"], self._node(payload, "S")["david_score"])
+        self.assertIsNone(by_id["lonely"]["springrank"])
+        self.assertAlmostEqual(by_id["S"]["springrank"], self._node(payload, "S")["springrank"])
+        self.assertNotIn("david_score", by_id["S"])
 
     def test_flat_rows(self) -> None:
         from network.dominance import NODE_COLUMNS, PAIR_COLUMNS, compute_dominance, flat_node_rows, flat_pair_rows
@@ -8773,7 +8948,9 @@ class WriteDominanceOutputsTests(TestCase):
             with open(os.path.join(tmp, "dominance_channels.csv"), encoding="utf-8") as f:
                 lines = f.read().splitlines()
             self.assertEqual(len(lines), 4)
-            self.assertTrue(lines[0].startswith("channel_id,channel,label,role,david_s_score"))
+            self.assertTrue(
+                lines[0].startswith("channel_id,channel,label,role,springrank,springrank_rank,david_s_score")
+            )
 
     def test_xlsx_sheets_without_and_with_years(self) -> None:
         from network.tables import write_dominance_xlsx

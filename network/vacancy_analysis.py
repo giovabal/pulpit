@@ -449,6 +449,20 @@ def _own_posts_q(vacancy_pk: int) -> Q:
     return channel_cutoff_q() if _has_in_target_period(vacancy_pk) else Q()
 
 
+def _primary_membership(channel_pks: Iterable[int]) -> Callable[[int, datetime.date], int | None]:
+    """``(channel, day) -> label`` in the primary group: the "organisation" of the brokerage score.
+
+    A container group's labels are held by no channel: such a group is read through the labels a channel holds
+    below it (:class:`network.event_impact.LabelMembership`), or every channel would be without an organisation.
+    """
+    from network.event_impact import LabelMembership
+
+    group = LabelGroup.objects.filter(is_primary=True).values_list("id", "is_container").first()
+    if group is None:
+        return lambda channel_pk, day: None
+    return LabelMembership(sorted(channel_pks), group[0], group[1]).at
+
+
 def _round_p(p: float) -> float:
     return float(f"{p:.4g}")
 
@@ -595,25 +609,18 @@ def _scores_abc(
     if "BROKERAGE" in selected:
         # The brokerage "org" identity is a channel's primary-group label, resolved as of the
         # relevant date (the forward's date for source edges, the closure date for the orphaned
-        # amplifiers). Scope the cache to the primary group so its periods can't overlap.
+        # amplifiers). One group at a time, so its periods can't overlap; a container group, whose
+        # labels no channel holds, is read through the labels held below it.
         # The closure day itself: closure_dt is its midnight in the window's time zone, and localdate() would
         # read the day before under a TIME_ZONE west of it.
         closure_date = closure_dt.astimezone(WINDOW_TIMEZONE).date()
-        primary_group_id = LabelGroup.objects.filter(is_primary=True).values_list("id", flat=True).first()
-        attr_cache = ChannelLabel.build_cache(
-            vacancy_out_pks | {fwd_id for _, fwd_id, _ in cand_out_rows} | set(orphaned_pks),
-            group_id=primary_group_id,
-        )
-        vacancy_src_org_pks = {
-            org for fwd_id, when in vacancy_out_rows if (org := ChannelLabel.label_at(attr_cache, fwd_id, when))
-        }
-        orphaned_org_map = {
-            pk: org for pk in orphaned_pks if (org := ChannelLabel.label_at(attr_cache, pk, closure_date))
-        }
+        orgs = _primary_membership(vacancy_out_pks | {fwd_id for _, fwd_id, _ in cand_out_rows} | set(orphaned_pks))
+        vacancy_src_org_pks = {org for fwd_id, when in vacancy_out_rows if (org := orgs(fwd_id, when))}
+        orphaned_org_map = {pk: org for pk in orphaned_pks if (org := orgs(pk, closure_date))}
         vacancy_amp_org_pks = set(orphaned_org_map.values())
         vacancy_org_pairs = frozenset((s, a) for s in vacancy_src_org_pks for a in vacancy_amp_org_pks)
         for ch_id, fwd_id, when in cand_out_rows:
-            org = ChannelLabel.label_at(attr_cache, fwd_id, when)
+            org = orgs(fwd_id, when)
             if org is not None:
                 cand_src_org_pks[ch_id].add(org)
         for r in (

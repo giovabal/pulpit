@@ -27,6 +27,7 @@
     var $jobsHint = document.getElementById("bo-calib-jobs-hint");
     var $classes = document.getElementById("bo-calib-classes");
     var $louvain = document.getElementById("bo-calib-louvain");
+    var $blockModels = document.getElementById("bo-calib-block-models");
     var $run = document.getElementById("bo-calib-run");
     var $stop = document.getElementById("bo-calib-stop");
     var $state = document.getElementById("bo-calib-state");
@@ -363,6 +364,7 @@
         if ($jobs.value) body.jobs = Number($jobs.value);
         if ($classes.value.trim()) body.weight_classes = $classes.value.trim();
         if ($louvain.checked) body.optimisers = Object.keys(info.optimisers);
+        if ($blockModels.checked) body.block_models = true;
         return body;
     }
 
