@@ -1598,7 +1598,8 @@ COLUMNS: dict[str, str] = {
     "r2": "R² of the regression model: the share of the variance its predictors explain.",
     "random_r_mean": "Mean R-index of the random networks the run compares with (its null model).",
     "random_r_sd": "Standard deviation of the R-index over those random networks.",
-    "critical_share": "Share of the channels removed when the residual size first falls under 5% of its starting value; empty when it never does.",
+    "critical_share": "Share of the channels removed when the residual size first falls under 5% of its starting value; "
+    "empty when it never does, and where 5% of the largest group is one channel or less.",
     "share_removed": "Share of the channels removed so far.",
     "residual_size": "Size of what remains, as a share of the intact network.",
     "random_mean": "Mean of the same quantity on the random networks.",

@@ -237,7 +237,7 @@ The diagnostic of interest is `R_observed < R_random`. When a targeted strategy 
 
 *The fraction of channels that have to be removed before the residual collapses below 5% of its initial size.*
 
-A network with `f_c = 0.10` under PageRank attack loses 95% of its connectivity after only 10% of its channels are targeted — extreme vulnerability. `f_c = 1` means the residual only falls below 5% with the last channels; `f_c = None` means the metric is already zero before any removal (reachable pairs or weight on a backbone without ties), so there is no threshold to cross.
+A network with `f_c = 0.10` under PageRank attack loses 95% of its connectivity after only 10% of its channels are targeted — extreme vulnerability. `f_c = 1` means the residual only falls below 5% with the last channels; `f_c = None` means there is no threshold to cross: the metric is already zero before any removal (reachable pairs or weight on a backbone without ties), or 5% of the largest component is one channel or less. A single channel is still a component of one, so with a largest weak or strong component of twenty channels or fewer the size cannot fall under 5% before the last channel goes, and `f_c` would read 1 whatever the attack. The small networks of a timeline's first periods are in that case, and the strongly connected component, which is much smaller than the weak one, in larger networks too.
 
 **In practice:** `f_c` is the most operationally meaningful number for *deplatforming scenario planning*. It answers, roughly, *"how many specific channels would a moderator have to ban before this network falls apart?"*. Comparing `f_c` across strategies tells you what kind of moderation pressure would actually be effective on this network.
 
@@ -334,7 +334,7 @@ The equal-count random baseline is the point of the exercise:
 
 Because Pulpit's partitions include the analyst's own label groups (any `LABELGROUP<id>` selected as a community strategy), *"what if every channel of organisation O were banned?"* is a first-class query — run the label-group partition through `--community-strategies` and its blocks appear in the ban-wave table alongside the algorithmic communities.
 
-**In practice:** on a timeline export this composes with real events. If a documented mass-removal event falls inside the study period, compare the scenario's predicted residual against the observed next-year network — the strongest validation this kind of simulation can get. The **ban-replay validation** below automates exactly that comparison against the analyst's recorded closures. Blocks smaller than 2 channels are skipped, as is any block covering the entire graph.
+**In practice:** on a timeline export this composes with real events. If a documented mass-removal event falls inside the study period, compare the scenario's predicted residual against the observed next-year network — the strongest validation this kind of simulation can get. The **ban-replay validation** below automates exactly that comparison against the analyst's recorded closures. Blocks smaller than 2 channels are skipped, as is any block covering the entire graph, and so is the group a detection method puts its channels without a tie in: it is no community, and removing it takes nothing from the network but its own channels (until 0.31 it had a row, which read "safer than random" and meant nothing). The same group is left out of the [modular curves](#modular-robustness): a tie between two of its members is not a tie inside a community.
 
 ---
 

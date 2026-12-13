@@ -167,9 +167,14 @@ BEHAVIOURAL_RANK_RULE = (
     "the rank among the channels that have a value, tied channels sharing the mean of their ranks, from 0 "
     "(lowest) to 1 (highest)"
 )
+#: Behavioural equivalence: the features that say how large a channel is, not what it does. They are part of
+#: a profile, and no profile on their own (``BEHAVIOURAL_MISSING_RULE``).
+BEHAVIOURAL_VOLUME_KEYS: frozenset[str] = frozenset({"fans", "messages_count"})
 #: Behavioural equivalence: what a pair of channels is compared on when one of them lacks a feature.
 BEHAVIOURAL_MISSING_RULE = (
-    "a feature either channel lacks is left out of that pair's mean; a pair with no feature in common has no similarity"
+    "a feature either channel lacks is left out of that pair's mean; a pair with no feature in common has no "
+    "similarity, and neither has one whose only features in common are the two volumes (followers, message "
+    "count) when the run computed a measure of behaviour"
 )
 #: Behavioural equivalence: the similarity of two feature profiles (``_compute_behavioural_equivalence``).
 BEHAVIOURAL_SIMILARITY_FORMULA = (
@@ -355,9 +360,11 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=BEHAVIOURAL_MISSING_RULE,
         scope="community_stats",
         affects="A channel without a behavioural measure (e.g. diffusion lag without dated forwards) is compared "
-        "on the measures it has; no value is made up for it.",
+        "on the measures it has; no value is made up for it. A channel without a message in the analysis has "
+        "none but its two volumes, and its cells are empty: two audience and message counts alike are not two "
+        "channels behaving alike.",
         source=f"{_SOURCE}: BEHAVIOURAL_MISSING_RULE",
-        note="Gower (1971).",
+        note="Gower (1971) for the measures left out; the floor on what a pair shares is Pulpit's own.",
     ),
     FixedParameter(
         name="Behavioural equivalence similarity",
@@ -1031,8 +1038,11 @@ def _compute_behavioural_equivalence(
     features both have, in [0, 1]. A feature either lacks (e.g. diffusion lag without dated
     forwards) is left out of that pair's mean, as in Gower's coefficient; a value imputed to
     the median made the channels lacking it identical on it. A pair with no feature in common
-    has no similarity (``None``). Unlike the cosine it replaces — which compares only the
-    *direction* of the profiles — it reads 1 only when the features themselves match.
+    has no similarity (``None``), and neither has a pair whose only common features are the
+    volumes (``BEHAVIOURAL_VOLUME_KEYS``) when a measure of behaviour was computed: a channel
+    without a message in the analysis has nothing else, and its cells said how alike two
+    audience sizes are under the name of behaviour. Unlike the cosine it replaces — which
+    compares only the *direction* of the profiles — it reads 1 only when the features match.
 
     ``measures_present`` says which features each channel has (the page tells on how many a
     pair was compared) and ``color_range`` the similarities the heat map's colours run between
@@ -1068,6 +1078,8 @@ def _compute_behavioural_equivalence(
     # Gower similarity: 1 − the mean absolute difference over the features both channels have.
     distance = np.zeros((n, n), dtype=float)
     shared = np.zeros((n, n), dtype=float)
+    shared_behaviour = np.zeros((n, n), dtype=float)
+    volumes = [canonical_measure_key(key) in BEHAVIOURAL_VOLUME_KEYS for key in keys]
     for j, key in enumerate(keys):
         has = present[:, j]
         if not has.any():
@@ -1082,7 +1094,10 @@ def _compute_behavioural_equivalence(
         both = has[:, None] & has[None, :]
         distance += np.where(both, np.abs(column[:, None] - column[None, :]), 0.0)
         shared += both
-    comparable = shared > 0
+        if not volumes[j]:
+            shared_behaviour += both
+    # With a measure of behaviour among the features, a pair is compared when it has one in common.
+    comparable = shared_behaviour > 0 if not all(volumes) else shared > 0
     sim = np.full((n, n), np.nan, dtype=float)
     sim[comparable] = np.clip(1.0 - distance[comparable] / shared[comparable], 0.0, 1.0)
     np.fill_diagonal(sim, 1.0)

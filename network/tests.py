@@ -5918,6 +5918,23 @@ class RIndexAndThresholdTests(TestCase):
 
         self.assertIsNone(critical_threshold([1.0, 0.9, 0.8, 0.7, 0.6, 0.5], drop_to=0.05))
 
+    def test_critical_threshold_is_empty_where_only_the_last_removal_could_reach_it(self) -> None:
+        from network.robustness import critical_threshold
+
+        # Ten channels in one component: 5% of it is half a channel, and one channel left is still a
+        # component of one. Whatever the attack, the size falls under it with the last removal only.
+        small = [(10 - q) / 10 for q in range(11)]
+        self.assertEqual(critical_threshold(small), 1.0)
+        self.assertIsNone(critical_threshold(small, counts_nodes=True))
+        # A hundred channels: under five left is under 5%.
+        large = [(100 - q) / 100 for q in range(101)]
+        self.assertAlmostEqual(critical_threshold(large, counts_nodes=True), 0.96)
+        # Forty channels, twenty-one of them in the largest component: 5% of it is just over one channel, and
+        # the first removal that leaves single channels crosses it. With twenty, 5% is one channel exactly.
+        after = [1 / 40] * 39 + [0.0]
+        self.assertAlmostEqual(critical_threshold([21 / 40, *after], counts_nodes=True), 1 / 40)
+        self.assertIsNone(critical_threshold([20 / 40, *after], counts_nodes=True))
+
     def test_critical_threshold_handles_degenerate_inputs(self) -> None:
         from network.robustness import critical_threshold
 
@@ -9731,6 +9748,25 @@ class EquivalenceMatrixTests(TestCase):
         self.assertEqual(result["measures_present"][1], [True, False])
         self.assertEqual(result["measures_present"][3], [False, False])
         json.dumps(result, allow_nan=False)  # a pair without a similarity is null, never NaN
+
+    def test_behavioural_equivalence_needs_a_measure_of_behaviour_in_common(self) -> None:
+        from network.community_stats import _compute_behavioural_equivalence
+
+        # "silent" has no message in the analysis: its two volumes, and none of what a channel does.
+        nodes = [
+            {"id": "a", "fans": 100, "messages_count": 50, "content_originality": 0.2},
+            {"id": "b", "fans": 100, "messages_count": 50, "content_originality": 0.9},
+            {"id": "silent", "fans": 100, "messages_count": 0, "content_originality": None},
+        ]
+        labels = [("fans", "Subscribers"), ("messages_count", "Messages"), ("content_originality", "Originality")]
+        result = _compute_behavioural_equivalence({"nodes": nodes}, labels)
+        cells = result["cells_lower"]
+        self.assertIsNotNone(cells[1][0])  # a, b: the volumes and the originality
+        self.assertEqual(cells[2][:2], [None, None])  # two audiences alike are not two channels behaving alike
+        self.assertEqual(result["measures_present"][2], [True, True, False])
+        # A run that computed no measure of behaviour compares what it has, the volumes, for every pair alike.
+        volumes_only = _compute_behavioural_equivalence({"nodes": nodes}, labels[:2])["cells_lower"]
+        self.assertIsNotNone(volumes_only[2][0])
 
     def test_behavioural_equivalence_gives_the_colours_their_range(self) -> None:
         from network.community_stats import BEHAVIOURAL_COLOUR_PERCENTILES, _compute_behavioural_equivalence

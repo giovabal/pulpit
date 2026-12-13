@@ -44,7 +44,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="robustness",
         affects="A community gets a ban-wave scenario (whole-block removal vs the equal-q random baseline) "
         "only when at least this many of its members are in the attacked graph; a block covering the "
-        "whole graph is skipped too.",
+        "whole graph is skipped too, and the group a detection method puts its channels without a tie in "
+        "is no community and gets none.",
         source="network/robustness/scenarios.py: BAN_WAVE_MIN_BLOCK_SIZE",
     ),
 )

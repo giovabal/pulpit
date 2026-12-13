@@ -85,7 +85,9 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=CRITICAL_DROP_TO,
         scope="robustness",
         affects="The critical threshold f_c of each attack curve is the first fraction of removed nodes at "
-        "which the residual size falls below this share of its initial value.",
+        "which the residual size falls below this share of its initial value. Where that share of the largest "
+        "component (weak or strong) is one channel or less, only the last removal can cross it: f_c is then "
+        "left empty.",
         source=f"{_SOURCE}: CRITICAL_DROP_TO",
     ),
     FixedParameter(
@@ -321,10 +323,18 @@ def r_index(curve: list[float]) -> float:
     return float(sum(curve[1:]) / n)
 
 
-def critical_threshold(curve: list[float], drop_to: float = CRITICAL_DROP_TO) -> float | None:
+def critical_threshold(
+    curve: list[float], drop_to: float = CRITICAL_DROP_TO, *, counts_nodes: bool = False
+) -> float | None:
     """First fraction ``f_c = q / N`` at which ``S(q)`` drops below
     ``drop_to × S(0)``.  Returns ``None`` if the threshold is never reached or
     if the initial size is zero.
+
+    ``counts_nodes`` says the curve is a share of the ``N`` nodes (WCC, SCC):
+    it then holds at ``1 / N`` or above as long as one node is left, and where
+    ``drop_to × S(0)`` is no more than that — a largest component of twenty
+    nodes or fewer, at 5% — nothing but the last removal can cross it.  The
+    threshold would read 1 whatever the attack, so it is ``None`` there too.
     """
     if not curve or curve[0] <= 0:
         return None
@@ -332,6 +342,8 @@ def critical_threshold(curve: list[float], drop_to: float = CRITICAL_DROP_TO) ->
     if n <= 0:
         return None
     threshold = drop_to * curve[0]
+    if counts_nodes and threshold <= 1.0 / n:
+        return None
     for q, s in enumerate(curve):
         if s < threshold:
             return q / n

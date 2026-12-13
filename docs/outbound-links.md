@@ -19,7 +19,7 @@ Messages crawled before `link_urls` existed have only their text and preview unt
 
 Every URL is reduced to its **site**:
 
-- host lower-cased, port dropped, an internationalised name written as punycode, a leading `www.`, `m.`, `mobile.` or `amp.` stripped;
+- host lower-cased, port dropped, an internationalised name written as punycode, a leading `www.`, `m.`, `mobile.` or `amp.` stripped; a dash or dot written against the address is dropped (Telegram makes a link of `-example.org` as written), and an address with a label no host name can have, such as one ending in a hyphen, is not a site;
 - the **registered domain**: the last two labels, three under a common second-level suffix (`news.example.co.uk` → `example.co.uk`);
 - except on **hosting platforms** — `*.substack.com`, `*.blogspot.com`, `*.wordpress.com`, `*.myshopify.com`, `*.bigcartel.com`, `*.carrd.co`, `*.github.io`, … — where each subdomain is somebody's own outlet and stays a site of its own, and a few **service hosts** (`docs.google.com`, `drive.google.com`, …) whose subdomain names a different service;
 - Telegram's own hosts (`t.me`, `telegram.me`, `telegra.ph`, …) are left out: a t.me link is a citation, already in the graph.

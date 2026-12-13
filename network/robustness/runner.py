@@ -72,6 +72,8 @@ import networkx as nx
 import numpy as np
 
 _METRICS: tuple[str, ...] = ("wcc", "scc", "reach", "strength")
+# The sizes that are a share of the channels: one channel left is still a component of one.
+_NODE_COUNT_METRICS: frozenset[str] = frozenset({"wcc", "scc"})
 _METRIC_KEYS: dict[str, str] = {"wcc": "WCC", "scc": "SCC", "reach": "REACH", "strength": "STRENGTH"}
 # Random-strategy efficiency curves are averaged over at most this many of its
 # orders — each grid point costs an all-pairs Dijkstra, so the full
@@ -438,7 +440,12 @@ class Battery:
                 "label": strategy_label(canonical),
                 **{f"curve_{m}": mean_curves[m] for m in _METRICS},
                 **{f"r_{m}": r_index(mean_curves[m]) for m in _METRICS},
-                **{f"fc_{m}": critical_threshold(mean_curves[m], drop_to=CRITICAL_DROP_TO) for m in _METRICS},
+                **{
+                    f"fc_{m}": critical_threshold(
+                        mean_curves[m], drop_to=CRITICAL_DROP_TO, counts_nodes=m in _NODE_COUNT_METRICS
+                    )
+                    for m in _METRICS
+                },
                 "null": None,
             }
 

@@ -1832,12 +1832,23 @@ class Command(BaseCommand):
         )
 
     @staticmethod
-    def _robustness_partitions(opts: ResolvedOptions, strategy_results: dict[str, tuple]) -> dict:
+    def _robustness_partitions(
+        communities_strategy: "list[community.StrategyInstance]",
+        strategy_results: dict[str, tuple],
+        detected_on: nx.DiGraph,
+    ) -> dict:
         """The partitions the robustness analysis reads. Only those with more than one community: a trivial
-        partition would make every edge intra and produce a flat modular curve."""
+        partition would make every edge intra and produce a flat modular curve. The group a detector puts its
+        channels without a tie in (``community.residual_group``, on ``detected_on``, the graph the detection
+        ran on) is left out of each: it is no community, so it is no block of a ban wave — removing it takes
+        nothing from the network but its own channels — and a tie between two of its members, which the
+        robustness backbone can hold when the detection ran on another, is not a tie inside a community."""
         partitions: dict = {}
-        for inst in opts.communities_strategy:
+        for inst in communities_strategy:
             cmap = strategy_results[inst.key][0]
+            residual, _size = community.residual_group(detected_on, cmap, inst.name)
+            if residual is not None:
+                cmap = {node_id: group for node_id, group in cmap.items() if group != residual}
             if len(set(cmap.values())) > 1:
                 partitions[inst.key] = cmap
         return partitions
@@ -3071,11 +3082,9 @@ class Command(BaseCommand):
 
             rob_payload: dict | None = None
             if do_robustness:
-                rob_partitions: dict = {}
-                for inst in communities_strategy:
-                    cmap = strategy_results[inst.key][0]
-                    if len(set(cmap.values())) > 1:
-                        rob_partitions[inst.key] = cmap
+                rob_partitions = self._robustness_partitions(
+                    communities_strategy, strategy_results, detection_graph if detection_graph is not None else graph
+                )
                 rob_payload = robustness.run_robustness(
                     graph,
                     partitions=rob_partitions or None,
@@ -4304,7 +4313,14 @@ class Command(BaseCommand):
             # With worker processes the battery began when the graph was built (its attack curves, nearly
             # all of its cost, are with the workers since) and is finished here; in one process it is all
             # computed here. What is random is drawn in one stream either way (robustness.Battery).
-            partitions = self._robustness_partitions(opts, strategy_results) or None
+            partitions = (
+                self._robustness_partitions(
+                    opts.communities_strategy,
+                    strategy_results,
+                    detection_graph if detection_graph is not None else graph,
+                )
+                or None
+            )
             if robustness_battery is not None:
                 global_rob_payload = robustness_battery.finish(partitions, _rob_progress)
             else:

@@ -201,6 +201,14 @@ class LinkExtractionTests(TestCase):
             "https://telegra.ph/article": "",
             "mailto:x@y.org": "",
             "tg://resolve?domain=x": "",
+            # A dash written against a link, which Telegram takes into the link it makes: not part of the name.
+            "-EXAMPLE.ORG": "example.org",
+            "https://-example.org/page": "example.org",
+            "www.example.org-": "example.org",
+            "http://my-shop.example.org/": "example.org",
+            # A label no host name can have: not a site.
+            "http://shop-.example.org/": "",
+            "http://a..example.org/": "",
         }
         for url, site in cases.items():
             with self.subTest(url=url):

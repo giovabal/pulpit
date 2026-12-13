@@ -110,10 +110,12 @@ SERVICE_HOSTS: frozenset[str] = frozenset(
 
 _URL_RE = re.compile(r"(?:https?://|\bwww\.)[^\s<>\"'`«»“”‘’]+", re.IGNORECASE)
 _TRAILING = ".,;:!?…'\"»”’›*_~"
-_HOST_RE = re.compile(r"^[a-z0-9.-]+$")
+#: A label of a host name: letters, digits and hyphens, never a hyphen first or last (RFC 1123).
+_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 
 SITE_RULE = (
-    "lower-cased host without port, IDN as punycode, leading www./m./mobile./amp. stripped; the registered domain "
+    "lower-cased host without port, IDN as punycode, a dash or dot written against it dropped, leading "
+    "www./m./mobile./amp. stripped, not a site when a label is one no host name can have; the registered domain "
     "(two labels, three under a second-level suffix), except platform hosts (each subdomain an outlet; "
     "open.substack.com/pub/<name> = <name>.substack.com) and service hosts (kept whole); Telegram hosts excluded; "
     "one count per (message, site)"
@@ -174,14 +176,16 @@ def host_of(url: str) -> str:
         host = urlsplit(url).hostname or ""
     except ValueError:
         return ""
-    host = host.strip(".").lower()
+    # A dash or a dot written against a link is punctuation, and Telegram takes it into the link it makes of
+    # "… -example.com": not part of the name, which no label of a host can begin or end with.
+    host = host.lower().strip(".-")
     if not host:
         return ""
     try:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
         pass
-    if not _HOST_RE.match(host) or "." not in host:
+    if "." not in host or not all(_LABEL_RE.match(label) for label in host.split(".")):
         return ""
     while True:
         for prefix in STRIPPED_PREFIXES:

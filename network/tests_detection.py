@@ -17,6 +17,7 @@ from network import (
     exporter,
     measures as measures_module,
     parameters,
+    robustness,
     tables,
 )
 from network.community import parse_strategies
@@ -1262,6 +1263,33 @@ class CohesionReadingTests(TestCase):
         self.assertNotIn("inputs_left_out", fits[strategies[2].key])
         self.assertIn("(from 2 partitions)", log)
         self.assertIn("counts all the same", log)
+
+
+class RobustnessPartitionTests(TestCase):
+    """The group a detector puts its channels without a tie in is no community: no block of a ban wave."""
+
+    def _partitions(self, token: str, community_map: dict) -> dict:
+        (instance,) = parse_strategies([token])
+        partitions = Command._robustness_partitions(
+            [instance], {instance.key: (community_map, {})}, two_blocs_and_leftovers()
+        )
+        return partitions.get(instance.key, {})
+
+    def test_the_group_without_ties_is_left_out_of_a_detected_partition(self) -> None:
+        detected = dict.fromkeys("abc", 1) | dict.fromkeys("def", 2) | dict.fromkeys(TIE_LESS, 3)
+        partition = self._partitions("LEIDEN", detected)
+        self.assertEqual(set(partition), set("abcdef"))
+        self.assertEqual(set(partition.values()), {1, 2})
+        rows = robustness.ban_wave_rows(two_blocs_and_leftovers(), partition, {})
+        self.assertEqual({row["community"] for row in rows}, {"1", "2"})
+
+    def test_a_label_group_keeps_every_channel_that_holds_a_label(self) -> None:
+        labelled = dict.fromkeys("abc", 1) | dict.fromkeys("def", 2) | dict.fromkeys(TIE_LESS, 3)
+        self.assertEqual(set(self._partitions("LABELGROUP1", labelled)), set(labelled))
+
+    def test_a_partition_of_one_community_and_the_group_without_ties_is_no_partition(self) -> None:
+        one = dict.fromkeys("abcdef", 1) | dict.fromkeys(TIE_LESS, 2)
+        self.assertEqual(self._partitions("LEIDEN", one), {})
 
 
 class ModuleRoleEdgeTests(TestCase):

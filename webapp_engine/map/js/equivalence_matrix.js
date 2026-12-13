@@ -39,7 +39,7 @@ function _sharedMeasures(present, i, j) {
 
 // What a cell says of its pair: the similarity, and on how many measures when not on all of them.
 function _pairText(simData, i, j, v) {
-    if (v === null || v === undefined) return "no measure in common";
+    if (v === null || v === undefined) return "no measure of behaviour in common";
     var shared = _sharedMeasures(simData.measures_present, i, j);
     var total = (simData.measures || []).length;
     return sigFig(v, 3) + (shared !== null && shared < total ? " (on " + shared + " of " + total + " measures)" : "");
