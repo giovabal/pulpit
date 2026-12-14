@@ -104,7 +104,7 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 
 **Operations panel** (`runner/`)
 
-- `runner/tasks.py`, `runner/control.py`, `runner/tmp_dir.py`, `runner/views.py` — commands launched as subprocesses, their log and status, pause and abort, cleanup after a kill, `tmp/` and the exports' leftovers, argv validation. `[runner]`
+- `runner/tasks.py`, `runner/control.py`, `runner/tmp_dir.py`, `runner/views.py` — commands launched as subprocesses, their log and status, pause and abort, cleanup after a kill, `tmp/` and the exports' leftovers, argv validation; the page's notification when a run ends (`static/runner/js/notify.js`). `[runner]`
 - `runner/resources.py` — what a running task takes of the machine (processor, memory, disk, network): the log's closing line and the graphs under each log. `[runner-resources]`
 
 **Manage** (`backoffice/`)

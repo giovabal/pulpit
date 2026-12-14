@@ -28,6 +28,7 @@
           <div class="ops-card-desc">{{ task.description }}</div>
         </div>
       </div>
+      <div class="ops-card-side">
       <div class="ops-card-actions">
         <span class="ops-badge ops-badge--{{ task.badge }}" id="badge-{{ task.name }}" aria-live="polite" aria-atomic="true" aria-label="Task status: {{ task.badge }}">
           {% if task.badge == "running" %}<span class="dot" aria-hidden="true"></span>{% endif %}
@@ -65,6 +66,15 @@
                 {% if task.status != "running" %}disabled{% endif %}>
           <i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Abort
         </button>
+      </div>
+      {# A desktop notification when the run ends (runner/static/runner/js/notify.js). Outside the options form: #}
+      {# the choice is this browser's own, neither an argument of the command nor a saved default. #}
+      <label class="ops-notify">
+        <input type="checkbox" id="notify-{{ task.name }}">Notify me when the run ends
+        <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+           title="Show a desktop notification from this browser when the run ends, whether it finished or failed. This page must stay open until then, in a background tab or a minimised window if you like. The choice is remembered by this browser for this task, and can be changed while the task runs."></i>
+      </label>
+      <p class="ops-notify-hint" id="notify-hint-{{ task.name }}" role="status" hidden></p>
       </div>
     </div>
 
@@ -1477,6 +1487,7 @@
 
 {% block extra_scripts %}
 <script src="{% vstatic 'runner/js/token_builder.js' %}"></script>
+<script src="{% vstatic 'runner/js/notify.js' %}"></script>
 {% if RESOURCE_MONITOR %}<script src="{% vstatic 'runner/js/resources.js' %}"></script>{% endif %}
 <script>
 // Shared helpers used by multiple IIFEs in this file. They live at script-top-level
@@ -1523,6 +1534,23 @@ function showToast(msg, type) {
     return new Date(iso).toLocaleString([], { dateStyle: 'short', timeStyle: 'medium' });
   }
 
+  /* How long a run took, as the resource graphs word it: "42 s", "5 min", "2 h 13 min", "3 d 4 h". */
+  function formatDuration(startIso, endIso) {
+    const seconds = Math.round(((endIso ? new Date(endIso) : new Date()) - new Date(startIso)) / 1000);
+    if (!Number.isFinite(seconds) || seconds < 0) return '';
+    if (seconds < 60) return seconds + ' s';
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return minutes + ' min';
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + ' h' + (minutes % 60 ? ' ' + (minutes % 60) + ' min' : '');
+    return Math.floor(hours / 24) + ' d' + (hours % 24 ? ' ' + (hours % 24) + ' h' : '');
+  }
+
+  // A hidden page stops following its tasks, but for a run whose end someone asked to be told of
+  // (its "Notify me when the run ends" box): that one it keeps reading, less often.
+  const HIDDEN_POLL_MS = 5000;
+  const NOTIFICATION_ICON = '{% static "favicon.ico" %}';
+
   class TaskMonitor {
     constructor(name) {
       this.name = name;
@@ -1548,6 +1576,13 @@ function showToast(msg, type) {
       this.pauseBtn = document.getElementById('pause-' + name);
       this.pauseCancelBtn = document.getElementById('pause-cancel-' + name);
       this._pauseRendered = null;
+      // "Notify me when the run ends" (runner/static/runner/js/notify.js): this browser's own choice.
+      this.card = document.getElementById('card-' + name);
+      this.title = this.card.querySelector('.ops-card-title').textContent.trim();
+      this.notify = window.PulpitNotify.option(
+        document.getElementById('notify-' + name), document.getElementById('notify-hint-' + name), name);
+      // Whether this page saw the run going on: only then is its end news.
+      this.sawRunning = false;
 
       this.runBtn.addEventListener('click', () => this.run());
       this.abortBtn.addEventListener('click', () => this.abort());
@@ -1751,9 +1786,29 @@ function showToast(msg, type) {
         this.logMeta.textContent = meta;
       }
 
-      if (data.status === 'done' || data.status === 'failed') {
-        this.stopPolling();
+      const ended = data.status === 'done' || data.status === 'failed';
+      if (ended && this.sawRunning) this._notifyEnd(data);
+      this.sawRunning = data.status === 'running';
+      if (ended) this.stopPolling();
+    }
+
+    /* The run this page was following has ended: tell whoever asked to be told. The tag is the run's, so
+       several pages open on the panel show one notification. */
+    _notifyEnd(data) {
+      if (!this.notify.wanted()) return;
+      const done = data.status === 'done';
+      const took = data.start_time ? formatDuration(data.start_time, data.end_time) : '';
+      let body = took ? 'Ran for ' + took : '';
+      if (!done) {
+        const how = data.exit_code != null ? 'exit code ' + data.exit_code : 'ended without an exit code';
+        body = body ? body + ', ' + how : how.charAt(0).toUpperCase() + how.slice(1);
       }
+      window.PulpitNotify.show(this.title + (done ? ' finished' : ' failed'), {
+        body: body ? body + '.' : '',
+        tag: 'pulpit-' + this.name + '-' + (data.start_time || ''),
+        icon: NOTIFICATION_ICON,
+        onOpen: () => this.card.scrollIntoView({ block: 'start' }),
+      });
     }
 
     startPolling() {
@@ -1767,15 +1822,17 @@ function showToast(msg, type) {
     }
 
     pauseForVisibility() {
-      if (this.poller) {
-        this._pausedForVisibility = true;
-        this.stopPolling();
-      }
+      if (!this.poller) return;
+      this._pausedForVisibility = true;
+      this.stopPolling();
+      // Someone asked to be told when this run ends: keep reading it, less often.
+      if (this.notify.wanted()) this.poller = setInterval(() => this.fetchStatus(), HIDDEN_POLL_MS);
     }
 
     resumeFromVisibility() {
       if (this._pausedForVisibility) {
         this._pausedForVisibility = false;
+        this.stopPolling();
         this.startPolling();
       }
     }
@@ -1847,6 +1904,7 @@ function showToast(msg, type) {
       if (this.resources) this.resources.clear();
       this._setBadge('running');
       this._setButtons('running');
+      this.sawRunning = true;
       this.startPolling();
     }
 
@@ -1877,6 +1935,7 @@ function showToast(msg, type) {
     resumeIfRunning(initialStatus) {
       if (initialStatus === 'running' || initialStatus === 'paused') {
         this.logWrap.style.display = '';
+        this.sawRunning = true;
         this.startPolling();
       } else if (initialStatus !== 'idle' && this.resources) {
         this.resources.refresh();
@@ -1906,7 +1965,9 @@ function showToast(msg, type) {
   // Pause polling while the tab is hidden so a long-running task doesn't keep
   // hitting the status endpoint once a second from a background tab. Resume on
   // re-show. Background polling is browser-throttled anyway, but the request
-  // chatter is wasted work.
+  // chatter is wasted work. The exception is a run whose "Notify me" box is
+  // ticked: a hidden page is where the notification is wanted, so that run is
+  // still read, every HIDDEN_POLL_MS (see TaskMonitor.pauseForVisibility).
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       Object.values(monitors).forEach(function (m) { m.pauseForVisibility(); });

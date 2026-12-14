@@ -466,6 +466,19 @@ class OperationsViewTests(TestCase):
         self.assertNotIn("selected", box)
         self.assertIn('name="confirm_calibration"', html)
 
+    def test_every_task_offers_a_notification_when_its_run_ends(self):
+        html = self.client.get(reverse("operations")).content.decode()
+        for task in ("search_channels", "crawl_channels", "structural_analysis", "compare_analysis"):
+            # Off, and without a name: the choice is the browser's own.
+            self.assertIn(f'<input type="checkbox" id="notify-{task}">Notify me when the run ends', html)
+            self.assertIn(f'id="notify-hint-{task}" role="status" hidden', html)
+            # Under the card's buttons and outside the options form: never posted, so neither an argument of the
+            # command nor written by Save as defaults.
+            buttons, box, form = (html.index(f'id="{part}-{task}"') for part in ("abort", "notify", "form"))
+            self.assertLess(buttons, box)
+            self.assertLess(box, form)
+        self.assertIn("runner/js/notify.js", html)
+
     def test_the_form_offers_to_calibrate_its_settings(self):
         html = self.client.get(reverse("operations")).content.decode()
         self.assertIn("calibrate-settings-btn", html)

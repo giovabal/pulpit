@@ -87,11 +87,54 @@
   margin-top: .125rem;
 }
 
+/* The buttons and, under them, "Notify me when the run ends". */
+.ops-card-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: .4rem;
+  flex-shrink: 0;
+}
+
 .ops-card-actions {
   display: flex;
   align-items: center;
   gap: .5rem;
   flex-shrink: 0;
+}
+
+.ops-notify {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  margin: 0;
+  font-size: .78rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ops-notify:has(input:checked) {
+  color: var(--text);
+}
+
+.ops-notify input {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ops-notify:has(input:disabled) {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+/* Why the option could not be switched on: under the box, no wider than the buttons need. */
+.ops-card-side .ops-notify-hint {
+  max-width: 26rem;
+  margin-top: 0;
 }
 
 /* ---- status badge ---- */
@@ -208,14 +251,16 @@
   flex: 1;
 }
 
-.ops-calibration-note {
+.ops-calibration-note,
+.ops-notify-hint {
   margin: .5rem 0 0;
   color: var(--muted);
   font-size: .72rem;
   line-height: 1.5;
 }
 
-.ops-calibration-note--warning {
+.ops-calibration-note--warning,
+.ops-notify-hint {
   padding: .35rem .5rem;
   border: 1px solid var(--warning-border);
   border-radius: .375rem;
