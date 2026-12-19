@@ -293,20 +293,30 @@ def _task_defaults(task: str) -> dict:
     return CRAWL_DEFAULTS if task == "crawl_channels" else STRUCTURAL_DEFAULTS
 
 
-def _path_for_id(task: str, snapshot_id: str) -> Path:
-    """Resolve `(task, id)` to an absolute path under CONFIG_DIR.
+def _saved_snapshots(stem: str) -> dict[str, Path]:
+    """The saved `.operations-{stem}-{timestamp}` sidecars in CONFIG_DIR, by id (the timestamp)."""
+    if not CONFIG_DIR.exists():
+        return {}
+    prefix = f"{stem}-"
+    found: dict[str, Path] = {}
+    for path in CONFIG_DIR.iterdir():
+        if path.is_file() and path.name.startswith(prefix) and _TIMESTAMP_RE.fullmatch(path.name[len(prefix) :]):
+            found[path.name[len(prefix) :]] = path
+    return found
 
-    `id` is either the literal "base" (→ bare `.operations-{stem}` file) or a
-    timestamp matching `_TIMESTAMP_RE` (→ `.operations-{stem}-{id}` sidecar).
-    Anything else returns a non-existing path so the caller's `.exists()`
-    check produces the expected 404.
+
+def _path_for_id(task: str, snapshot_id: str) -> Path | None:
+    """The file of snapshot `id` of `task`, or None when there is none.
+
+    `id` is either the literal "base" (→ bare `.operations-{stem}` file) or the
+    timestamp of a saved `.operations-{stem}-{id}` sidecar. The id comes from a
+    URL: it is looked up among the sidecars CONFIG_DIR lists, never joined onto
+    a path.
     """
     stem = TASK_STEMS[task]
     if snapshot_id == BASE_ID:
         return CONFIG_DIR / stem
-    if _TIMESTAMP_RE.match(snapshot_id):
-        return CONFIG_DIR / f"{stem}-{snapshot_id}"
-    return CONFIG_DIR / f"__invalid__{snapshot_id}"
+    return _saved_snapshots(stem).get(snapshot_id)
 
 
 def _format_human(iso_str: str | None) -> str | None:
@@ -331,7 +341,7 @@ def _format_human(iso_str: str | None) -> str | None:
 
 def _id_to_iso(snapshot_id: str) -> str | None:
     """Convert a filename-id (`YYYY-MM-DDTHH-MM-SSZ`) back to ISO 8601."""
-    if not _TIMESTAMP_RE.match(snapshot_id):
+    if not _TIMESTAMP_RE.fullmatch(snapshot_id):
         return None
     # Replace the dashes that stand in for time-component colons.
     date, _, time = snapshot_id.partition("T")
@@ -343,7 +353,8 @@ def load_payload_by_id(task: str, snapshot_id: str) -> dict | None:
     """Return the form-shaped merged dict for a single snapshot, or None if absent."""
     if task not in TASK_STEMS:
         return None
-    return _load_payload(_path_for_id(task, snapshot_id), _task_defaults(task))
+    path = _path_for_id(task, snapshot_id)
+    return None if path is None else _load_payload(path, _task_defaults(task))
 
 
 def _read_meta(parsed: dict | None) -> dict:
@@ -389,26 +400,19 @@ def list_defaults(task: str) -> list[dict]:
         )
 
     saved: list[dict] = []
-    if CONFIG_DIR.exists():
-        prefix = f"{stem}-"
-        for path in CONFIG_DIR.iterdir():
-            if not path.is_file() or not path.name.startswith(prefix):
-                continue
-            snapshot_id = path.name[len(prefix) :]
-            if not _TIMESTAMP_RE.match(snapshot_id):
-                continue
-            meta = _read_meta(_parse_toml(path))
-            iso = meta.get(META_GENERATED_AT_KEY) or _id_to_iso(snapshot_id)
-            saved.append(
-                {
-                    "id": snapshot_id,
-                    "title": meta.get(META_TITLE_KEY) or "(untitled)",
-                    "pulpit_version": meta.get(META_VERSION_KEY) or "",
-                    "generated_at_iso": iso or "",
-                    "generated_at_human": _format_human(iso),
-                    "is_base": False,
-                }
-            )
+    for snapshot_id, path in _saved_snapshots(stem).items():
+        meta = _read_meta(_parse_toml(path))
+        iso = meta.get(META_GENERATED_AT_KEY) or _id_to_iso(snapshot_id)
+        saved.append(
+            {
+                "id": snapshot_id,
+                "title": meta.get(META_TITLE_KEY) or "(untitled)",
+                "pulpit_version": meta.get(META_VERSION_KEY) or "",
+                "generated_at_iso": iso or "",
+                "generated_at_human": _format_human(iso),
+                "is_base": False,
+            }
+        )
     saved.sort(key=lambda d: d["id"], reverse=True)
     out.extend(saved)
     return out

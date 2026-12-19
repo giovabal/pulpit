@@ -936,6 +936,41 @@ class MaintenanceTmpApiTests(_ApiTestCase):
         self.assertEqual((body["skipped"], body["errors"]), ([], []))
 
 
+class MaintenanceOptimizeApiTests(_ApiTestCase):
+    """Endpoint powering the "Optimize database" panel."""
+
+    def _first_step(self) -> str:
+        from django.db import connection
+
+        from backoffice.api.maintenance import _STRATEGIES
+
+        return _STRATEGIES[connection.vendor][0]["name"]
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_step_that_completes_is_ok(self):
+        with mock.patch("backoffice.api.maintenance._run", return_value=None):
+            body = self.jpost(_api("maintenance/optimize/"), {"strategies": [self._first_step()]}).json()
+        self.assertEqual(body["steps"][0]["status"], "ok")
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_step_that_cannot_complete_reports_why(self):
+        reason = "WAL checkpoint could not complete: the database is busy."
+        with mock.patch("backoffice.api.maintenance._run", return_value=reason):
+            body = self.jpost(_api("maintenance/optimize/"), {"strategies": [self._first_step()]}).json()
+        self.assertEqual((body["steps"][0]["status"], body["steps"][0]["error"]), ("error", reason))
+
+    @override_settings(WEB_ACCESS="ALL")
+    def test_a_database_error_is_reported_by_its_kind_not_its_text(self):
+        from django.db import OperationalError
+
+        failure = OperationalError("near VACUUM: /srv/private/db.sqlite3 is locked")
+        with mock.patch("backoffice.api.maintenance._run", side_effect=failure):
+            body = self.jpost(_api("maintenance/optimize/"), {"strategies": [self._first_step()]}).json()
+        step = body["steps"][0]
+        self.assertEqual(step["status"], "error")
+        self.assertEqual(step["error"], "OperationalError; the details are in the server log.")
+
+
 # ---------------------------------------------------------------------------
 # backoffice/api/maintenance — purge_preview and purge_run
 # ---------------------------------------------------------------------------

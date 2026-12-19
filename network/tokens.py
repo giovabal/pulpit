@@ -28,8 +28,10 @@ from dataclasses import dataclass
 # like ``runs=2000`` may arrive as ``RUNS=2000``; the name and parameter names are normalised
 # (upper / lower) after the match so either spelling round-trips. Digits are allowed in the name so
 # DB-keyed dynamic tokens like ``LABELGROUP5`` (a community strategy / MODULEROLE basis selecting
-# the partition induced by LabelGroup pk 5) parse.
-TOKEN_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*(?:\(\s*(.*?)\s*\))?\s*$")
+# the partition induced by LabelGroup pk 5) parse. It matches a stripped token, and the argument
+# group keeps the blanks round the arguments (callers strip it): anchored, and with no two
+# quantifiers competing for the same blanks, it rejects a long token in linear time.
+TOKEN_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\s*\((.*)\))?\Z", re.DOTALL)
 
 
 @dataclass(frozen=True)

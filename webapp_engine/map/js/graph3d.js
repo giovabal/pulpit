@@ -670,7 +670,7 @@ function update_info_bar() {
     if (show_edge_weight) chips.push('Weighted width');
     if (show_edge_arrows) chips.push('Arrows');
 
-    var html = chips.map(function(t) { return '<span class="info-chip">' + t + '</span>'; }).join('');
+    var html = chips.map(function(t) { return '<span class="info-chip">' + escHtml(t) + '</span>'; }).join('');
     if (current_group) {
         // The chosen group as the selector words it (a group without ties is not named by its label).
         var group_sel = el('group-select');

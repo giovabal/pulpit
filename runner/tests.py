@@ -578,13 +578,24 @@ class RunTaskViewTests(TestCase):
             resp = self.client.post(reverse("operations-run", args=["structural_analysis"]))
         self.assertEqual(resp.status_code, 409)
 
-    def test_launch_error_returns_500(self):
+    def test_launch_race_returns_409(self):
+        # Another run started between the view's own check and the launch: launch refuses it.
         with (
             patch("runner.views.tasks.get_status", return_value={"status": "idle"}),
-            patch("runner.views.tasks.launch", side_effect=RuntimeError("boom")),
+            patch("runner.views.tasks.launch", side_effect=RuntimeError("Task 'x' is already running (PID 1).")),
+        ):
+            resp = self.client.post(reverse("operations-run", args=["structural_analysis"]))
+        self.assertEqual(resp.status_code, 409)
+
+    def test_launch_error_returns_500_without_the_os_text(self):
+        # The OS's text names the installation's paths: the page gets a message, the server log the rest.
+        with (
+            patch("runner.views.tasks.get_status", return_value={"status": "idle"}),
+            patch("runner.views.tasks.launch", side_effect=PermissionError(13, "Permission denied", "/srv/secret/tmp")),
         ):
             resp = self.client.post(reverse("operations-run", args=["structural_analysis"]))
         self.assertEqual(resp.status_code, 500)
+        self.assertNotIn("/srv/secret", resp.json()["error"])
 
     def test_successful_launch_returns_started(self):
         with (
@@ -1168,6 +1179,26 @@ class ExportDetailViewTests(TestCase):
             with override_settings(BASE_DIR=Path(td)):
                 resp = self.client.get(reverse("operations-export-detail", args=["broken"]))
         self.assertEqual(resp.status_code, 500)
+
+    def test_a_name_with_a_trailing_newline_is_refused(self):
+        # ``^...$`` lets a final newline through ``re.match``: the name is matched whole.
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "exports" / "good"
+            p.mkdir(parents=True)
+            (p / "summary.json").write_text("{}")
+            with override_settings(BASE_DIR=Path(td)):
+                resp = self.client.get(reverse("operations-export-detail", args=["good\n"]))
+        self.assertEqual(resp.status_code, 400)
+
+    def test_delete_refuses_a_link_out_of_exports(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "summary.json").write_text("{}")
+            (Path(td) / "exports").mkdir()
+            (Path(td) / "exports" / "linked").symlink_to(outside, target_is_directory=True)
+            with override_settings(BASE_DIR=Path(td)):
+                resp = self.client.delete(reverse("operations-export-detail", args=["linked"]))
+            self.assertEqual(resp.status_code, 400)
+            self.assertTrue((Path(outside) / "summary.json").exists())
 
     def test_valid_export_returns_summary(self):
         payload = {"nodes": 10, "edges": 20, "measures": "PAGERANK"}
@@ -3031,6 +3062,16 @@ class TmpDirTests(_TmpMixin, TestCase):
         self.assertEqual(report.removed_entries, 4)
         self.assertGreaterEqual(report.freed_bytes, 110)
         self.assertEqual(report.errors, [])
+
+    def test_clear_reports_what_it_could_not_remove_without_its_absolute_path(self):
+        from runner.tmp_dir import clear
+
+        folder = self._leftover_crawl()
+        refusal = PermissionError(13, "Permission denied", str(folder / "half.jpg"))
+        with patch("runner.tmp_dir._remove", side_effect=refusal):
+            report = clear()
+        self.assertIn(f"{self.tmp_dir.name}/crawl_channels_dead: Permission denied", report.errors)
+        self.assertFalse(any(str(self.tmp_dir) in error for error in report.errors))
 
     def test_clear_unlinks_a_symlink_without_following_it(self):
         from runner.tmp_dir import clear

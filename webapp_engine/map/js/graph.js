@@ -645,7 +645,7 @@ function update_info_bar() {
     // The chosen group as the selector words it (a group without ties is not named by its label).
     var group_val = (group_sel && group_sel.value && group_sel.selectedIndex >= 0) ? group_sel.options[group_sel.selectedIndex].text : '';
 
-    var html = chips.map(function(t) { return '<span class="info-chip">' + t + '</span>'; }).join('');
+    var html = chips.map(function(t) { return '<span class="info-chip">' + escHtml(t) + '</span>'; }).join('');
     if (group_val) html += '<span class="info-chip info-chip--filter">' + escHtml(group_val) + '</span>';
 
     chips_el.innerHTML = html;

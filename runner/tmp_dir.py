@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shutil
 import tempfile
 import time
@@ -39,6 +38,8 @@ from typing import IO, Any
 
 from django.conf import settings
 from django.core.cache import caches
+
+from webapp_engine.exports import EXPORT_NAME_RE, exports_root
 
 try:
     import fcntl
@@ -52,7 +53,6 @@ TASK_FILE_PREFIX = "runner_"
 # structural_analysis' staging and backup folders next to exports/<name>/ (export names hold no dot).
 STAGING_SUFFIX = ".tmp"
 BACKUP_SUFFIX = ".old"
-_EXPORT_NAME = re.compile(r"[\w\-]+")
 # A crawl folder, export leftover or lock this young is left alone even when unlocked: the run
 # that made it may not have taken its lock yet.
 FRESH_SECONDS = 60
@@ -78,11 +78,6 @@ def tmp_root() -> Path:
     from runner import tasks
 
     return Path(tasks._TMP_DIR)
-
-
-def exports_root() -> Path:
-    """``exports/``; read at call time so tests overriding ``BASE_DIR`` apply."""
-    return Path(settings.BASE_DIR) / "exports"
 
 
 # ── Locks ────────────────────────────────────────────────────────────────────
@@ -271,7 +266,7 @@ def _export_leftover(entry: Path) -> tuple[str, str] | None:
     """``(export name, suffix)`` of an analysis' staging, backup or lock in ``exports/``; None otherwise."""
     name, dot, suffix = entry.name.rpartition(".")
     suffix = dot + suffix
-    if not dot or suffix not in (STAGING_SUFFIX, BACKUP_SUFFIX, LOCK_SUFFIX) or not _EXPORT_NAME.fullmatch(name):
+    if not dot or suffix not in (STAGING_SUFFIX, BACKUP_SUFFIX, LOCK_SUFFIX) or not EXPORT_NAME_RE.fullmatch(name):
         return None
     return name, suffix
 
@@ -431,7 +426,8 @@ def clear(root: Path | None = None, exports: Path | None = None) -> ClearReport:
                     report.skipped.append(_shown(entry))
                     continue
             except OSError as exc:
-                report.errors.append(f"{_shown(entry)}: {exc}")
+                # The OS's reason alone: its full text repeats the entry's absolute path.
+                report.errors.append(f"{_shown(entry)}: {exc.strerror or type(exc).__name__}")
                 report.freed_bytes += max(0, size - _size(entry))
                 continue
             report.removed_entries += 1

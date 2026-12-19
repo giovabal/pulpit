@@ -123,6 +123,7 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `stats/series.py`, `stats/split.py` — the home charts' figures (`PANELS`) and their *Split by*. `[stats]`
 - `webapp_engine/middleware.py` (`WebAccessMiddleware`) — Enforces `WEB_ACCESS` policy: `ALL` (no-op), `OPEN` (staff required for `/operations/` and `/manage/`), `PROTECTED` (login required everywhere; staff required for `/operations/` and `/manage/`). Django admin's own auth handles `/admin/` in non-`ALL` modes.
 - `webapp/context_processors.py` — Exposes `WEB_ACCESS` to all templates.
+- `webapp_engine/exports.py` — `export_folder(name)`: the export a URL names, looked up among the folders `exports/` lists, never joined onto a path (serving an export, its summary and its deletion).
 - `events/models.py` — `EventType` (name, description, hex color; default red) and `Event` (date, subject, FK to `EventType`). Both registered in Django admin.
 - `events/views.py` (`EventsDataView`) — `GET /events/data/events/` returns all events as a JSON array `[{date, subject, action, color}, …]`.
 - `webapp/templates/webapp/index.html` — `buildEventAnnotations(labels, events)` groups events by month and builds `chartjs-plugin-annotation` vertical-line annotations; `renderChart(canvas, data, events)` passes them to every Chart.js instance. Lines are dashed, colored by `EventType.color`; hovering shows a popup with date, action and subject.

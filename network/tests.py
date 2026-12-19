@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -74,7 +75,7 @@ from network.measures import (
     role_companions,
 )
 from network.near_copies import _similar_pairs, find_near_copies, normalise_tokens, shingle_set
-from network.tokens import split_tokens
+from network.tokens import TOKEN_RE, split_tokens
 from network.utils import channel_cutoff_q
 from webapp.models import Channel, Message
 from webapp.test_helpers import attribute, label_group, make_channel, make_label
@@ -796,6 +797,30 @@ class SplitTokensTests(TestCase):
     def test_unbalanced_paren_still_returns_pieces(self) -> None:
         # A malformed token isn't the splitter's problem — parse_tokens rejects it downstream.
         self.assertEqual(split_tokens("LEIDEN_TEMPORAL(resolution=0.05"), ["LEIDEN_TEMPORAL(resolution=0.05"])
+
+
+class TokenPatternTests(TestCase):
+    def test_blanks_round_the_name_and_the_arguments(self) -> None:
+        (inst,) = parse_strategies(["  LEIDEN_CPM ( resolution=0.05 )  "])
+        self.assertEqual(inst.params_dict, {"resolution": 0.05})
+
+    def test_nested_parentheses_stay_in_the_arguments(self) -> None:
+        self.assertEqual(TOKEN_RE.match("A((b))").groups(), ("A", "(b)"))
+
+    def test_text_after_the_arguments_is_refused(self) -> None:
+        for token in ("LEIDEN(x)y", "LEIDEN KCORE", "1LEIDEN", "LEIDEN(x"):
+            with self.subTest(token=token):
+                self.assertIsNone(TOKEN_RE.match(token))
+
+    def test_a_long_malformed_token_is_refused_at_once(self) -> None:
+        # The pattern used to let three quantifiers compete for the same blanks: a token of a few thousand
+        # spaces took seconds to refuse, one of fifty thousand hours.
+        for token in ("LEIDEN(" + " " * 50_000 + "x", "LEIDEN" + " " * 50_000 + "x", "LEIDEN(" + "a(a" * 50_000):
+            with self.subTest(token=token[:12]):
+                started = time.perf_counter()
+                with self.assertRaises(ValueError):
+                    parse_strategies([token])
+                self.assertLess(time.perf_counter() - started, 1.0)
 
 
 class StrategyParserTests(TestCase):

@@ -2,7 +2,6 @@ import datetime
 import math
 import re
 from functools import cached_property
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -62,6 +61,7 @@ from webapp.audience import tables as audience_tables
 from webapp.history import channel_history
 from webapp.home_split import compute_home_split
 from webapp.paginator import DiggPaginator
+from webapp_engine.exports import export_folder
 
 from .models import (
     Channel,
@@ -964,10 +964,8 @@ class CustomEmojiUsageCSVView(View):
 
 def serve_export(request: HttpRequest, name: str, path: str = "") -> HttpResponse:
     """Serve static files from BASE_DIR/exports/{name}/ (development only)."""
-    if not re.match(r"^[\w\-]+$", name):
-        raise Http404
-    doc_root = Path(settings.BASE_DIR) / "exports" / name
-    if not doc_root.is_dir():
+    doc_root = export_folder(name)
+    if doc_root is None:
         raise Http404
     return _static_serve(request, path or "index.html", document_root=str(doc_root))
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,8 @@ from django.db import connection
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
+
+logger = logging.getLogger(__name__)
 
 _STRATEGIES: dict[str, list[dict[str, str]]] = {
     "sqlite": [
@@ -90,7 +93,8 @@ _POSTGRES_SQL = {
 }
 
 
-def _run(name: str) -> None:
+def _run(name: str) -> str | None:
+    """Run one maintenance step; the reason it could not complete, or None when it did."""
     if connection.vendor == "sqlite":
         sql = _SQLITE_SQL[name]
         with connection.cursor() as cur:
@@ -103,12 +107,12 @@ def _run(name: str) -> None:
                 # when nothing happened.
                 row = cur.fetchone()
                 if row and row[0]:
-                    raise RuntimeError(
+                    return (
                         "WAL checkpoint could not complete: the database is busy "
                         "(another connection holds a read snapshot). Retry when the "
                         "crawler/analysis is idle."
                     )
-        return
+        return None
     if connection.vendor == "postgresql":
         sql = _POSTGRES_SQL[name]
         was_autocommit = connection.get_autocommit()
@@ -118,7 +122,7 @@ def _run(name: str) -> None:
                 cur.execute(sql)
         finally:
             connection.set_autocommit(was_autocommit)
-        return
+        return None
     raise RuntimeError(f"Unsupported engine: {connection.vendor}")
 
 
@@ -352,18 +356,17 @@ def maintenance_optimize(request: Any) -> Response:
     for name in selected:
         t = time.perf_counter()
         try:
-            _run(name)
-            steps.append({"name": name, "status": "ok", "duration_seconds": time.perf_counter() - t})
+            refused = _run(name)
         except Exception as exc:
-            steps.append(
-                {
-                    "name": name,
-                    "status": "error",
-                    "duration_seconds": time.perf_counter() - t,
-                    "error": str(exc),
-                }
-            )
-            break
+            # The database's own text can carry the statement and the installation's paths: it goes to the
+            # server log, the page gets its kind.
+            logger.exception("Database maintenance step failed")
+            refused = f"{type(exc).__name__}; the details are in the server log."
+        if refused is None:
+            steps.append({"name": name, "status": "ok", "duration_seconds": time.perf_counter() - t})
+            continue
+        steps.append({"name": name, "status": "error", "duration_seconds": time.perf_counter() - t, "error": refused})
+        break
     return Response(
         {
             "engine": engine,

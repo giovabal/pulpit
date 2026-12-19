@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shlex
@@ -36,6 +37,9 @@ from webapp_engine.config import (
     load_payload_by_id,
     save_named,
 )
+from webapp_engine.exports import EXPORT_NAME_RE, export_folder, exports_root
+
+logger = logging.getLogger(__name__)
 
 TASK_DEFINITIONS: dict[str, dict[str, str]] = {
     "search_channels": {
@@ -293,8 +297,14 @@ class RunTaskView(View):
                     SearchTerm.objects.get_or_create(word=word)
         try:
             tasks.launch(task, args)
-        except (RuntimeError, ValueError, OSError) as exc:
-            return JsonResponse({"error": str(exc)}, status=500)
+        except RuntimeError:  # another run of it started between the check above and the launch
+            return JsonResponse({"error": "Task already running"}, status=409)
+        except (ValueError, OSError):
+            # The OS's text names the paths of this installation: it goes to the server log, not to the page.
+            logger.exception("Could not launch an Operations task")
+            return JsonResponse(
+                {"error": "The task could not be started; the details are in the server log."}, status=500
+            )
         return JsonResponse({"status": "started", "args": args})
 
 
@@ -621,15 +631,24 @@ class ExportsListView(View):
 class ExportDetailView(View):
     """Return the full summary.json for a named export, or delete the export directory."""
 
-    def get(self, request: HttpRequest, name: str) -> JsonResponse:
-        if not re.match(r"^[\w\-]+$", name):
+    @staticmethod
+    def _folder(name: str) -> Path | JsonResponse:
+        """The export's folder, or the response refusing the name (``webapp_engine.exports``)."""
+        if not EXPORT_NAME_RE.fullmatch(name):
             return JsonResponse({"error": "invalid name"}, status=400)
-        exports_root = (Path(settings.BASE_DIR) / "exports").resolve()
-        path = (exports_root / name / "summary.json").resolve()
-        try:
-            path.relative_to(exports_root)
-        except ValueError:
+        folder = export_folder(name)
+        if folder is None:
+            return JsonResponse({"error": "not found"}, status=404)
+        # A folder that is a link to somewhere outside exports/ is not an export to read or delete.
+        if not folder.resolve().is_relative_to(exports_root().resolve()):
             return JsonResponse({"error": "invalid path"}, status=400)
+        return folder
+
+    def get(self, request: HttpRequest, name: str) -> JsonResponse:
+        folder = self._folder(name)
+        if isinstance(folder, JsonResponse):
+            return folder
+        path = folder / "summary.json"
         if not path.exists():
             return JsonResponse({"error": "not found"}, status=404)
         try:
@@ -639,19 +658,12 @@ class ExportDetailView(View):
         return JsonResponse(data)
 
     def delete(self, request: HttpRequest, name: str) -> JsonResponse:
-        if not re.match(r"^[\w\-]+$", name):
-            return JsonResponse({"error": "invalid name"}, status=400)
-        exports_root = (Path(settings.BASE_DIR) / "exports").resolve()
-        path = (exports_root / name).resolve()
-        try:
-            path.relative_to(exports_root)
-        except ValueError:
-            return JsonResponse({"error": "invalid path"}, status=400)
-        if not path.is_dir():
-            return JsonResponse({"error": "not found"}, status=404)
-        if not (path / "summary.json").exists():
+        folder = self._folder(name)
+        if isinstance(folder, JsonResponse):
+            return folder
+        if not (folder / "summary.json").exists():
             return JsonResponse({"error": "not a valid export directory"}, status=400)
-        shutil.rmtree(path)
+        shutil.rmtree(folder)
         return JsonResponse({"deleted": name})
 
 
@@ -1454,8 +1466,9 @@ class PaletteColorsView(View):
         reverse = request.GET.get("reverse", "").lower() in {"1", "true", "on", "yes"}
         try:
             raw = palette_utils.palette_colors(name, reverse=reverse)
-        except (ValueError, KeyError) as exc:
-            return JsonResponse({"error": str(exc)}, status=500)
+        except (ValueError, KeyError):
+            logger.exception("Could not read the colours of a known palette")
+            return JsonResponse({"error": "The palette's colours could not be read."}, status=500)
         hex_list = [palette_utils.rgb_to_hex(palette_utils.parse_color(c)) for c in raw]
         return JsonResponse({"name": name, "reverse": reverse, "colors": hex_list})
 
@@ -1499,7 +1512,9 @@ class DefaultsListView(View):
         try:
             item = save_named(task, payload, title)
         except OSError as exc:
-            return JsonResponse({"error": f"write failed: {exc}"}, status=500)
+            # The OS's reason ("Permission denied") without the absolute path its full text names.
+            logger.exception("Could not write a defaults snapshot")
+            return JsonResponse({"error": f"write failed: {exc.strerror or 'see the server log'}"}, status=500)
         return JsonResponse({"saved": True, "item": item})
 
 

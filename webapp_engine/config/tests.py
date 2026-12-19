@@ -173,6 +173,24 @@ class NamedSnapshotTests(TestCase):
         with _RedirectConfigPaths():
             self.assertIsNone(load_payload_by_id("crawl_channels", "2099-01-01T00-00-00Z"))
 
+    def test_load_payload_by_id_reads_only_a_saved_snapshot(self) -> None:
+        # The id comes from a URL: it names one of the sidecars the folder holds, never a path.
+        with _RedirectConfigPaths() as tmp:
+            item = save_named("crawl_channels", {"downloads": {"audio": True}}, title="S1")
+            write_baseline("structural_analysis", {})
+            (tmp / "elsewhere").write_text("[downloads]\naudio = true\n")
+            for wrong in (
+                item["id"] + "\n",
+                "../" + item["id"],
+                "/../elsewhere",
+                ".operations-structural",
+                f".operations-crawl-{item['id']}",
+                "",
+            ):
+                with self.subTest(snapshot_id=wrong):
+                    self.assertIsNone(load_payload_by_id("crawl_channels", wrong))
+            self.assertIsNotNone(load_payload_by_id("crawl_channels", item["id"]))
+
 
 class ListDefaultsTests(TestCase):
     def test_base_first_then_newest_snapshots(self) -> None:
