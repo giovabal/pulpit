@@ -20,7 +20,7 @@ Messages crawled before `link_urls` existed have only their text and preview unt
 Every URL is reduced to its **site**:
 
 - host lower-cased, port dropped, an internationalised name written as punycode, a leading `www.`, `m.`, `mobile.` or `amp.` stripped; a dash or dot written against the address is dropped (Telegram makes a link of `-example.org` as written), and an address with a label no host name can have, such as one ending in a hyphen, is not a site;
-- the **registered domain**: the last two labels, three under a common second-level suffix (`news.example.co.uk` → `example.co.uk`);
+- the **registered domain**: the *public suffix*, under which names are registered (`com`, `co.uk`, `gov.br`), and one label more. `news.example.co.uk` is `example.co.uk`, and two ministries under `gov.br` are two sites. The suffixes are those of the [Public Suffix List](https://publicsuffix.org/), the list browsers use for the same question: Pulpit reads the section of the registries (*ICANN*) from a copy it ships, `network/public_suffix_list.dat`, and each export's `PARAMETERS.md` gives its version. A newer list is taken by replacing the file; a site then changes only where a suffix was added or dropped. The list's other section, of suffixes that companies declare under their own domains, is left to the platforms of the next point, with one registry of second-level names (`com.ru`) read from it. An IP address is a site whole;
 - except on **hosting platforms** — `*.substack.com`, `*.blogspot.com`, `*.wordpress.com`, `*.myshopify.com`, `*.bigcartel.com`, `*.carrd.co`, `*.github.io`, … — where each subdomain is somebody's own outlet and stays a site of its own, and a few **service hosts** (`docs.google.com`, `drive.google.com`, …) whose subdomain names a different service;
 - Telegram's own hosts (`t.me`, `telegram.me`, `telegra.ph`, …) are left out: a t.me link is a citation, already in the graph.
 
@@ -40,7 +40,7 @@ The site list there is the **domain index**: every site the in-target channels l
 
 ## What the layer reports
 
-Over the observed channels of the export's graph (dead leaves excluded), inside their in-target periods and the date window, and per timeline period:
+Over the observed channels of the export's graph (dead leaves excluded), inside their in-target periods and the date window, and per timeline period. With `--environment-depth` the environment channels are observed channels too: they enter every figure below, their messages counted inside the environment's date window, where the [Audience](audience.md) and [Activity](activity.md) sections of the same export leave them out.
 
 **Per channel** — node measures, in the channel table's *Links* group, the map's size-by menu, CSV, XLSX and GEXF/GraphML:
 
@@ -75,12 +75,13 @@ The three shares count uncategorised links in the denominator, so they are **low
 - `links.xlsx` (with `--xlsx`): `Channels`, `Sites` (with a `Period` column on a timeline export), `Categories`, `Co-linking`, `Channel sites`, one `Matrix <group>` sheet per label group.
 - `links_channel_sites.csv` (long format: channel, site, category, messages) and `links_colinking.csv` (with `--csv`).
 
-The fixed rules — the site rule, the platform and Telegram hosts, the co-linking null, its convergence and exact-tail budget, the validation level and listing floor, the diversity index — are listed in each export's `PARAMETERS.md`.
+The fixed rules — the site rule, the version of the public suffix list, the platform, service and Telegram hosts, the co-linking null, its convergence and exact-tail budget, the validation level and listing floor, the diversity index — are listed in each export's `PARAMETERS.md`.
 
 ## References
 
 - Hill, M.O. (1973) "Diversity and evenness: a unifying notation and its consequences." *Ecology* 54(2):427–432. [doi:10.2307/1934352](https://doi.org/10.2307/1934352)
 - Jost, L. (2006) "Entropy and diversity." *Oikos* 113(2):363–375. [doi:10.1111/j.2006.0030-1299.14714.x](https://doi.org/10.1111/j.2006.0030-1299.14714.x)
+- Mozilla Foundation, *Public Suffix List*. [publicsuffix.org](https://publicsuffix.org/) — the suffixes names are registered under and the algorithm that reads a host against them; what a *registered domain* is.
 - Saracco, F., Di Clemente, R., Gabrielli, A. & Squartini, T. (2015) "Randomizing bipartite networks: the case of the World Trade Web." *Scientific Reports* 5:10595. [doi:10.1038/srep10595](https://doi.org/10.1038/srep10595)
 - Saracco, F., Straka, M.J., Di Clemente, R., Gabrielli, A., Caldarelli, G. & Squartini, T. (2017) "Inferring monopartite projections of bipartite networks: an entropy-based approach." *New Journal of Physics* 19(5):053022. [doi:10.1088/1367-2630/aa6b38](https://doi.org/10.1088/1367-2630/aa6b38)
 - Tumminello, M., Miccichè, S., Lillo, F., Piilo, J. & Mantegna, R.N. (2011) "Statistically validated networks in bipartite complex systems." *PLoS ONE* 6(3):e17994. [doi:10.1371/journal.pone.0017994](https://doi.org/10.1371/journal.pone.0017994) — the uniform-draw null not used here.

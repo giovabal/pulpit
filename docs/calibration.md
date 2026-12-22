@@ -94,6 +94,8 @@ A statistic has **settled** when it lies within 0.1 of its standard deviations o
 
 Each graph the random networks are drawn from is checked on its own: the whole network, the robustness backbone, and the community backbone when one is set. A sparse backbone and the full network do not settle alike.
 
+The random graphs of the label flows are not followed here. They are drawn on the citations between labelled channels, and for the second reading with every tie held to its status, inside a label or between two, where the swaps move less and rotations of three ties are added. How those settle on a real corpus is told [where they are described](whole-network-statistics.md#citation-flows-between-labels); on your network the [label flows](#label-flows) check reads what they give, not whether they have settled.
+
 ### Partitions are reproducible
 
 Leiden, Louvain and the block models report the best of many seeded fits. More fits than an analysis runs are drawn here (four times as many, eight at thorough effort). Then, many times over, two separate sets of N fits are taken from them and the partitions the two would report are compared by Adjusted Rand Index, over all the channels with a tie and over those the fits [settle](community-detection.md#where-the-partition-is-settled).
@@ -106,7 +108,7 @@ The number in use **holds** when two sets agree at 0.95 or more where the fits s
 
 ### Tests on graphs without structure
 
-The modularity test, the whole-network baselines and the robustness null compare the network with random versions of it. Each is only as good as those random versions. The check builds **structure-free graphs**, with the network's own degrees and weights and no groups, and runs the analysis' own test on each. A calibrated test reads z near 0 on them and flags about one in twenty.
+The modularity test, the whole-network baselines and the robustness null compare the network with random versions of it. Each is only as good as those random versions. The check builds **structure-free graphs**, with the network's own degrees and weights and no groups, and runs the analysis' own test on each. A calibrated test reads z near 0 on them and flags about one in twenty. A flag is a p below 0.05, and the baselines cannot always give one: their p is two-sided and cannot go below 2/(K + 1) with K random graphs, which is 0.095 with the 20 of the quick effort, 0.065 with the 30 of the standard one and 0.039 with the 50 of the thorough one. Below the thorough effort the baselines flag no graph by construction, and their verdict rests on the mean z alone. The modularity test, read on one side, can flag at every effort.
 
 A structure-free graph is built in two steps.
 
@@ -174,7 +176,7 @@ For a test:
 | **Reads low** | Its mean z lies below −0.5 by more than two standard errors. | The modularity test is read on one side: what it flags stands, and what it does not flag may still be there. The baselines and the robustness z are read on both: there a test that reads low also flags, on the low side, what is not there. Take a borderline result *below* random as no evidence. |
 | **Cannot tell** | The graphs read do not decide. | Run a higher effort. |
 
-The share of graphs flagged is read for the modularity test and the baselines. The robustness rows are judged on their mean z alone.
+The share of graphs flagged is read for the modularity test and the baselines — for the baselines at the thorough effort only, since with 20 or 30 random graphs they cannot flag ([above](#tests-on-graphs-without-structure)). The robustness rows are judged on their mean z alone.
 
 No test is exact. The thresholds are those a real corpus' calibration found for the present random networks: mean z between −0.2 and +0.5 where the habits are as strong as in the data. A result that is off by less than the tolerance is within what the method can promise.
 
@@ -195,7 +197,7 @@ Two limits. The note compares options, never data: a calibration made before a l
 
 ## Saved calibrations
 
-A saved calibration is a set of values for the six parameters, kept under a name with a description. It is how a value the checks found too low gets used.
+A saved calibration is a set of values for the seven parameters, kept under a name with a description. It is how a value the checks found too low gets used.
 
 **Saving one.** On the Calibration page, under *Saved calibrations*, give it a name and a description, say which timeline it is for, and set the values. **Take the values of the result shown** fills them from the calibration run on the page: the suggested value where one was too low, the value checked elsewhere, and the run's timeline and window. Each value can be changed by hand, within its bounds (whole numbers from 1; up to 50 weight classes, 10,000 for the others). A saved calibration can be edited and deleted; it remembers the run its values were taken from.
 
@@ -215,7 +217,7 @@ python manage.py structural_analysis --calibration "Yearly" --confirm-calibratio
 
 The better answer is to check the values for the new timeline (*Values checked*, with that timeline) and save a calibration for it.
 
-**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description, the timeline the calibration was saved for (marked **Not this run's** when the run was told to go on with another) and the value of each of the six parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description, the values, the timeline it was saved for and `saved_for_this_timeline` (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
+**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description, the timeline the calibration was saved for (marked **Not this run's** when the run was told to go on with another) and the value of each of the seven parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description, the values, the timeline it was saved for and `saved_for_this_timeline` (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
 
 **Checking it.** Choose a saved calibration under *Values checked* (`calibrate --calibration NAME`) and the checks run with its values: the swap budget read is the saved one, the fits compared are as many as it says. Do this after saving, to confirm that the new values hold. Checking it with another timeline than its own asks nothing: that is how its values are tried on new networks.
 

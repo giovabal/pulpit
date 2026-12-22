@@ -64,6 +64,33 @@ class FingerprintTests(TestCase):
         b = fingerprint(self._save(_texture(2), "b.png"))
         self.assertGreater(hamming(a[0], b[0]), 20)
 
+    def test_a_fingerprint_has_31_bits_set(self) -> None:
+        from crawler.image_hash import PHASH_BITS_SET, has_structure
+
+        for seed in (1, 2, 3):
+            phash = fingerprint(self._save(_texture(seed), f"t{seed}.png"))[0]
+            self.assertEqual((phash & 0xFFFFFFFFFFFFFFFF).bit_count(), PHASH_BITS_SET)
+            self.assertTrue(has_structure(phash))
+        self.assertFalse(has_structure(0b1111))
+
+    def test_an_image_of_bands_has_no_fingerprint(self) -> None:
+        # An image that varies along one axis only has most of its low frequencies at zero, tied at the median: it
+        # set a few bits where a picture sets 31, and two unrelated flags lay within the default distance.
+        def bands(colours: list[str], *, vertical: bool = False) -> Image.Image:
+            image = Image.new("RGB", (600, 400))
+            for index, colour in enumerate(colours):
+                if vertical:
+                    box = (index * 600 // len(colours), 0, (index + 1) * 600 // len(colours), 400)
+                else:
+                    box = (0, index * 400 // len(colours), 600, (index + 1) * 400 // len(colours))
+                image.paste(colour, box)
+            return image
+
+        self.assertIsNone(fingerprint(self._save(bands(["#ffffff", "#0000ff", "#ff0000"]), "h3.png")))
+        self.assertIsNone(fingerprint(self._save(bands(["#000000", "#ff0000", "#ffd700"]), "h3.jpg")))
+        self.assertIsNone(fingerprint(self._save(bands(["#009246", "#ffffff", "#ce2b37"], vertical=True), "v3.png")))
+        self.assertIsNone(fingerprint(self._save(bands(["#0057b7", "#ffd700"]), "h2.jpg")))
+
     def test_uniform_and_unreadable_images_have_no_fingerprint(self) -> None:
         self.assertIsNone(fingerprint(self._save(Image.new("RGB", (64, 64), "#ff0000"), "flat.png")))
         broken = os.path.join(self.dir, "broken.jpg")

@@ -1,6 +1,6 @@
 # Network measures
 
-A network measure assigns a numerical score to each channel based on its position in the directed citation graph. Pulpit constructs edges from forwards and mentions (`t.me/` links and @handles): a directed edge from channel A to channel B means A cited B at least once in the period analysed, weighted by `--edge-weight-strategy` — by default the share of A's citing messages that cite B.
+A network measure assigns a numerical score to each channel based on its position in the directed citation graph. Pulpit constructs edges from forwards and, when *Include mentions as edges* is on (`--mentions`: on in the Operations panel as shipped, off in a command-line run that does not ask for it), from mentions (`t.me/` links and @handles): a directed edge from channel A to channel B means A cited B at least once in the period analysed, weighted by `--edge-weight-strategy` — by default the share of A's citing messages that cite B.
 
 All measures can be used to size nodes in the graph viewer, making the most significant channels visually prominent.
 
@@ -220,7 +220,7 @@ Node-level reciprocity is the fraction of a channel's ties, incoming and outgoin
 
 **Example.** In a monitored ecosystem, a cluster of five regional channels shows reciprocity between 0.7 and 1.0 — they systematically re-forward each other, a stable mutual-amplification pact. The ecosystem's most-cited channel, by contrast, scores 0.04: two hundred channels forward it, it forwards almost none of them back. Both are "important", but the two columns describe different kinds of standing — conferred attention versus maintained alliances — and only the reciprocity column separates them.
 
-**Caveats:** three reading notes. *(1)* The chance baseline rises with degree and density: in a dense milieu some mutual pairs arise by coincidence, so read individual scores against the whole-network Reciprocity figure as the floor. *(2)* Dead leaves have no score (empty) — their outgoing citations are out of scope, so whether they cite back is unknown, not "never" (the same rule as the HITS hub score). *(3)* Static mutuality is not coordination: a mutual tie says the relationship is symmetric, not that it is synchronised. The [coordination analysis](coordination-analysis.md) is the timing instrument; the two read well together, and a pair that is both mutual *and* coordinated is the strongest structural signal this toolkit can produce.
+**Caveats:** three reading notes. *(1)* The chance baseline rises with degree and density: in a dense milieu some mutual pairs arise by coincidence, so read individual scores against the whole-network Reciprocity figure as the floor. *(2)* Dead leaves have no score (empty) — their outgoing citations are out of scope, so whether they cite back is unknown, not "never" (the same rule as the HITS hub score). A tie *to* a dead leaf still counts, as a tie not returned, in the score of the channel that cites it: with `--draw-dead-leaves` a channel citing many out-of-target channels reads lower than without them, and the whole-network Reciprocity, which leaves the dead leaves out, is no longer on the same footing. *(3)* Static mutuality is not coordination: a mutual tie says the relationship is symmetric, not that it is synchronised. The [coordination analysis](coordination-analysis.md) is the timing instrument; the two read well together, and a pair that is both mutual *and* coordinated is the strongest structural signal this toolkit can produce.
 
 ---
 
@@ -321,7 +321,7 @@ The run log, `PARAMETERS.md` and `summary.json` (`module_roles`) count each role
 
 *How many times each of this channel's messages is re-broadcast, on average, by other channels in the network — a per-post measure of intra-network virality.*
 
-Amplification factor is the ratio of *forwarding events received* to *posts made*: if a channel publishes 200 messages and other channels in the network forward those messages a combined 800 times, the score is 4.0. A value of 1.0 means each post is, on average, re-broadcast once somewhere in the network; values above 1 mean the network forwards the channel's output faster than the channel produces it. The measure reads off raw forwarding activity, so it captures behavioural reach rather than structural position.
+Amplification factor is the ratio of *forwarding events received* to *posts made*: if a channel publishes 200 messages and other channels in the network forward those messages a combined 800 times, the score is 4.0. A value of 1.0 means each post is, on average, re-broadcast once somewhere in the network; values above 1 mean the network forwards the channel's output faster than the channel produces it. On an export with dates, or a timeline period, the two counts are not of the same posts: the forwards are all those made inside the dates, of posts of any age, and the posts only those made inside them. Forwards of a channel's earlier posts then raise the ratio with no post to answer for them, and a channel whose old posts keep circulating reads high in a period where it posted little. The measure reads off raw forwarding activity, so it captures behavioural reach rather than structural position.
 
 **References:**
 - Bakshy, E., Hofman, J.M., Mason, W.A. & Watts, D.J. (2011) "Everyone's an influencer: quantifying influence on Twitter." *WSDM '11*. [doi:10.1145/1935826.1935845](https://doi.org/10.1145/1935826.1935845)
@@ -436,7 +436,7 @@ Treat the columns as five questions, not as one verdict per column. The measure-
 | In/out-strength | Yes | Sums of raw weights |
 | Burt's constraint | Yes | Proportional investments *p* come from weights |
 | Local clustering | No | Unweighted triangle census |
-| Reciprocity | No | Unweighted mutual-partner share |
+| Reciprocity | No | Unweighted share of the channel's ties that are returned |
 | Independent and effective amplifiers | Yes | The amplifiers' shares of the in-strength come from the weights (under `NONE` the effective number is the in-degree) |
 | h-degree | No | Raw citation counts per tie |
 | Within-module z | No | Counts distinct same-module neighbours |
@@ -448,7 +448,7 @@ Treat the columns as five questions, not as one verdict per column. The measure-
 
 ### Self-citations and dead leaves
 
-Two boundary rules apply across the catalogue. **Self-citations** (kept in the graph by `--self-references`) never enter PageRank, HITS, the degree centralities, Burt's constraint, the amplifier numbers or the h-degree: a channel forwarding itself casts no vote of prestige and is not its own contact. Local clustering and reciprocity already ignore them. **Dead leaves** — out-of-target channels drawn only because a monitored channel cited them — have no score in the measures that need a channel's *own* citations: out-degree centrality, HITS hub, Burt's constraint, local clustering, reciprocity, the within-module role and amplification. Their own messages are never read, so those values are unknown, not 0. Their *received* citations are fully observed, so in-degree, in-strength, PageRank and HITS authority keep their values.
+Two boundary rules apply across the catalogue. **Self-citations** (kept in the graph by `--self-references`) never enter PageRank, HITS, the degree centralities, Burt's constraint, the amplifier numbers or the h-degree: a channel forwarding itself casts no vote of prestige and is not its own contact. Local clustering and reciprocity already ignore them. **Dead leaves** — out-of-target channels drawn only because a monitored channel cited them — have no score in the measures that need a channel's *own* citations: out-degree centrality, HITS hub, Burt's constraint, local clustering, reciprocity, the within-module role and amplification. Their own messages are never read, so those values are unknown, not 0. Their *received* citations are fully observed, so in-degree, in-strength, PageRank and HITS authority keep their values. The two strengths are the exception to both rules: they are the plain sums of the weights on a channel's ties, so a self-citation kept by `--self-references` is in its in-strength and in its out-strength, and a dead leaf's out-strength is written 0 where its out-degree centrality is empty.
 
 ### Coverage is a floor, not a census
 

@@ -55,6 +55,10 @@ POST_RULE = (
     "date is its earliest message's"
 )
 MATCH_RULE = "same Telegram photo id (distance 0), or pHash Hamming distance ≤ --image-copy-distance"
+FINGERPRINT_RULE = (
+    "a pHash is read only with exactly 31 of its 63 bits set; an image whose low frequencies tie at their median "
+    "(a flat colour, bands, a two-colour split) sets fewer, has no fingerprint and matches by photo id only"
+)
 
 _SOURCE = "network/image_copies.py"
 
@@ -74,6 +78,17 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="When two posts show the same image.",
         source=f"{_SOURCE}: MATCH_RULE",
         note="Perceptual hashing: Zauner (2010); meme tracking across communities: Zannettou et al. (2018).",
+    ),
+    FixedParameter(
+        name="Image copies: fingerprints read",
+        value=FINGERPRINT_RULE,
+        scope="image_copies",
+        affects="Which pictures can match by look. Two images of bands hashed on their few bits lay within the "
+        "default distance of each other without showing the same thing; every fingerprint read has 31 bits set, "
+        "so the distance between two is an even number.",
+        source=f"{_SOURCE}: FINGERPRINT_RULE",
+        note="crawler/image_hash.py: PHASH_BITS_SET, MIN_GRAY_STD (a thumbnail of standard deviation under 4 "
+        "grey levels is not hashed either).",
     ),
     FixedParameter(
         name="Image copies: boilerplate share",
@@ -343,6 +358,7 @@ def image_copies_for_channels(
     window}, "copied_posts": {channel id: posts in the window that copy another channel}}`` — the last two
     behind the ``VISUALORIGINALITY`` measure.
     """
+    from crawler.image_hash import has_structure
     from webapp.models import ImageFingerprint, Message
 
     rows = list(
@@ -357,9 +373,11 @@ def image_copies_for_channels(
     photo_list = list(photo_ids)
     for start in range(0, len(photo_list), 500):
         hashes.update(
-            ImageFingerprint.objects.filter(
+            (photo_id, phash)
+            for photo_id, phash in ImageFingerprint.objects.filter(
                 kind=ImageFingerprint.KIND_PICTURE, telegram_id__in=photo_list[start : start + 500]
             ).values_list("telegram_id", "phash")
+            if has_structure(phash)  # FINGERPRINT_RULE: a row hashed before the rule is not a fingerprint
         )
     links, posts = find_image_copies(rows, hashes, distance=distance)
     links = [link for link in links if _in_window(link.copy_date, start_date, end_date)]

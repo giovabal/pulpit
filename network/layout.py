@@ -107,6 +107,14 @@ _EXTRA_LAYOUT_SCALE = 500.0
 # distance of their place on it.
 SPECTRAL_OUTER_RADIUS = 2.0
 SPECTRAL_GROUP_SPREAD = 0.08
+# SPECTRAL: from this many channels in the component laid out, networkx takes the eigenvectors from an iterative
+# solver (ARPACK) and no longer from a dense decomposition.
+SPECTRAL_ITERATIVE_FROM = 500
+# What makes the iterative solver's eigenvectors the same from one run to the next (``_spectral_layout``).
+SPECTRAL_ITERATIVE_RULE = (
+    "the solver starts from a fixed vector, drawn from the extra layouts' random seed, and every eigenvector is "
+    "turned so that its entry of largest magnitude is positive"
+)
 
 _SOURCE = "network/layout.py"
 
@@ -334,6 +342,18 @@ def _extra_layout_parameters() -> list[FixedParameter]:
             "The other channels — those without a tie, small separate groups — are set on a sphere around it, "
             "at this radius in units of the half-width the component is drawn at; over the whole graph the "
             "eigenvectors would only tell the parts from one another.",
+        )
+    )
+    params.append(
+        _entry(
+            f"SPECTRAL: eigenvectors from {SPECTRAL_ITERATIVE_FROM} channels",
+            SPECTRAL_ITERATIVE_RULE,
+            "layout:SPECTRAL",
+            "SPECTRAL_ITERATIVE_RULE",
+            "A component of this size or more is laid out from an iterative eigensolver. Left to itself it starts "
+            "from a random vector, and an eigenvector is only defined up to its sign: the same network came out "
+            "mirrored along one axis or another from one run to the next. The start and the signs are fixed.",
+            note="Below that size the decomposition is dense and repeats by itself; it is left as networkx gives it.",
         )
     )
     shared(
@@ -931,9 +951,42 @@ def _sphere_points(count: int) -> np.ndarray:
     return np.column_stack((radius * np.cos(angle), height, radius * np.sin(angle)))
 
 
+def _spectral_layout(graph: nx.DiGraph, *, scale: float) -> dict:
+    """``nx.spectral_layout(graph, dim=3)``, the same from one run to the next whatever the size of ``graph``.
+
+    networkx lays a graph of :data:`SPECTRAL_ITERATIVE_FROM` nodes or more out from ARPACK, without a starting
+    vector: the solver then draws one at random, and since an eigenvector is defined up to its sign the layout
+    came out mirrored along one axis or another from one run to the next, and from one call to the next in a
+    process. The same Laplacian (D − A of the W+Wᵀ graph), the same solver and the same number of Lanczos vectors
+    are used here, from a fixed start, and every eigenvector is turned the same way
+    (:data:`SPECTRAL_ITERATIVE_RULE`). A smaller graph goes through networkx's dense decomposition, as before.
+    """
+    if len(graph) < SPECTRAL_ITERATIVE_FROM:
+        return nx.spectral_layout(graph, weight=EXTRA_LAYOUT_WEIGHT_ATTR, scale=scale, dim=3)
+    from scipy.sparse import dia_array
+    from scipy.sparse.linalg import eigsh
+
+    nodes = list(graph)
+    count = len(nodes)
+    adjacency = nx.to_scipy_sparse_array(graph, nodelist=nodes, weight=EXTRA_LAYOUT_WEIGHT_ATTR, dtype="d")
+    if graph.is_directed():
+        adjacency = adjacency + adjacency.T
+    laplacian = dia_array((adjacency.sum(axis=1), 0), shape=(count, count)).tocsr() - adjacency
+    wanted = 3 + 1  # the three axes, and the constant eigenvector of the zero eigenvalue, left out below
+    start = np.random.default_rng(EXTRA_LAYOUT_SEED).uniform(-1.0, 1.0, count)
+    eigenvalues, eigenvectors = eigsh(
+        laplacian, wanted, which="SM", ncv=max(2 * wanted + 1, int(np.sqrt(count))), v0=start
+    )
+    axes = np.real(eigenvectors[:, np.argsort(eigenvalues)[1:wanted]])
+    for column in range(axes.shape[1]):
+        if axes[np.argmax(np.abs(axes[:, column])), column] < 0:
+            axes[:, column] = -axes[:, column]
+    return dict(zip(nodes, nx.rescale_layout(axes, scale=scale), strict=True))
+
+
 def _spectral_component(graph: nx.DiGraph, nodes: list) -> dict:
     """The connected ``nodes`` on their three smallest non-trivial Laplacian eigenvectors, within ±1."""
-    placed = nx.spectral_layout(graph.subgraph(nodes), weight=EXTRA_LAYOUT_WEIGHT_ATTR, scale=1.0, dim=3)
+    placed = _spectral_layout(graph.subgraph(nodes), scale=1.0)
     positions = {}
     for node in nodes:
         point = np.zeros(3)
@@ -958,7 +1011,7 @@ def spectral_positions(graph: nx.DiGraph) -> dict[str, tuple[float, float, float
     try:
         components = sorted(nx.weakly_connected_components(graph), key=lambda part: (-len(part), min(map(str, part))))
         if len(components) <= 1:
-            return nx.spectral_layout(graph, weight=EXTRA_LAYOUT_WEIGHT_ATTR, scale=_EXTRA_LAYOUT_SCALE, dim=3)
+            return _spectral_layout(graph, scale=_EXTRA_LAYOUT_SCALE)
         positions = _spectral_component(graph, sorted(components[0], key=str))
         centres = _sphere_points(len(components) - 1) * SPECTRAL_OUTER_RADIUS
         for centre, part in zip(centres, components[1:], strict=True):

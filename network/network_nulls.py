@@ -138,8 +138,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "others on the wiring alone.",
         source=f"{_SOURCE}: REWIRED_BASELINES_RULE",
         note="Calibrated on structure-free graphs with the degrees and weights of a real corpus: the three "
-        "weighted centralisations read between −0.2 and +0.4 standard deviations on average and passed 2 on "
-        "0–8% of them, where baselines that refit the in-strengths read −1.1 to −2.7 on the HITS "
+        "weighted centralisations read between −0.2 and +0.2 standard deviations on average and passed 2 on "
+        "2–10% of them, where baselines that refit the in-strengths read −1.1 to −2.7 on the HITS "
         "centralisations and passed 2 on 20–50%.",
     ),
     FixedParameter(

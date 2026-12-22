@@ -206,7 +206,7 @@ When `--timeline-step` is active alongside `--interest-structural`, the structur
 
 The hot layer is interpretable on every channel above the cold-start floor — that's the whole point of per-channel normalisation. The pitfalls are mostly editorial:
 
-- **A channel that changed editorial focus.** Posts from before the change get baselined against posts from after — the z-scores can become misleading. Mitigation: use `--recency-days N` to restrict the baseline to a rolling window matching the channel's current era.
+- **A channel that changed editorial focus.** Posts from before the change get baselined against posts from after — the z-scores can become misleading. Mitigation: use `--recency-days N` to restrict the baseline to a rolling window matching the channel's current era — and run it again after each crawl of the channel: the crawl-time recompute scores the channel against its whole history, with the default weights and floor, and replaces what `--recency-days`, `--weights` or `--min-sample` gave.
 - **A channel where most posts get a fixed audience size** (e.g., scheduled news digests). The per-channel stddev becomes very small, and any anomaly gets a huge z-score. This is *correct*: an anomaly genuinely is anomalous against that tight baseline. Read the absolute counts alongside the z-scores to calibrate.
 - **A channel where Telegram never reports `views`** (some private-pivoted channels). The composite falls back to forwards + reactions only via partial renormalisation, which is correct — but you lose one of the three signals. The `z_views` column is NULL in those cases and the table makes it visible.
 

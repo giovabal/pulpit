@@ -7,8 +7,10 @@ turns them into **sites**:
 
 * the host is lower-cased, its port dropped, an IDN encoded to punycode, and a leading ``www.``, ``m.``,
   ``mobile.`` or ``amp.`` stripped;
-* the site is the **registered domain** — the last two labels, three under a common second-level suffix
-  (``co.uk``, ``com.br``, …) — so ``news.example.co.uk`` and ``example.co.uk`` are one site;
+* the site is the **registered domain** — the public suffix names are registered under (``com``, ``co.uk``,
+  ``gov.br``, …: the ICANN section of the Public Suffix List, a copy of which is kept beside this module) and
+  one label more — so ``news.example.co.uk`` and ``example.co.uk`` are one site, and two ministries under
+  ``gov.br`` are two; an IP address is a site whole;
 * except on **platform hosts** (``*.substack.com``, ``*.blogspot.com``, ``*.myshopify.com``, …), where
   every subdomain is somebody's own outlet and stays a site of its own, and a few **service hosts**
   (``docs.google.com``, ``drive.google.com``, …) whose subdomain names a different service;
@@ -21,9 +23,12 @@ A site counts once per message, however often the message repeats it. Shortened 
 
 import collections
 import datetime
+import functools
+import ipaddress
 import re
 from collections.abc import Callable, Iterable
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from django.db.models import Q
@@ -36,46 +41,14 @@ TELEGRAM_HOSTS: frozenset[str] = frozenset(
 )
 #: Leading labels that name a mobile / accelerated copy of the same site.
 STRIPPED_PREFIXES: tuple[str, ...] = ("www.", "m.", "mobile.", "amp.")
-#: Second-level public suffixes under which the registered domain keeps three labels.
-SECOND_LEVEL_SUFFIXES: frozenset[str] = frozenset(
-    {
-        "co.uk",
-        "org.uk",
-        "ac.uk",
-        "gov.uk",
-        "me.uk",
-        "ltd.uk",
-        "plc.uk",
-        "com.au",
-        "net.au",
-        "org.au",
-        "co.nz",
-        "org.nz",
-        "co.za",
-        "org.za",
-        "com.br",
-        "org.br",
-        "net.br",
-        "com.ar",
-        "com.mx",
-        "com.tr",
-        "com.ua",
-        "org.ua",
-        "com.pl",
-        "co.jp",
-        "co.kr",
-        "co.in",
-        "co.il",
-        "com.cn",
-        "com.hk",
-        "com.sg",
-        "com.ru",
-        "com.es",
-        "com.pt",
-        "co.at",
-        "or.at",
-    }
-)
+#: The Public Suffix List (publicsuffix.org, Mozilla Public License 2.0), kept whole beside this module: the
+#: suffixes names are registered under. To take a newer one, replace the file.
+PUBLIC_SUFFIX_FILE = Path(__file__).with_name("public_suffix_list.dat")
+#: The section of the list that is read: the suffixes of the registries. The other, private one is mostly hosting
+#: platforms, which :data:`PLATFORM_HOSTS` names for Pulpit, with a meaning of their own.
+PUBLIC_SUFFIX_SECTION = "ICANN"
+#: Suffixes read as public beside that section: registries of second-level names the list files as private.
+EXTRA_PUBLIC_SUFFIXES: frozenset[str] = frozenset({"com.ru"})
 #: Hosting platforms where each subdomain is a separate outlet (a blog, a newsletter, a shop, a link page).
 PLATFORM_HOSTS: frozenset[str] = frozenset(
     {
@@ -113,10 +86,66 @@ _TRAILING = ".,;:!?…'\"»”’›*_~"
 #: A label of a host name: letters, digits and hyphens, never a hyphen first or last (RFC 1123).
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 
+
+class PublicSuffixes(NamedTuple):
+    """The rules of the Public Suffix List that are read, host names as :func:`host_of` writes them (punycode)."""
+
+    exact: frozenset[str]  # "co.uk": the suffix itself
+    wildcard: frozenset[str]  # "ck" for the rule "*.ck": every label under it is a suffix
+    exception: frozenset[str]  # "www.ck" for the rule "!www.ck": not a suffix, whatever a wildcard says
+    version: str  # the list's own VERSION line
+
+
+def _punycode(rule: str) -> str | None:
+    try:
+        return rule.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+
+
+@functools.cache
+def public_suffixes() -> PublicSuffixes:
+    """The suffixes of :data:`PUBLIC_SUFFIX_SECTION` in :data:`PUBLIC_SUFFIX_FILE`, and :data:`EXTRA_PUBLIC_SUFFIXES`."""
+    text = PUBLIC_SUFFIX_FILE.read_text(encoding="utf-8")
+    version = re.search(r"^// VERSION: (\S+)", text, re.MULTILINE)
+    begin, end = f"// ===BEGIN {PUBLIC_SUFFIX_SECTION} DOMAINS===", f"// ===END {PUBLIC_SUFFIX_SECTION} DOMAINS==="
+    section = text.split(begin, 1)[1].split(end, 1)[0]
+    exact, wildcard, exception = set(EXTRA_PUBLIC_SUFFIXES), set(), set()
+    for line in section.splitlines():
+        rule = line.split()[0] if line.strip() else ""
+        if not rule or rule.startswith("//"):
+            continue
+        target = exact
+        if rule.startswith("!"):
+            rule, target = rule[1:], exception
+        elif rule.startswith("*."):
+            rule, target = rule[2:], wildcard
+        encoded = _punycode(rule)
+        if encoded:
+            target.add(encoded)
+    return PublicSuffixes(
+        frozenset(exact), frozenset(wildcard), frozenset(exception), version.group(1) if version else ""
+    )
+
+
+def _public_suffix_labels(labels: list[str]) -> int:
+    """How many of a host's last *labels* are its public suffix, by the list's own algorithm: an exception rule
+    first, else the longest rule that matches, else the last label alone."""
+    rules = public_suffixes()
+    tails = [".".join(labels[start:]) for start in range(len(labels))]
+    for start, tail in enumerate(tails):
+        if tail in rules.exception:
+            return len(labels) - start - 1
+    for start, tail in enumerate(tails):
+        if tail in rules.exact or (start + 1 < len(labels) and tails[start + 1] in rules.wildcard):
+            return len(labels) - start
+    return 1
+
+
 SITE_RULE = (
     "lower-cased host without port, IDN as punycode, a dash or dot written against it dropped, leading "
     "www./m./mobile./amp. stripped, not a site when a label is one no host name can have; the registered domain "
-    "(two labels, three under a second-level suffix), except platform hosts (each subdomain an outlet; "
+    "(the public suffix and one label more; an IP address whole), except platform hosts (each subdomain an outlet; "
     "open.substack.com/pub/<name> = <name>.substack.com) and service hosts (kept whole); Telegram hosts excluded; "
     "one count per (message, site)"
 )
@@ -131,6 +160,30 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="links",
         affects="What one site is, and so every site count, share and co-linking tie.",
         source=f"{_SOURCE}: SITE_RULE",
+    ),
+    FixedParameter(
+        name="Outbound links: public suffixes",
+        value=f"Public Suffix List, {PUBLIC_SUFFIX_SECTION} section, version {public_suffixes().version}",
+        scope="links",
+        affects="Where a site's name begins: the registered domain is the public suffix (com, co.uk, gov.br) and "
+        "one label more, so the sites under a suffix the list holds are told apart.",
+        source=f"{_SOURCE}: PUBLIC_SUFFIX_FILE",
+        note="publicsuffix.org; the copy read is network/public_suffix_list.dat. Its private section, mostly "
+        "hosting platforms, is not read: see the platform hosts.",
+    ),
+    FixedParameter(
+        name="Outbound links: further public suffixes",
+        value=", ".join(sorted(EXTRA_PUBLIC_SUFFIXES)),
+        scope="links",
+        affects="Second-level registries the list files as private, read as public suffixes all the same.",
+        source=f"{_SOURCE}: EXTRA_PUBLIC_SUFFIXES",
+    ),
+    FixedParameter(
+        name="Outbound links: service hosts",
+        value=", ".join(sorted(SERVICE_HOSTS)),
+        scope="links",
+        affects="Subdomains kept as sites of their own: each names another service of the same company.",
+        source=f"{_SOURCE}: SERVICE_HOSTS",
     ),
     FixedParameter(
         name="Outbound links: platform hosts",
@@ -196,12 +249,21 @@ def host_of(url: str) -> str:
             return host
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def registered_domain(host: str) -> str:
-    """The registered domain of a normalised *host*: two labels, three under a second-level suffix."""
+    """The registered domain of a normalised *host*: its public suffix and one label more.
+
+    ``news.example.co.uk`` → ``example.co.uk``, ``www.saude.gov.br`` → ``saude.gov.br``. An IP address is returned
+    whole — it has no suffix, and its last two numbers name nothing —, and so is a host that is itself a suffix.
+    """
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return host
     labels = host.split(".")
-    if len(labels) >= 3 and ".".join(labels[-2:]) in SECOND_LEVEL_SUFFIXES:
-        return ".".join(labels[-3:])
-    return ".".join(labels[-2:])
+    return ".".join(labels[-(_public_suffix_labels(labels) + 1) :])
 
 
 #: Hosts that redirect to a platform outlet named in the path: ``open.substack.com/pub/<name>/…`` is

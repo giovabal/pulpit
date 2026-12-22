@@ -791,8 +791,8 @@ def _strategy_value(inst: Any, opts: Any, facts: RunFacts) -> str:
     elif fit.get("groups_not_cohesive"):
         parts.append(
             f"{format_value(fit['groups_not_cohesive'])} of its {format_value(fit.get('groups_compared'))} groups of "
-            "two channels or more hold no more ties inside than their degrees give (cohesion ≤ 1 in the community "
-            "table): not communities"
+            "two channels or more hold no more ties inside than their degrees give, on the undirected ties of the graph "
+            "fitted (the community table's cohesion is read on directed ties and may differ): not communities"
         )
     for name in fit.get("inputs_left_out") or []:
         parts.append(f"{name} left out of the inputs: not a partition into communities here")

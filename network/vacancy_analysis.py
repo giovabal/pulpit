@@ -67,7 +67,7 @@ TEMPORAL_DISCOUNT_DAYS = 30.0
 NEIGHBOUR_SET_IN_WEIGHT = 0.5
 NEIGHBOUR_SET_OUT_WEIGHT = 0.5
 # Fewest channels with enough words of their own in the after-window the Writing style score is computed against:
-# the z-scores of the profiles are taken over them, and the score's p-value is its rank among them.
+# the z-scores of the profiles are taken over them, and a candidate's Style rank is its place among them.
 STYLE_MIN_COMPARED = 10
 # When the data are enough for a vacancy analysis (data_check). Set on a real corpus by planting perfect successors —
 # a channel's own activity after a cut date given to a new channel — and finding where the scores recover them
@@ -141,8 +141,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=STYLE_MIN_COMPARED,
         scope="vacancy",
         affects="STYLE needs at least this many channels with enough words of their own after the closure: the "
-        "profiles are z-scored over them and the vacancy's own text, and a candidate's p-value is the share of them that write at least as "
-        "much like the vacancy (so it cannot go below one over this number).",
+        "profiles are z-scored over them and the vacancy's own text, and a candidate's Style rank is its place among "
+        "them (a place, and no p- or q-value).",
         source=f"{_SOURCE}: STYLE_MIN_COMPARED",
     ),
     FixedParameter(
@@ -401,7 +401,7 @@ def candidate_family(vacancy_pk: int, closure_dt: datetime.datetime, after_end: 
 
     It is the family every q-value of the vacancy is adjusted over. The candidates themselves are the channels
     its orphans forwarded *most*, cut at a cap: a list picked by the overlap the amplifier test then tests.
-    Adjusted over that list alone, at least one candidate came out "significant" for 13–38% of vacancies whose
+    Adjusted over that list alone, at least one candidate came out "significant" for 13–61% of vacancies whose
     channels forwarded at random; over the whole family, the channels left out counting as tests at p = 1,
     for about 1%.
     """

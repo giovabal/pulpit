@@ -3,9 +3,9 @@
 
 Backs docs/vacancy-analysis.md § Statistical calibration: the candidates of a vacancy are the channels its
 orphaned amplifiers forwarded most, cut at a cap — a list picked by the overlap the amplifier test tests.
-Corrected over that list alone, at least one candidate read q < 0.05 for 13–38% of vacancies under the test's
+Corrected over that list alone, at least one candidate read q < 0.05 for 13–61% of vacancies under the test's
 own null; over every channel that could have been a candidate, as Pulpit does, for about 1%. Taking the cap
-away is not enough: over every channel forwarded by at least one orphan it is still 3–28%.
+away is not enough: over every channel forwarded by at least one orphan it is still 2–28%.
 
 Under the null every channel's set of amplifiers is a uniform draw from the active channels, of a size with a
 heavy tail as in a citation network; the p-value and the correction are the analysis' own functions.

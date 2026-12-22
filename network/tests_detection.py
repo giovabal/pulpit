@@ -932,6 +932,26 @@ class TemporalStartTests(TestCase):
                 again, _, _ = community.detect_leiden_temporal(periods, "vaporwave", 0.5, omega)
                 self.assertEqual(again, per_period)
 
+    def test_without_coupling_a_community_keeps_its_id_where_it_continues(self) -> None:
+        # The same three groups in every period. At interslice=0 the identity links weigh nothing and the joint
+        # quality cannot tell one labelling across the periods from another: the ids are carried by largest
+        # overlap all the same, from whichever start the fit is kept.
+        periods = {year: self._period(["abcd", "efgh", "ijk"], [("d", "e"), ("h", "i")]) for year in (2020, 2021, 2022)}
+        for starts in (community.TEMPORAL_STARTS, ("singletons",)):
+            with (
+                self.subTest(starts=starts),
+                mock.patch.object(community, "LEIDEN_RUNS", 6),
+                mock.patch.object(community, "TEMPORAL_STARTS", starts),
+            ):
+                fit: dict = {}
+                per_period, _plurality, _palette = community.detect_leiden_temporal(
+                    periods, "vaporwave", 0.5, 0.0, diagnostics_out=fit
+                )
+                self.assertEqual(per_period[2020], per_period[2021])
+                self.assertEqual(per_period[2021], per_period[2022])
+                self.assertEqual(len(set(per_period[2020].values())), 3)
+                self.assertEqual(fit["stability"], 1.0)
+
     def test_each_start_alone_gives_a_partition_of_every_period(self) -> None:
         periods = {
             2020: self._period(["abcd", "efgh"], [("d", "e")]),

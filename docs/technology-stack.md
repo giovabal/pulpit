@@ -60,6 +60,8 @@ Pulpit runs on Python 3.12, 3.13 or 3.14, on Linux, macOS and Windows. `setup.sh
 
 NumPy has no upper version bound on purpose: a virtual environment that borrows the system's packages must keep the NumPy that graph-tool was compiled against.
 
+One data file comes with the code: `network/public_suffix_list.dat`, a copy of Mozilla's [Public Suffix List](https://publicsuffix.org/) under its own licence (Mozilla Public License 2.0), read to tell a web site from the suffix it is registered under ([Outbound links](outbound-links.md#what-counts-as-a-link)). Nothing is fetched at run time.
+
 ### graph-tool (optional)
 
 graph-tool is needed only for the [stochastic block model](community-detection.md#stochastic-block-model) and the [assortative SBM](community-detection.md#assortative-sbm). Without it, asking for either fails with a clear message, and everything else works.

@@ -101,10 +101,10 @@ SPRINGRANK_ALPHA = 0.01
 SPRINGRANK_MAX_NULLS = 100
 # The ranking the channels are listed by, written to the channel table and read by rank consistency.
 RANKING = "SpringRank"
-# Above this many ranked nodes the permutation count is cut (dense N×N null draws) to
-# max(LARGE_N_MIN_PERMUTATIONS, permutations // LARGE_N_PERMUTATION_DIVISOR).
+# Above this many ranked nodes the permutation count is cut (dense N×N null draws): see ``null_networks``.
 LARGE_N = 3000
 LARGE_N_PERMUTATION_DIVISOR = 10
+# The fewest null networks a p-value below 0.05 can come from: the add-one p cannot go below 1/(K + 1).
 LARGE_N_MIN_PERMUTATIONS = 20
 # Probability that the orientation-shuffled null swaps a dyad's two counts (a fair coin).
 NULL_FLIP_PROBABILITY = 0.5
@@ -224,7 +224,9 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         name="Large-network minimum permutations",
         value=LARGE_N_MIN_PERMUTATIONS,
         scope="dominance",
-        affects="Above the large-network threshold the hierarchy tests still run at least this many permutations.",
+        affects="Above the large-network threshold the hierarchy tests still run at least this many permutations, "
+        "and never more than --dominance-permutations asks for: 0 skips the tests on a network of any size.",
+        note="With fewer null networks the add-one p-value, at least 1/(K + 1), cannot go below 0.05.",
         source=f"{_SOURCE}: LARGE_N_MIN_PERMUTATIONS",
     ),
     FixedParameter(
@@ -354,6 +356,18 @@ def springrank(wins: np.ndarray, *, alpha: float = SPRINGRANK_ALPHA) -> tuple[np
     diff = s[:, None] - s[None, :] - 1.0
     energy = 0.5 * float((wins * diff * diff).sum()) / total
     return s, energy
+
+
+def null_networks(permutations: int, ranked: int) -> int:
+    """How many null networks the hierarchy tests draw for ``ranked`` channels when ``permutations`` are asked.
+
+    The number asked, up to :data:`LARGE_N` ranked channels. Above it a tenth of it, each draw being a dense
+    N×N matrix, but no fewer than :data:`LARGE_N_MIN_PERMUTATIONS` — and never more than asked, so that ``0``
+    skips the tests on a network of any size.
+    """
+    if ranked <= LARGE_N:
+        return permutations
+    return min(permutations, max(LARGE_N_MIN_PERMUTATIONS, permutations // LARGE_N_PERMUTATION_DIVISOR))
 
 
 def _null_wins(wins: np.ndarray, iu: tuple[np.ndarray, np.ndarray], rng: np.random.Generator) -> np.ndarray:
@@ -546,9 +560,7 @@ def compute_dominance(
 
     # Shared orientation-shuffled null for the three whole-network tests.
     rng = np.random.default_rng(seed)
-    effective = (
-        permutations if n <= LARGE_N else max(LARGE_N_MIN_PERMUTATIONS, permutations // LARGE_N_PERMUTATION_DIVISOR)
-    )
+    effective = null_networks(permutations, n)
     iu = np.triu_indices(n, 1)
     n_upper = (wins + wins.T)[iu]
     # Rank consistency is read on the SpringRank ranking, in the data and in each null network alike.

@@ -104,15 +104,31 @@ class ImageCopyGraphTests(TestCase):
         _picture(forward, 77)
         self.copy = Message.objects.create(telegram_id=3, channel=self.copier, date=_day(2), message="our club")
         _picture(self.copy, 78)
-        ImageFingerprint.objects.create(telegram_id=77, phash=0b1111, dhash=0, width=10, height=10, file_name="a")
-        ImageFingerprint.objects.create(telegram_id=78, phash=0b0111, dhash=0, width=10, height=10, file_name="b")
+        # Two fingerprints as a picture gives them, 31 bits set, one bit apart on each side: a distance of 2.
+        self.phash = (1 << 31) - 1
+        near = (self.phash & ~1) | (1 << 40)
+        ImageFingerprint.objects.create(telegram_id=77, phash=self.phash, dhash=0, width=10, height=10, file_name="a")
+        ImageFingerprint.objects.create(telegram_id=78, phash=near, dhash=0, width=10, height=10, file_name="b")
 
     def test_detection_skips_forwards_and_matches_the_hash(self) -> None:
         detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
         (link,) = detection["links"]
-        self.assertEqual((link.copy_id, link.origin_id, link.distance), (self.copy.pk, self.posted.pk, 1))
+        self.assertEqual((link.copy_id, link.origin_id, link.distance), (self.copy.pk, self.posted.pk, 2))
         self.assertEqual(detection["image_posts"], {self.origin.pk: 1, self.copier.pk: 1})
         self.assertEqual(detection["copied_posts"], {self.copier.pk: 1})
+
+    def test_a_hash_without_its_31_bits_is_not_a_fingerprint(self) -> None:
+        # Images of bands were hashed on the few frequencies above the median until 0.32, and two of them lay a
+        # bit or two apart without showing the same thing. Such rows may still be stored: they are not read.
+        ImageFingerprint.objects.filter(telegram_id=77).update(phash=0b1111)
+        ImageFingerprint.objects.filter(telegram_id=78).update(phash=0b0111)
+        detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
+        self.assertEqual(detection["links"], [])
+        self.assertEqual(detection["hashed"], 0)
+        # The same photo still matches, by its id.
+        _picture(Message.objects.create(telegram_id=4, channel=self.copier, date=_day(3), message="again"), 77)
+        detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
+        self.assertEqual([link.distance for link in detection["links"]], [0])
 
     def test_off_by_default(self) -> None:
         graph, _, edge_list, _ = build_graph()
@@ -143,7 +159,7 @@ class ImageCopyGraphTests(TestCase):
             with open(Path(tmp) / "edges.csv", newline="", encoding="utf-8") as fh:
                 edges = list(csv.DictReader(fh))
         self.assertEqual(
-            [(r["copy_message_id"], r["distance"], r["self_copy"]) for r in rows], [(str(self.copy.pk), "1", "0")]
+            [(r["copy_message_id"], r["distance"], r["self_copy"]) for r in rows], [(str(self.copy.pk), "2", "0")]
         )
         self.assertEqual(edges[0]["weight_image_copies"], "1.0")
 
@@ -189,6 +205,13 @@ class LinkExtractionTests(TestCase):
             "https://www.YouTube.com/watch?v=1": "youtube.com",
             "https://m.facebook.com/x": "facebook.com",
             "http://news.bbc.co.uk/a": "bbc.co.uk",
+            # The public suffix and one label more: two ministries under one suffix are two sites.
+            "https://www.health.example-ministry.gov.br/a": "example-ministry.gov.br",
+            "https://portal.example.gov.ua/": "example.gov.ua",
+            "https://a.example.edu.au/": "example.edu.au",
+            "https://shop.example.com.ru/": "example.com.ru",
+            # An IP address has no suffix: it is a site whole, not its last two numbers.
+            "http://192.0.2.17:8080/admin": "192.0.2.17",
             "https://joe.substack.com/p/x": "joe.substack.com",
             "https://open.substack.com/pub/joe/p/x?r=1": "joe.substack.com",
             "https://open.substack.com/": "open.substack.com",
@@ -215,6 +238,37 @@ class LinkExtractionTests(TestCase):
                 self.assertEqual(site_of(url), site)
         self.assertEqual(platform_of("joe.substack.com"), "substack.com")
         self.assertEqual(platform_of("substack.com"), "")
+
+    def test_registered_domain_follows_the_public_suffix_list(self) -> None:
+        from network.links import EXTRA_PUBLIC_SUFFIXES, public_suffixes, registered_domain
+
+        rules = public_suffixes()
+        self.assertTrue(rules.version)
+        self.assertIn("co.uk", rules.exact)
+        self.assertLessEqual(EXTRA_PUBLIC_SUFFIXES, rules.exact)
+        # The list's private section is not read: a hosting platform is no suffix here (PLATFORM_HOSTS names them).
+        self.assertNotIn("blogspot.com", rules.exact)
+        cases = {
+            "example.com": "example.com",
+            "a.b.example.com": "example.com",
+            # No rule for the last label: the last label alone is the suffix.
+            "a.example.invalid-tld": "example.invalid-tld",
+            # A wildcard rule (*.ck): every label under it is a suffix…
+            "a.b.example.ck": "b.example.ck",
+            # … but for its exceptions (!www.ck), which are registered names.
+            "shop.www.ck": "www.ck",
+            "a.b.city.kobe.jp": "city.kobe.jp",
+            "a.b.c.kobe.jp": "b.c.kobe.jp",
+            # A suffix of three labels.
+            "www.example.pvt.k12.ma.us": "example.pvt.k12.ma.us",
+            # An internationalised suffix, as host_of writes it.
+            "www.xn--e1afmkfd.xn--p1ai": "xn--e1afmkfd.xn--p1ai",
+            # A host that is itself a suffix has no label to add.
+            "gov.br": "gov.br",
+        }
+        for host, domain in cases.items():
+            with self.subTest(host=host):
+                self.assertEqual(registered_domain(host), domain)
 
     def test_a_site_counts_once_per_message_from_every_source(self) -> None:
         sites = message_sites(

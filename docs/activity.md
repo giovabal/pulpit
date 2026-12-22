@@ -27,7 +27,6 @@ Every figure counts messages that still exist on Telegram, inside the periods in
 | **Concentration of views** | The part of the month's views held by the most viewed tenth of the channels: whether attention is carried by a few channels or spread. Given only for the months with at least ten channels with views; with fewer, one channel is already a tenth of them or more. |
 | **Reactions** | Reactions to the month's messages. For the whole network the chart stacks the eight most used emoji; split by label, it counts every reaction. |
 | **Reactions per 1,000 views** | How often a view turns into a reaction, on own posts only (forwards left out). **All own posts** takes them together; the **median of active channels** counts each channel once. An album is one post: Telegram puts its reactions on one message and views on all of them. Empty before January 2022, when Telegram had no reactions. |
-
 | **Shares per 1,000 views** | How often a view turns into a share, on own posts only. A share is Telegram's own count of how many times a post was forwarded: to channels, groups and private chats alike, monitored or not. It is the one figure here that reaches beyond the monitored channels, where *Forwards* counts only what they forward themselves. **All own posts** together, and the **median of active channels**; an album is one post. |
 
 **Read the latest months with care.** Posts keep gaining views for months, so the latest months of the views charts read low. Reactions come faster than views, so the latest months of the reaction rate read high. Shares, like views, keep growing after a post is published.
@@ -65,7 +64,7 @@ The export's totals table, and the home page's cards, by label:
 
 - **Channels** and **Subscribers** — a channel counts under the label it holds today. Subscribers are a sum of the channels' counts: a person following two channels counts twice.
 - **Messages**, **Media** (pictures, videos, audio, stickers, other), **Views** — a message counts under the label of its day.
-- **Replies** and **Commenters** — the comments stored under those messages, and the distinct accounts writing them, without bots and bulk posters. An account commenting under several labels counts in each, so this column does not add up.
+- **Replies** and **Commenters** — the comments stored under those messages, all of them, and the distinct accounts writing them, without bots and bulk posters: the replies of the accounts left out of the second are still in the first, so one divided by the other is not the Audience page's replies per commenter. An account commenting under several labels counts in each, so this column does not add up.
 - **Forwards** and **Mentions** — *inside* names another channel of the scope, *self* the channel itself, *outside* a stored channel that is not in the scope.
 
 ---

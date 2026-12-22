@@ -8,7 +8,7 @@ Analysts record events in **Manage → Events**: a date, a subject, a type and, 
 
 ## The weekly series
 
-Weeks run Monday to Sunday in local calendar days (`TIME_ZONE`), the convention of every date filter in Pulpit; the event's own week counts as *after*. The series cover the export's scope — the observed channels of the full-range graph, inside their in-target periods and the date window:
+Weeks run Monday to Sunday in local calendar days (`TIME_ZONE`), the convention of every date filter in Pulpit; the event's own week counts as *after*. The first and the last week of the data are counted like any other, though the first message and the last one seldom fall on a week's edge: a crawl or an `--enddate` that stops mid-week leaves the last week short, and for an event whose window reaches the end of the data that low last point weighs on the slope. The series cover the export's scope — the observed channels of the full-range graph, inside their in-target periods and the date window:
 
 | Metric | What it counts | Modelled as |
 | :-- | :-- | :-- |
@@ -16,7 +16,7 @@ Weeks run Monday to Sunday in local calendar days (`TIME_ZONE`), the convention 
 | Forwards posted | messages with a forward header | log(1 + count) |
 | Active channels | channels posting that week | log(1 + count) |
 | New channels | channels posting their first in-scope message | log(1 + count) |
-| In-scope citations | forwards (and, with `--mentions`, `t.me/` links and @handles) between observed channels — the events the citation graph is built from | log(1 + count) |
+| In-scope citations | forwards (and, with `--mentions`, `t.me/` links and @handles) between observed channels — the events the citation graph is built from, less the text and image copies (`--near-copy-edges`, `--image-copy-edges`), which the graph counts when they are on and these series do not | log(1 + count) |
 | Imported share | forwards whose source is outside the scope, among the forwards of another channel's posts (a channel re-posting itself counts on neither side) | share |
 | Citation concentration | Herfindahl index of the week's citations over the cited channels (1 = every citation to one channel) | share |
 | Cross-label share (one per partition label group) | citations whose citing and cited channels hold different labels in the group at that date — e.g. the cross-border share for a Nation group | share |

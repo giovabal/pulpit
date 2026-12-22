@@ -114,7 +114,7 @@ The mean reciprocal directed shortest-path length over all ordered pairs of chan
 
 ### Algebraic connectivity (Fiedler value)
 
-The second-smallest eigenvalue λ₂ of the graph Laplacian — the *Fiedler value* (Fiedler 1973) — of the **largest connected component** of the undirected W+Wᵀ projection, on its tie weights. Over a whole graph λ₂ is 0 exactly when the graph is disconnected, which a network with one channel without a tie already is; taken on the largest component it is always positive, and says how firmly that component holds together (the table marks the row † when the component is not the whole network). Larger values indicate stronger cohesion. Being weighted, the value depends on `--edge-weight-strategy` and is comparable only between networks weighted the same way. Approximated using the trace-minimization algorithm (`tracemin_pcg`).
+The second-smallest eigenvalue λ₂ of the graph Laplacian — the *Fiedler value* (Fiedler 1973) — of the **largest connected component** of the undirected W+Wᵀ projection, on its tie weights. Over a whole graph λ₂ is 0 exactly when the graph is disconnected, which a network with one channel without a tie already is; taken on the largest component it is always positive, and says how firmly that component holds together (the table marks the row † when the component is not the whole network). Larger values indicate stronger cohesion. The weights are the graph's rescaled ones — every tie divided by the heaviest tie of that graph and multiplied by 10 — and λ₂ grows in proportion to them. The value therefore depends on `--edge-weight-strategy` and on the graph's own heaviest tie: it compares two networks, or two periods of a timeline, only when they are weighted the same way and their heaviest ties are alike (under `NONE` every tie weighs 10, and the value is ten times that of the unweighted graph). Approximated using the trace-minimization algorithm (`tracemin_pcg`).
 
 Two fundamental properties make λ₂ particularly meaningful:
 - **Cheeger inequality:** λ₂/2 ≤ edge expansion ≤ √(2·d_max·λ₂), d_max the largest weighted degree — it lower-bounds the edge expansion, hence the weight of the cheapest cut (the form λ₂/2 ≤ h ≤ √(2λ₂) is that of the *normalised* Laplacian)
@@ -122,7 +122,7 @@ Two fundamental properties make λ₂ particularly meaningful:
 
 **In practice:** algebraic connectivity answers *how robustly cohesive is this network?* A value near 0 means the network is on the verge of fragmentation. Unlike component counts (which detect existing disconnection), λ₂ detects *imminent* fragmentation of the main component — it can be in one piece yet close to breaking apart.
 
-**Example.** Before a platform content-moderation wave: Fiedler value = 0.14. After: 0.03. The network is now one targeted removal away from splitting into disconnected fragments.
+**Example.** Before a platform content-moderation wave: Fiedler value = 0.14. After: 0.03, on a network whose heaviest tie weighs what it did before (under the default strategy it is usually a full share, 1.0, in both). The network is now one targeted removal away from splitting into disconnected fragments.
 
 ### Degree CV (in-degree and out-degree coefficient of variation)
 
@@ -215,9 +215,9 @@ The fraction of all messages across in-target channels that are original, meanin
 
 ### Amplification ratio
 
-The total number of forwards received by in-target channels, divided by the total number of messages published by those channels. Measures how many times, on average, each published message gets re-shared somewhere else in the network.
+The share of the network's messages that forward another channel of the network: the forwards the graph's channels made of one another (a channel's forwards of itself left out), divided by all the messages they published. It runs from 0 to 1, and it cannot pass 1 − content originality, which counts every forward: the difference between the two is what the network forwards from outside it, and what a channel forwards of its own.
 
-**In practice:** amplification ratio is the network's overall virality rate. A value above 1.0 means the network produces more redistribution events than original publications.
+**In practice:** the amplification ratio says how much of the network's output is its own content going round. Above 0.5, the network forwards its own channels more often than it publishes anything else. It is not the mean of the per-channel [amplification factors](network-measures.md#amplification-factor): those divide the forwards a channel receives by its own posts, and can pass 1.
 
 ---
 
@@ -241,7 +241,7 @@ The rows sit in the *Homophily* group of the whole-network table; their *vs labe
 
 ### Per label (network table, *Homophily by label group* section)
 
-- **Inbreeding homophily** IH = (H − w) / (1 − w) (Coleman 1958; Currarini, Jackson & Pin 2009), for the label's **sent** ties ("citing": the share of its citations of labelled channels that stay inside) and its **received** ties ("cited"). The baseline w = (n − 1)/(N − 1) is the share of partners inside the label when they are chosen regardless of label. 0 = no preference beyond its size, 1 = cites only its own label, negative = avoids it. Undefined for a one-channel label.
+- **Inbreeding homophily** IH = (H − w) / (1 − w) (Coleman 1958; Currarini, Jackson & Pin 2009), for the label's **sent** ties ("citing": the share of its citations of labelled channels that stay inside) and its **received** ties ("cited"). The baseline w = (n − 1)/(N − 1) is the share of partners inside the label when they are chosen regardless of label. 0 = no preference beyond its size, 1 = cites only its own label, negative = avoids it. The same formula serves on both sides of zero, as in Currarini, Jackson & Pin (Coleman's own index divides by w below zero, so that a label never citing itself reads −1): the lowest value is −w / (1 − w), so a small label that never cites itself reads just under 0, and negative values compare only between labels of similar size. Undefined for a one-channel label.
 - **Net-exporter index** (cross-label ties received − given) / (received + given): positive = channels of other labels cite this one more than it cites them — the label exports its content.
 - **Out-of-scope share**: the share of the label's citations that go to channels holding no label in the group, or to out-of-target channels. Out-of-target sources are in the graph only with dead leaves drawn (`--draw-dead-leaves`) or the environment admitted (`--environment-depth`); without them the share counts only in-target channels unlabelled in the group, often none.
 
@@ -314,7 +314,7 @@ A whole-network statistic on its own says little: sparse citation graphs have lo
 | :-- | :-- | :-- |
 | **vs configuration** | every channel's in/out-degree and its own tie weights (Maslov–Sneppen rewiring; each channel's weights go back onto its new ties in the order of its targets' in-degree) | structure beyond the degree sequence |
 | **vs reciprocal** | the same, plus every channel's mutual and one-way ties (Squartini & Garlaschelli 2011) and how far a heavy mutual tie is answered by a heavy one: the random networks of the [modularity test](#modularity-significance) | structure beyond the degrees *and* mutual citation — e.g. clustering that reciprocity alone does not explain |
-| **vs random digraph** | only the number of channels and ties: ties placed uniformly, each from an observed channel (dead leaves never cite) | the baseline of the degree statistics the two rewirings hold fixed |
+| **vs random digraph** | only the number of channels and ties: ties placed uniformly, each from an observed channel (dead leaves never cite), the observed tie weights shuffled onto them and self-citations left where they are | the baseline of the degree statistics the two rewirings hold fixed |
 
 Tested: reciprocity and average clustering (`PATHS`), transitivity and the in/out-degree CV (`COHESION`), the largest WCC and SCC fractions (`COMPONENTS`), the four degree assortativities (`DEGCORRELATION`), and the centralisation of PageRank, HITS and in/out-degree centrality (`CENTRALIZATION`, for the measures selected). A statistic a baseline holds fixed by construction — the degree CV and degree centralisation under both rewirings, reciprocity under the reciprocal null — shows *held fixed*, not a p of 1. Path lengths, efficiency and algebraic connectivity stay descriptive: they are expensive on every random graph and are shape descriptors rather than claims. The observed values are recomputed with the very functions applied to the random graphs. The whole group takes about a minute on a graph of five thousand ties, plus each timeline year.
 
@@ -344,7 +344,7 @@ Beyond the whole-network level, community statistics appear in `community_table.
 
 ### Modularity (per strategy)
 
-Modularity measures the quality of a community partition — the fraction of edges that fall within communities minus the fraction that would fall within them in a random graph with the same degree sequence. A "0.3 or above" rule of thumb circulates, but it is not evidence on its own: sparse, tree-like networks — hub-and-spoke citation graphs above all — reach high modularity even when random (Guimerà, Sales-Pardo & Amaral 2004). Read it with the significance columns below.
+Modularity measures the quality of a community partition — the share of the tie weight that falls within communities minus the share that would fall within them in a random graph where every channel keeps its strength. It is read on what the strategy optimised: the undirected W+Wᵀ projection for `LEIDEN`, `LEIDEN_CPM`, `LEIDEN_TEMPORAL`, `LOUVAIN`, `KCORE`, the assortative SBM and the consensus; the directed graph, with out- and in-strengths in the expectation, for `LEIDEN_DIRECTED`, the SBM and the label groups. And it is read on the graph the detection ran on — the [backbone](community-detection.md#detection-on-a-noise-filtered-backbone) when one is set —, a label group always on the full graph. A "0.3 or above" rule of thumb circulates, but it is not evidence on its own: sparse, tree-like networks — hub-and-spoke citation graphs above all — reach high modularity even when random (Guimerà, Sales-Pardo & Amaral 2004). Read it with the significance columns below.
 
 #### Modularity significance
 
@@ -396,7 +396,7 @@ The other strategies get no test: CPM, the SBM family, K-core, the consensus par
 
 Some partitions leave channels without a community. A label-group partition, for example, has no label for dead leaves, environment channels or channels never labelled in that group. When that happens, each channel left out counts as a community of its own, which is the standard convention. It keeps its degree in the random-graph baseline, and its edges count as edges between communities. The rule is the same for the directed and the undirected modularity. The table's per-community contributions list only the real communities, so when some channels are left out the contributions no longer add up exactly to the headline figure. The difference is the left-out channels' own terms, which are zero or negative unless a channel cites itself.
 
-**In practice:** if your Organization partition's modularity is close to that of Leiden, your manual categorisation captures most of the network's structural organization. If Leiden's modularity is substantially higher, there is structure your categorisation does not capture.
+**In practice:** compare a label group's modularity with that of `LEIDEN_DIRECTED`, which is read on the same directed graph (when no community backbone is set): the two are then the same quantity. If they are close, your manual categorisation captures most of the network's structural organization; if `LEIDEN_DIRECTED`'s is substantially higher, there is structure your categorisation does not capture. `LEIDEN`'s figure is read on the undirected projection, where the same partition scores differently, so its distance from a label group's is not all structure.
 
 ### Inter-community edge ratio (per strategy)
 
@@ -414,7 +414,7 @@ where E = external ties (to non-members) and I = internal ties (between members)
 
 **Reference:** Krackhardt, D. & Stern, R.N. (1988) "Informal networks and organizational crises: An experimental simulation." *Social Psychology Quarterly* 51(2):123–140. [doi:10.2307/2786835](https://doi.org/10.2307/2786835)
 
-**In practice:** E-I index directly captures the cohesion-versus-competition distinction at the community level. A community with E-I ≈ −1 is self-referential; a community with E-I ≈ +1 is outward-facing. The mean E-I across all communities, each weighted by its ties (so the figure is Σ(E − I) / Σ(E + I)), summarises the overall balance.
+**In practice:** E-I index directly captures the cohesion-versus-competition distinction at the community level. A community with E-I ≈ −1 is self-referential; a community with E-I ≈ +1 is outward-facing. The mean E-I across all communities, each weighted by its ties (so the figure is Σ(E − I) / Σ(E + I)), summarises the overall balance. A tie between two communities is external to both and counts twice in that sum, a tie inside one once: with X ties between communities and I inside them the figure is (2X − I) / (2X + I), above Krackhardt and Stern's index for the whole network, (X − I) / (X + I). A network with as many ties inside its communities as between them reads +0.33, not 0.
 
 **Label groups.** For a label-group partition this E-I counts every tie to a channel without a label in the group — including dead leaves and out-of-target sources — as external, and it is not corrected for the label's size. For "how inward-looking is this nation?", read the [HOMOPHILY](#homophily) statistics instead: labelled ties only, the size discounted, a permutation test attached.
 

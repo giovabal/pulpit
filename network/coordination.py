@@ -24,6 +24,13 @@ fwd_from_channel_post)``; rows missing the post id fall back to
 carrying neither are skipped. Per channel and origin only the *earliest*
 forward counts — re-shares of the same origin by the same channel are not
 extra events.
+
+An album is one post. Telegram stores it as one message per picture or video,
+each with a post id of its own, and a forward of the album as as many forwards
+kept together in one album of the forwarding channel. The origin posts a
+channel forwarded in one album are therefore one origin (``ALBUM_RULE``):
+counted message by message, two channels forwarding the same album of three
+pictures once met a repetition threshold of three shared origins.
 """
 
 import datetime
@@ -46,6 +53,11 @@ DEFAULT_MIN_EVENTS = 3
 # these forward-header fields that is set (the original post id, else the original timestamp); a
 # forward carrying neither is skipped. Shared with the vacancy analysis' content-continuity score.
 ORIGIN_IDENTITY_FIELDS: tuple[str, ...] = ("fwd_from_channel_post", "fwd_from_date")
+# What makes one origin of an album (``compute_coordination``).
+ALBUM_RULE = (
+    "the origin posts of one channel that a forwarding channel carries in one album of its own are one origin, "
+    "for every channel that forwarded any of them; a channel's forward of it is its earliest forward of any of them"
+)
 # Decimal places of the reported coordinated-forward share (``coordination_ratio``).
 RATIO_DECIMALS = 4
 
@@ -63,6 +75,16 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "the first of these fields that is set (post id, else original timestamp); forwards with neither "
         "are skipped, and per channel and origin only the earliest forward counts.",
         source=f"{_SOURCE}: ORIGIN_IDENTITY_FIELDS",
+    ),
+    FixedParameter(
+        name="Albums",
+        value=ALBUM_RULE,
+        scope="coordination",
+        affects="An album forwarded whole is one shared origin, not one for each of its pictures: it counts once "
+        "toward the minimum of shared origins, in the weight of a tie and in a channel's forwarded origins.",
+        source=f"{_SOURCE}: ALBUM_RULE",
+        note="Telegram keeps the forwards of an album in one album of the forwarding channel (Message.grouped_id); "
+        "the album of the origin channel is not always stored, the forwards are.",
     ),
     FixedParameter(
         name="Coordinated-forward share decimals",
@@ -146,8 +168,12 @@ def compute_coordination(
     window_seconds: int = DEFAULT_WINDOW_SECONDS,
     min_events: int = DEFAULT_MIN_EVENTS,
     environment_depth: int | None = None,
+    albums: bool = True,
 ) -> CoordinationResult:
     """Build the co-forwarding coordination network over ``channel_ids``.
+
+    ``albums=False`` reads every picture of an album as an origin of its own, as until 0.32: it is there for
+    ``validation/coordination_albums.py`` to count what the album rule changes, and no analysis asks for it.
 
     Queries the same message universe as the citation graph: alive messages,
     inside the export window, period-aware via ``channel_cutoff_q()`` (a
@@ -176,21 +202,47 @@ def compute_coordination(
     rows = (
         Message.objects.alive()
         .filter(fwd_q)
-        .values("channel_id", "forwarded_from_id", *ORIGIN_IDENTITY_FIELDS, "date")
+        .values("channel_id", "forwarded_from_id", *ORIGIN_IDENTITY_FIELDS, "date", "grouped_id")
         .iterator()
     )
 
-    # origin key -> {channel_id: earliest forward time}
-    first_forward: dict[tuple, dict[int, datetime.datetime]] = {}
+    # origin post -> {channel_id: earliest forward time}
+    forwards_of_post: dict[tuple, dict[int, datetime.datetime]] = {}
+    # The posts of one album, joined (ALBUM_RULE): each post points to another post of its album, or to itself.
+    album_of: dict[tuple, tuple] = {}
+    # (forwarding channel, its album, origin channel) -> the first origin post read of that album.
+    album_first: dict[tuple[int, int, int], tuple] = {}
+
+    def origin_of(post: tuple) -> tuple:
+        """The post standing for ``post``'s album (itself when it is in none)."""
+        root = post
+        while album_of.get(root, root) != root:
+            root = album_of[root]
+        while album_of.get(post, post) != root:
+            album_of[post], post = root, album_of[post]
+        return root
+
     for row in rows:
         field = next((f for f in ORIGIN_IDENTITY_FIELDS if row[f] is not None), None)
         if field is None:
             continue  # origin message unidentifiable
-        origin_key = (row["forwarded_from_id"], field, row[field])
-        per_channel = first_forward.setdefault(origin_key, {})
+        post = (row["forwarded_from_id"], field, row[field])
+        if albums and row["grouped_id"] is not None:
+            first = album_first.setdefault((row["channel_id"], row["grouped_id"], row["forwarded_from_id"]), post)
+            album_of[origin_of(post)] = origin_of(first)
+        per_channel = forwards_of_post.setdefault(post, {})
         current = per_channel.get(row["channel_id"])
         if current is None or row["date"] < current:
             per_channel[row["channel_id"]] = row["date"]
+
+    # origin key -> {channel_id: earliest forward time}, an album's posts under one key.
+    first_forward: dict[tuple, dict[int, datetime.datetime]] = {}
+    for post, forwards in forwards_of_post.items():
+        per_channel = first_forward.setdefault(origin_of(post), {})
+        for channel_id, moment in forwards.items():
+            current = per_channel.get(channel_id)
+            if current is None or moment < current:
+                per_channel[channel_id] = moment
 
     window = datetime.timedelta(seconds=window_seconds)
     sorted_entries: dict[tuple, list[tuple[datetime.datetime, int]]] = {

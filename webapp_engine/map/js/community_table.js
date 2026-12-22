@@ -514,7 +514,7 @@ function _fitNote(fit) {
             fmtFixed(fit.modularity_fitted, 3) + " on the graph fitted). The shortest description divides the channels that cite from those that are cited.";
     } else if (fit.groups_not_cohesive) {
         text += " " + fmtInt(fit.groups_not_cohesive) + " of its " + fmtInt(fit.groups_compared) +
-            " groups of two channels or more hold no more ties inside than their degrees give (cohesion of 1 or less): not communities.";
+            " groups of two channels or more hold no more ties inside than their degrees give, on the undirected ties of the graph fitted (the Cohesion column, read on directed ties, may differ): not communities.";
     }
     return text;
 }

@@ -950,7 +950,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="After each optimisation the communities of consecutive periods are matched again by largest "
         "overlap (Kuhn–Munkres), which is the best labelling across the periods for the periods' partitions as "
         "they stand, and the optimiser runs again from there; repeated until the joint quality stops rising, at "
-        "most this many times.",
+        "most this many times. At interslice=0, where no labelling across the periods is better than another, the "
+        "re-linked one is reported: a community keeps its id where it continues.",
         source=f"{_SOURCE}: TEMPORAL_RELINK_ROUNDS",
         note="The optimiser moves channels and whole communities; re-attaching one period's part of a community to "
         "another community is neither. The quality never falls.",
@@ -2047,7 +2048,8 @@ def detect_leiden_temporal(
     so the fits remain independent of one another. Each optimisation is then **re-linked**: the communities of
     consecutive periods are matched again by largest overlap, which is the best labelling across the periods for
     the periods' partitions as they stand, and the optimiser runs again from there, until the quality stops
-    rising (:data:`TEMPORAL_RELINK_ROUNDS`).
+    rising (:data:`TEMPORAL_RELINK_ROUNDS`). Without coupling (ω = 0) the quality cannot tell one labelling
+    across the periods from another, and the re-linked one is kept: ids carried by largest overlap.
 
     A temporal partition answers two questions, and the fits are compared on each. **Within the periods**: is a
     channel's community in a period the one another fit would give it there? **Across the periods**: is that
@@ -2175,6 +2177,13 @@ def detect_leiden_temporal(
             if again_quality <= quality + TEMPORAL_START_TOLERANCE * max(1.0, abs(quality)):
                 break
             quality, membership = again_quality, again
+        if not coupling:
+            # Without coupling the identity links weigh nothing: every labelling of the periods' communities across
+            # the periods has the same quality, so re-linking gains nothing above and its labelling was dropped,
+            # leaving a community another id in every period. Carry the ids by largest overlap, at no cost: the
+            # periods' partitions stay as they are (the post-processing of Bazzi et al. 2016, §5.3.1, whose
+            # persistence the quality does not read without coupling).
+            membership = relinked(membership)
         return quality, membership
 
     def starting_partition(name: str, run: int) -> "list[int] | None":

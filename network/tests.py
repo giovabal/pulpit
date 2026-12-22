@@ -499,9 +499,22 @@ class DetectLeidenTemporalTests(TestCase):
                     groups.setdefault(cid, set()).add((year, node_id))
             return {frozenset(group) for group in groups.values()}
 
-        for gamma, omega in ((0.2, 0.1), (0.5, 1.0), (1.0, 0.0)):
+        def by_year(groups: set[frozenset]) -> dict[int, set[frozenset]]:
+            """Each year's partition by itself, whatever community of another year a group is joined with."""
+            years: dict[int, set[frozenset]] = {}
+            for group in groups:
+                for year in {year for year, _ in group}:
+                    years.setdefault(year, set()).add(frozenset(node for y, node in group if y == year))
+            return years
+
+        for gamma, omega in ((0.2, 0.1), (0.5, 1.0)):
             with self.subTest(gamma=gamma, omega=omega):
                 self.assertEqual(ours(gamma, omega), reference(gamma, omega))
+        # Without coupling the two agree on every year's partition. Which community of one year is which of the
+        # next is not in the quality any more: the library leaves it as the optimiser happened to, Pulpit carries
+        # the ids by largest overlap, so the years are compared one by one.
+        with self.subTest(gamma=1.0, omega=0.0):
+            self.assertEqual(by_year(ours(1.0, 0.0)), by_year(reference(1.0, 0.0)))
 
     @patch("network.community.palette_colors", return_value=["#ff0000", "#00ff00", "#0000ff"])
     def test_auto_resolution_is_each_slice_density(self, _mock: MagicMock) -> None:
@@ -4921,8 +4934,9 @@ class ComputeCoordinationTests(TestCase):
         self.t0 = datetime.datetime(2024, 5, 1, 12, 0, tzinfo=datetime.timezone.utc)
         self._tg = 5000
 
-    def _fwd(self, channel, origin_post, seconds, *, origin=None, fwd_date=None):
-        """One forward of ``origin_post`` (origin-message id) at t0 + ``seconds``."""
+    def _fwd(self, channel, origin_post, seconds, *, origin=None, fwd_date=None, album=None):
+        """One forward of ``origin_post`` (origin-message id) at t0 + ``seconds``, in the forwarding channel's
+        ``album`` when given."""
         self._tg += 1
         return Message.objects.create(
             telegram_id=self._tg,
@@ -4931,6 +4945,7 @@ class ComputeCoordinationTests(TestCase):
             fwd_from_channel_post=origin_post,
             fwd_from_date=fwd_date or (self.t0 - datetime.timedelta(days=1)),
             date=self.t0 + datetime.timedelta(seconds=seconds),
+            grouped_id=album,
         )
 
     def _compute(self, min_events: int = 3, ids=None):
@@ -4977,6 +4992,56 @@ class ComputeCoordinationTests(TestCase):
         self._fwd(self.b, 1, 100)
         result = self._compute(min_events=1)
         self.assertEqual(result.edges, [(str(self.a.pk), str(self.b.pk), 1)])
+
+    def test_an_album_forwarded_whole_is_one_shared_origin(self) -> None:
+        # One album of three pictures, forwarded once by A and once by B: three messages each, each with the id of
+        # its own origin post, kept in one album of the forwarding channel. One act, one shared origin.
+        for post in (11, 12, 13):
+            self._fwd(self.a, post, 0, album=7001)
+            self._fwd(self.b, post, 100, album=8001)
+        self.assertEqual(self._compute(min_events=3).edges, [])
+        once = self._compute(min_events=1)
+        self.assertEqual(once.edges, [(str(self.a.pk), str(self.b.pk), 1)])
+        self.assertEqual(once.origins_seen, 1)
+        self.assertAlmostEqual(once.node_scores[str(self.a.pk)]["ratio"], 1.0)
+
+    def test_three_albums_are_three_shared_origins(self) -> None:
+        for album, posts in enumerate(((11, 12, 13), (21, 22), (31, 32, 33, 34))):
+            for post in posts:
+                self._fwd(self.a, post, 0, album=7000 + album)
+                self._fwd(self.b, post, 100, album=8000 + album)
+        result = self._compute(min_events=3)
+        self.assertEqual(result.edges, [(str(self.a.pk), str(self.b.pk), 3)])
+        self.assertEqual(result.origins_seen, 3)
+
+    def test_one_picture_of_an_album_is_the_album(self) -> None:
+        # A forwards the album whole; B forwards one picture of it, and C another, as plain messages. That the three
+        # posts are one album is known from A's forward: B and C forwarded the same origin as A and as each other.
+        for post in (11, 12, 13):
+            self._fwd(self.a, post, 0, album=7001)
+        self._fwd(self.b, 12, 60)
+        self._fwd(self.c, 13, 120)
+        result = self._compute(min_events=1)
+        pairs = {(a, b): n for a, b, n in result.edges}
+        self.assertEqual(
+            pairs,
+            {
+                (str(self.a.pk), str(self.b.pk)): 1,
+                (str(self.a.pk), str(self.c.pk)): 1,
+                (str(self.b.pk), str(self.c.pk)): 1,
+            },
+        )
+        self.assertEqual(result.origins_seen, 1)
+
+    def test_albums_of_two_origin_channels_stay_apart(self) -> None:
+        # The same album id in a forwarding channel never joins posts of two origin channels.
+        other = make_channel(telegram_id=904, label=make_label("CoordOther", color="#445566"), title="Other")
+        self._fwd(self.a, 11, 0, album=7001)
+        self._fwd(self.a, 11, 0, album=7001, origin=other)
+        self._fwd(self.b, 11, 50)
+        self._fwd(self.b, 11, 50, origin=other)
+        result = self._compute(min_events=2)
+        self.assertEqual(result.edges, [(str(self.a.pk), str(self.b.pk), 2)])
 
     def test_self_forwards_are_ignored(self) -> None:
         self._fwd(self.origin, 1, 0, origin=self.origin)  # origin re-broadcasting itself
@@ -8837,6 +8902,22 @@ class ComputeDominanceTests(TestCase):
         self.assertIsNone(none["springrank_p"])
         self.assertIsNotNone(none["consistency"])
 
+    def test_null_networks_on_a_large_network(self) -> None:
+        from network import dominance
+
+        # Up to the threshold, the number asked.
+        self.assertEqual(dominance.null_networks(200, dominance.LARGE_N), 200)
+        # Above it a tenth, no fewer than the floor, and never more than asked: 0 still skips the tests.
+        large = dominance.LARGE_N + 1
+        self.assertEqual(dominance.null_networks(1000, large), 100)
+        self.assertEqual(dominance.null_networks(200, large), dominance.LARGE_N_MIN_PERMUTATIONS)
+        self.assertEqual(dominance.null_networks(10, large), 10)
+        self.assertEqual(dominance.null_networks(0, large), 0)
+        with patch.object(dominance, "LARGE_N", 2):
+            skipped = dominance.compute_dominance(*self._fixture(), permutations=0)["meta"]["hierarchy"]
+        self.assertEqual(skipped["permutations"], 0)
+        self.assertIsNone(skipped["springrank_p"])
+
     def test_layered_hierarchy_is_significant(self) -> None:
         from network.dominance import compute_dominance
 
@@ -9885,6 +9966,41 @@ class SpectralLayoutTests(TestCase):
         for axis in range(3):
             match = abs(np.corrcoef(shape[:, axis], whole[:, axis])[0, 1])
             self.assertAlmostEqual(match, 1.0, places=6, msg=f"axis {axis}")
+
+    def test_a_large_component_is_laid_out_the_same_every_time(self) -> None:
+        # From SPECTRAL_ITERATIVE_FROM channels the eigenvectors come from an iterative solver. Left to start
+        # from a random vector it gave the same network mirrored along one axis or another from one call to the
+        # next; whatever was solved in between changed which.
+        from network import layout
+
+        import numpy as np
+
+        def large(seed: int) -> nx.DiGraph:
+            rng = np.random.default_rng(seed)
+            size = layout.SPECTRAL_ITERATIVE_FROM + 40
+            graph = nx.DiGraph()
+            names = [f"n{i:03d}" for i in range(size)]
+            for i, name in enumerate(names):
+                graph.add_edge(name, names[(i + 1) % size], weight=1.0)
+            for _ in range(3 * size):
+                a, b = rng.choice(size, 2, replace=False)
+                graph.add_edge(names[a], names[b], weight=float(1 + rng.integers(5)))
+            return graph
+
+        graph = large(1)
+        first = layout.spectral_positions(graph)
+        layout.spectral_positions(large(2))  # another network solved in between, as another period would be
+        nodes = list(graph)
+        ours = np.array([first[node] for node in nodes])
+        again = layout.spectral_positions(graph)
+        np.testing.assert_array_equal(ours, np.array([again[node] for node in nodes]))
+        # The layout is networkx's own, each axis turned one way: the entry of largest magnitude is positive.
+        theirs = nx.spectral_layout(graph, weight="weight", scale=layout._EXTRA_LAYOUT_SCALE, dim=3)
+        theirs = np.array([theirs[node] for node in nodes])
+        for axis in range(3):
+            sign = 1.0 if np.allclose(ours[:, axis], theirs[:, axis], atol=1e-4) else -1.0
+            np.testing.assert_allclose(ours[:, axis], sign * theirs[:, axis], atol=1e-4)
+            self.assertGreater(ours[np.argmax(np.abs(ours[:, axis])), axis], 0)
 
     def test_tiny_graphs_are_placed_in_three_dimensions(self) -> None:
         from network import layout
