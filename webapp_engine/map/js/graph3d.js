@@ -113,6 +113,9 @@ var g_label_threshold = 5;
 var scene, camera, renderer, label_renderer, controls;
 var raycaster = new THREE.Raycaster();
 var pointer = new THREE.Vector2();
+var CLICK_MOVE_TOLERANCE = 5; // px the pointer may stray, button down, and still click
+var press_start = null; // where the button went down, null for touch
+var press_dragged = false; // the pointer strayed further than that since
 var sphere_geom = new THREE.SphereGeometry(1, 32, 20);
 // Unit cone pointing +Y (apex at +0.5, base at -0.5); scaled/oriented per edge.
 var cone_geom = new THREE.ConeGeometry(1, 1, 10);
@@ -215,6 +218,8 @@ function init_three() {
     controls.screenSpacePanning = false;
 
     window.addEventListener('resize', on_resize);
+    renderer.domElement.addEventListener('pointerdown', on_canvas_pointerdown);
+    renderer.domElement.addEventListener('pointermove', on_canvas_pointermove);
     renderer.domElement.addEventListener('click', on_canvas_click);
     renderer.domElement.addEventListener('mousemove', on_canvas_mousemove);
 
@@ -891,7 +896,23 @@ function select_node(id) {
     show_node_info(id);
 }
 
+// The browser fires a click at the end of a drag too, so rotating the map would
+// select the node that ends up under the pointer, or clear the selection over
+// empty space. The furthest point counts, not the last: a drag can come back to
+// where it began. Touch needs none of this: there only a tap fires a click, and
+// a finger moves more than a mouse during one.
+function on_canvas_pointerdown(event) {
+    press_start = event.pointerType === 'touch' ? null : { x: event.clientX, y: event.clientY };
+    press_dragged = false;
+}
+
+function on_canvas_pointermove(event) {
+    if (!press_start || press_dragged || !event.buttons) return;
+    press_dragged = Math.hypot(event.clientX - press_start.x, event.clientY - press_start.y) > CLICK_MOVE_TOLERANCE;
+}
+
 function on_canvas_click(event) {
+    if (press_dragged) return;
     // Skip clicks while a year/layout transition is animating; selection mutates
     // the same mesh attributes the animation is sweeping, so a click mid-frame
     // produces inconsistent visuals.
