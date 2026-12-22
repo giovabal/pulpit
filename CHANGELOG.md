@@ -1,5 +1,5 @@
 # Changelog
-## [0.32] - To be announced
+## [0.32] - 2026-12-22
 *Analysis code checked against the literature and the docs. Vacancy analysis for any channel, with a writing-style score. Independent amplifiers, h-degree and uptake lag. Tools to re-run and compare exports.*
 
 ### New features
