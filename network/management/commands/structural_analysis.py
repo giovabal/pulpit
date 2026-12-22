@@ -1251,8 +1251,9 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Generate a consensus matrix page (consensus_matrix.html) showing how consistently "
-                "each channel pair is co-clustered across all algorithmic (non-LABELGROUP) community "
-                "detection strategies. Requires at least two algorithmic strategies."
+                "each channel pair is co-clustered across the strategies that detect cohesive communities "
+                "(label groups, K-core, the SBM, Leiden temporal and the consensus itself are left out). "
+                "It needs at least two of them."
             ),
         )
         parser.add_argument(

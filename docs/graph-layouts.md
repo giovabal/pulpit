@@ -22,13 +22,15 @@ Every layout answers a different question about the same network. Switching betw
 | UMAP | 2D · 3D | Which groups of channels are cut off from the rest of the network? |
 | Hyperbolic | 2D | What is the core-periphery structure — who drives the network vs. who merely echoes? |
 
+Three layouts fall back on another when they cannot be computed, and the map keeps the name that was asked for: t-SNE and UMAP on Kamada-Kawai for a network of fewer than four channels (t-SNE) or five (UMAP), UMAP on t-SNE when the `umap-learn` package is not installed, and Spectral on Spring should the eigenvectors not be found.
+
 ---
 
 ## ForceAtlas2
 
 *Channels that cite each other heavily are pulled together; channels that ignore each other are pushed apart — producing spatial blobs that correspond to the ideological communities in the data.*
 
-ForceAtlas2 is a continuous force-directed layout. Every node repels every other node (like charged particles), and every edge pulls its two endpoint nodes together with a force proportional to edge weight — the run's `--edge-weight-strategy` weight, with a mutual tie's two directions added together. The simulation runs for a fixed number of iterations (`--fa2-iterations`, by default seven per channel and at least 100). Pulpit seeds each run with a Kamada-Kawai initial placement (channels at their shortest-path distance, each edge as long as 1/weight, so strongly tied channels start close), and both passes are seeded, so a map comes out the same on every run.
+ForceAtlas2 is a continuous force-directed layout. Every node repels every other node (like charged particles), and every edge pulls its two endpoint nodes together with a force proportional to edge weight — the run's `--edge-weight-strategy` weight, with a mutual tie's two directions added together. The simulation runs for a fixed number of iterations (`--fa2-iterations`, by default seven per channel and at least 100). Pulpit seeds each run with a Kamada-Kawai initial placement (channels at their shortest-path distance, each edge as long as 1/weight, so strongly tied channels start close), and both passes are seeded, so a map comes out the same on every run. A period of a timeline starts from the positions of the full-range map instead, so that all the periods keep one orientation; Kamada-Kawai then places only the channels the full-range map does not hold.
 
 Pulpit uses **log-linear mode** (`linLogMode`), which replaces the usual linear attraction with a logarithmic one: ForceAtlas2's version of Noack's LinLog model, in which a tie pulls equally at any length (Noack 2007). A long tie then pulls little more than a short one, so densely tied groups contract and loosely tied ones drift apart; for his model Noack (2009) shows that the layouts of least energy are consistent with the clusters of highest modularity. *Dissuade Hubs* is also on: the pull along a tie is divided by the degree plus one of one of its ends. The paper means it for directed graphs, to move the channels that cite many outward and the much-cited ones inward; on the undirected graph Pulpit lays out it only weakens the pull of high-degree channels.
 
@@ -116,7 +118,7 @@ Pulpit picks the community strategy in this order of preference: **LEIDEN → LE
 
 t-SNE (t-distributed Stochastic Neighbour Embedding) converts high-dimensional similarity between data points into 2D or 3D positions, optimising so that nodes that are similar are placed close together and dissimilar nodes are placed far apart. Unlike spectral methods, t-SNE can represent complex curved or non-convex cluster geometry: communities that curve around each other, or clusters within clusters, are faithfully preserved.
 
-Pulpit feeds t-SNE the **top-10 normalised Laplacian eigenvectors** of the undirected graph as input features. These eigenvectors capture the spectral community structure; t-SNE then non-linearly compresses them into 2D or 3D. Perplexity is set to `min(30, max(5, n÷4), n−1)` and a fixed random seed (`random_state=42`) ensures reproducible results.
+Pulpit feeds t-SNE the **top-10 normalised Laplacian eigenvectors** of the undirected graph as input features (a mutual tie enters at the weight of one of its two directions here, where ForceAtlas2 and Spectral add the two). These eigenvectors capture the spectral community structure; t-SNE then non-linearly compresses them into 2D or 3D. Perplexity is set to `min(30, max(5, n÷4), n−1)` and a fixed random seed (`random_state=42`) ensures reproducible results.
 
 **Reference:** van der Maaten, L. & Hinton, G. (2008) "Visualizing data using t-SNE." *Journal of Machine Learning Research* 9:2579–2605. [http://jmlr.org/papers/v9/vandermaaten08a.html](http://jmlr.org/papers/v9/vandermaaten08a.html)
 
@@ -130,11 +132,11 @@ Pulpit feeds t-SNE the **top-10 normalised Laplacian eigenvectors** of the undir
 
 *A neighbourhood-preserving embedding, like t-SNE, that sets groups with no tie to the rest clearly apart.*
 
-UMAP (Uniform Manifold Approximation and Projection) builds a graph of approximate nearest neighbours in the input space and then optimises a low-dimensional layout to preserve its topology. Like t-SNE, UMAP mainly preserves neighbourhoods: it reads each channel's 15 nearest channels and no distance beyond them. Its authors say it arguably keeps more of the global structure than t-SNE, and advise against it where global distances are what matters.
+UMAP (Uniform Manifold Approximation and Projection) builds a graph of approximate nearest neighbours in the input space and then optimises a low-dimensional layout to preserve its topology. Like t-SNE, UMAP mainly preserves neighbourhoods: it reads each channel's 15 nearest channels and no distance beyond them. Its authors say it arguably keeps more of the global structure than t-SNE, and advise against it where global distances are what matters. Kobak & Linderman (2021) trace that difference to how the two are started and not to the methods: from the same start they keep the global structure about alike.
 
 Pulpit feeds UMAP the **all-pairs shortest-path distance matrix** of the undirected graph (with `metric='precomputed'`). This means the input to UMAP is network hop-distance — how many citation steps separate each pair of channels — rather than spectral features. Channels that cannot reach each other at all are assigned the maximum distance (network order n). This gives UMAP a different input from t-SNE: hop distances, not spectral features.
 
-**Reference:** McInnes, L., Healy, J. & Melville, J. (2018) "UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction." *arXiv* 1802.03426. [https://arxiv.org/abs/1802.03426](https://arxiv.org/abs/1802.03426)
+**References:** McInnes, L., Healy, J. & Melville, J. (2018) "UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction." *arXiv* 1802.03426. [https://arxiv.org/abs/1802.03426](https://arxiv.org/abs/1802.03426); Kobak, D. & Linderman, G.C. (2021) "Initialization is critical for preserving global data structure in both t-SNE and UMAP." *Nature Biotechnology* 39:156–157. [doi:10.1038/s41587-020-00809-z](https://doi.org/10.1038/s41587-020-00809-z)
 
 **In practice:** UMAP is best for seeing **which groups of channels are cut off** from the main network. A group whose channels cite each other and nobody else is placed far from the central mass, many times its width away. A channel with no tie at all is not: it is as far from every other channel as from any, UMAP gives it 15 arbitrary neighbours, and it lands on the rim of the central mass (on synthetic graphs, at the distance of the mass's own outer channels). To find the channels without a tie, sort the channel table by degree.
 

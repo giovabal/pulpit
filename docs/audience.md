@@ -24,7 +24,7 @@ How unevenly the replies are spread over the accounts writing them. A comment se
 | :-- | :-- |
 | **Most active 10% / 1%** | Share of the replies written by the ⌈p·n⌉ most active accounts |
 | **Gini coefficient** | Of replies per account, with the small-sample correction n/(n−1) (Deltas 2003), so a channel with few commenters does not look more equal than it is. The **Lorenz curve** is the same distribution drawn |
-| **Effective commenters** | 1 / Σ sᵢ², sᵢ each account's share of the replies — the effective number of parties of Laakso & Taagepera (1979): the replies are as concentrated as if that many accounts wrote equal shares |
+| **Effective commenters** | 1 / Σ sᵢ², sᵢ each account's share of the replies — the effective number of parties of Laakso & Taagepera (1979), which is the Hill number of order 2 the [Outbound links](outbound-links.md) page uses for sites: the replies are as concentrated as if that many accounts wrote equal shares |
 | **One-time commenters** | Accounts with a single reply, and the share of replies they wrote |
 | **Hyperactive accounts** | Outliers of the activity distribution by the skewness-adjusted boxplot of Hubert & Vandervieren (2008): more replies than Q3 + 1.5·e^(3·MC)·IQR, MC the medcouple, a robust measure of skewness (Brys, Hubert & Struyf 2004). This is the rule Papakyriakopoulos et al. (2019) use; it adapts to the skew instead of assuming a normal distribution, which reply counts never follow. It adapts within limits: once more than half the accounts wrote a single reply the median is the smallest value, the medcouple is 1, its maximum, and the fence is Q3 + 1.5·e³·IQR, about Q3 + 30·IQR, whatever the tail looks like — a level the quartiles alone set, beyond the moderate skew (a medcouple up to 0.6) the rule was fitted on. The rule needs a spread the quartiles can read: when at least three accounts in four wrote the same number of replies (one, usually) the fence falls on that number whatever the skew, and every account that came back once would be "hyperactive". The figures are then left empty |
 
@@ -37,7 +37,7 @@ The **By channel** table gives the same figures per channel. The top-10% share, 
 Over how many channels, and across how many labels, each commenter spreads. With plenty of channels to choose from, people keep to a few sources — Schmidt et al. (2017) found it in the news consumption of 376 million Facebook users. Raw counts mislead in two ways, and both are corrected:
 
 - **Activity.** An account with 300 replies reaches more channels by chance alone. Each account is set against its **rarefaction** expectation (Hurlbert 1971): the distinct channels expected if its n replies were drawn without replacement from all the replies in scope, E[Sₙ] = Σᵢ [1 − C(N − Nᵢ, n) / C(N, n)], Nᵢ the replies on channel i and N their total. One-reply accounts are left out: one reply reaches one channel.
-- **Count vs spread.** 99 replies on German channels and 1 on an Italian one are not "2 nations". Per partition label group, an account's spread is its **effective number of labels** — the Hill number of order 1, exp(−Σ sₗ ln sₗ) (Hill 1973) — and its **cross-label share**, the replies outside its main label.
+- **Count vs spread.** 99 replies on German channels and 1 on an Italian one are not "2 nations". Per partition label group, an account's spread is its **effective number of labels** — the Hill number of order 1, exp(−Σ sₗ ln sₗ) (Hill 1973) — and its **cross-label share**, the replies outside its main label. Both are averaged over the accounts with at least two labelled replies in the group, and a group with a single label among the replies in scope is left out.
 
 Labels are read at each post's date; a container group (such as continents) through its child labels. A label group is reported only when its labels cover at least half the replies in scope.
 
@@ -49,14 +49,14 @@ Which channels share commenters beyond chance — the audience-duplication netwo
 
 **The test.** Two big channels share many commenters anyway. Each pair's shared commenters are compared with a null that keeps **every commenter's number of channels exactly** and every channel's number of commenters on average: each commenter's set of k channels is drawn with probability proportional to the product of the channels' weights — maximum-entropy sampling of a fixed size (Chen, Dempster & Liu 1994) — with the weights fitted to the channels' commenters. A pair's shared commenters are then a sum of binomials, one per commenter degree, so the p-value is exact; q is Benjamini–Hochberg over every pair, and a pair is marked at q < 0.05.
 
-The bipartite configuration model (Saracco et al. 2015) is the usual null for such projections, but it fixes the commenters' degrees only on average: a one-channel commenter can sit on two channels in the null. When most commenters use a single channel, that inflates every expected overlap. Keeping the commenter side exact is the commenter half of the fixed-degree-sequence model (Neal 2014).
+The bipartite configuration model (Saracco et al. 2015) is the usual null for such projections, but it fixes the commenters' degrees only on average: a one-channel commenter can sit on two channels in the null. When most commenters use a single channel, that inflates every expected overlap. Keeping the commenter side exact is the commenter half of the fixed-degree-sequence model (Zweig & Kaufmann 2011), which keeps the degrees of both sides exactly. The null used here, one side exact and the other on average, is none of the published ones: Neal (2014) introduced the model that keeps both on average, as the configuration model does, and Neal, Domagalski & Sagan (2021) compare the family.
 
 **What the page shows.**
 
-- The channel × channel **matrix** of shared commenters, tinted by the ratio to the expectation (more or fewer than chance) and marked where significant; pairs with fewer than 3 commenters shared and expected stay untinted.
+- The channel × channel **matrix** of shared commenters, tinted by the ratio to the expectation (more or fewer than chance) and marked where significant; pairs with fewer than 3 commenters shared and expected stay untinted, and so does a pair that shares none, however many chance would give. The test is one-sided: *significant* always means more shared commenters than chance, and a pair that shares far fewer is never marked.
 - **Exclusive**: the share of a channel's commenters who comment on no other channel in scope, beside the share the null expects.
 - The **pairs**, most significant first, and the same test **between labels** of each partition group: do the commenters of one nation's channels also comment on another's?
-- **Audience follows citations**: Pearson's r between log(1 + shared commenters) and log(1 + forwards and mentions, either way) over the channel pairs, with a QAP p-value from 9,999 permutations of the citation matrix's channels (Krackhardt 1987, 1988). It asks whether the audience network follows the citation network.
+- **Audience follows citations**: Pearson's r between log(1 + shared commenters) and log(1 + forwards and mentions, either way) over the channel pairs, with a QAP p-value from 9,999 permutations of the citation matrix's channels (Mantel 1967; Hubert & Schultz 1976; Krackhardt 1987). It asks whether the audience network follows the citation network.
 
 ---
 
@@ -103,18 +103,23 @@ With no reply in scope the section is skipped with a warning. `PARAMETERS.md` li
 - Deltas, G. (2003) "The small-sample bias of the Gini coefficient." *Review of Economics and Statistics* 85(1):226–234.
 - Hill, M.O. (1973) "Diversity and evenness: a unifying notation and its consequences." *Ecology* 54(2):427–432.
 - Hubert, M. & Vandervieren, E. (2008) "An adjusted boxplot for skewed distributions." *Computational Statistics & Data Analysis* 52(12):5186–5201.
+- Hubert, L. & Schultz, J. (1976) "Quadratic assignment as a general data analysis strategy." *British Journal of Mathematical and Statistical Psychology* 29(2):190–241.
 - Hurlbert, S.H. (1971) "The nonconcept of species diversity." *Ecology* 52(4):577–586.
 - Kim, J.W., Guess, A., Nyhan, B. & Reifler, J. (2021) "The distorting prism of social media." *Journal of Communication* 71(6):922–946.
-- Krackhardt, D. (1987) "QAP partialling as a test of spuriousness." *Social Networks* 9(2):171–186; (1988) "Predicting with networks." *Social Networks* 10(4):359–381.
+- Krackhardt, D. (1987) "QAP partialling as a test of spuriousness." *Social Networks* 9(2):171–186.
 - Laakso, M. & Taagepera, R. (1979) "'Effective' number of parties." *Comparative Political Studies* 12(1):3–27.
+- Mantel, N. (1967) "The detection of disease clustering and a generalized regression approach." *Cancer Research* 27(2):209–220.
 - Mukerjee, S., Majó-Vázquez, S. & González-Bailón, S. (2018) "Networks of audience overlap in the consumption of digital news." *Journal of Communication* 68(1):26–50.
 - Neal, Z. (2014) "The backbone of bipartite projections." *Social Networks* 39:84–97.
+- Neal, Z.P., Domagalski, R. & Sagan, B. (2021) "Comparing alternatives to the fixed degree sequence model for extracting the backbone of bipartite projections." *Scientific Reports* 11:23929.
 - Papakyriakopoulos, O., Shahrezaye, M., Medina Serrano, J.C. & Hegelich, S. (2019) "Distorting political communication: the effect of hyperactive users in online social networks." *IEEE INFOCOM Workshops*, 157–164. [doi:10.1109/INFCOMW.2019.8845094](https://doi.org/10.1109/INFCOMW.2019.8845094)
 - Papakyriakopoulos, O., Medina Serrano, J.C. & Hegelich, S. (2020) "Political communication on social media: a tale of hyperactive users and bias in recommender systems." *Online Social Networks and Media* 15:100058. [doi:10.1016/j.osnem.2019.100058](https://doi.org/10.1016/j.osnem.2019.100058)
 - Saracco, F., Di Clemente, R., Gabrielli, A. & Squartini, T. (2015) "Randomizing bipartite networks: the case of the World Trade Web." *Scientific Reports* 5:10595.
+- Saracco, F., Straka, M.J., Di Clemente, R., Gabrielli, A., Caldarelli, G. & Squartini, T. (2017) "Inferring monopartite projections of bipartite networks: an entropy-based approach." *New Journal of Physics* 19(5):053022.
 - Schmidt, A.L. et al. (2017) "Anatomy of news consumption on Facebook." *PNAS* 114(12):3035–3039.
 - van Mierlo, T. (2014) "The 1% rule in four digital health social networks." *Journal of Medical Internet Research* 16(2):e33.
 - Webster, J.G. & Ksiazek, T.B. (2012) "The dynamics of audience fragmentation." *Journal of Communication* 62(1):39–56.
+- Zweig, K.A. & Kaufmann, M. (2011) "A systematic approach to the one-mode projection of bipartite graphs." *Social Network Analysis and Mining* 1(3):187–218.
 
 ---
 

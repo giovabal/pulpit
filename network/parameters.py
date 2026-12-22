@@ -1352,7 +1352,7 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                 "Dyadic export",
                 _yes(opts.do_dyadic_export),
                 _code("--dyadic-export"),
-                "dyads/: actors, ties, timestamped citation events and yearly waves for network-modelling tools.",
+                "dyads/: actors, ties, timestamped citation events and one wave per timeline period for network-modelling tools.",
             )
         )
         topics.append(("Dyadic models", rows))

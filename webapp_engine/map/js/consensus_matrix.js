@@ -152,7 +152,7 @@ function _render(d) {
     var noteEl = document.createElement("p");
     noteEl.className = "text-muted small mb-2";
     noteEl.textContent = n + " × " + n + " channels — " + maxCount + " partition" + (maxCount !== 1 ? "s" : "") +
-        " compared (label groups, k-core shells, the stochastic block model and the consensus partition itself left out). A circle's area grows with the number of methods putting the two channels together, and its colour shifts from blue to red as they agree. Lower triangle only; the diagonal is left out.";
+        " compared (label groups, k-core shells, the stochastic block model, Leiden temporal and the consensus partition itself left out). A circle's area grows with the number of methods putting the two channels together, and its colour shifts from blue to red as they agree. Lower triangle only; the diagonal is left out.";
     container.appendChild(noteEl);
 
     var legendDiv = document.createElement("div");

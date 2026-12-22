@@ -120,6 +120,14 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "an event near an edge of the data, fitted on fewer weeks, then read as unusual far too often.",
     ),
     FixedParameter(
+        name="Event impact: fewest placebo breaks",
+        value=MIN_PLACEBOS,
+        scope="event_impact",
+        affects="An effect with fewer admissible placebo weeks than this is marked as resting on few placebo dates: "
+        "its placebo p-value, at least 1/(K + 1), cannot then go below 0.05.",
+        source=f"{_SOURCE}: MIN_PLACEBOS",
+    ),
+    FixedParameter(
         name="Event impact: affected channels",
         value=MEMBERSHIP_RULE,
         scope="event_impact",

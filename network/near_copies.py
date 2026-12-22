@@ -2,19 +2,21 @@
 
 A *near-copy* is an original (non-forwarded) message whose text is near-identical to an
 earlier original message in scope. The citation graph reads it as if the copying channel
-had forwarded the earliest publication — Pulpit's text-reuse counterpart of the newspaper
-reprinting networks of the Viral Texts project (Smith, Cordell & Dillon 2013; Smith,
-Cordell, Dillon, Stramp & Wilkerson 2014), where the earliest printing is the origin and every later
-reprint an edge toward it. Pacheco et al. (2021) list the same trace — near-identical text
-across accounts — among the coordination signals the forward graph cannot see.
+had forwarded the earliest publication. The nearest precedent is the newspaper reprinting
+networks of the Viral Texts project (Smith, Cordell & Dillon 2013; Smith, Cordell, Dillon, Stramp
+& Wilkerson 2014); those are undirected — two newspapers are tied by the texts they share, and the
+first printing serves to time the reprints —, and pointing every copy at the earliest publication
+is Pulpit's own step. Pacheco et al. (2021) list the same trace — near-identical text across
+accounts — among the coordination signals the forward graph cannot see.
 
 **Criterion.** Broder's (1997) *resemblance*: the Jaccard similarity of the two messages'
 word-shingle sets, ``|S(a) ∩ S(b)| / |S(a) ∪ S(b)|``, at or above ``threshold``. Shingling
 is the standard definition of near-duplicate text since the AltaVista web clustering of
 Broder, Glassman, Manasse & Zweig (1997); Henzinger (2006) evaluated it at web scale and
 Tao, Abel, Hauff, Houben & Gadiraju (WWW 2013) studied near-duplicate tweets. The threshold is
-application-dependent in that literature (0.5 is
-Broder's "roughly the same", 0.8–0.9 "near-exact"); Pulpit defaults to 0.8 — calibrated on
+application-dependent in that literature (the AltaVista study formed its clusters at a resemblance
+of 0.5; for Broder two documents are "roughly the same" when theirs is close to 1); Pulpit defaults
+to 0.8 — calibrated on
 a real corpus, the 0.7–0.8 band is dominated by organisational *templates* with a
 substitution (same announcement, another city), which are not copies of a specific post,
 while 0.8 and above is verbatim text with a prefix or suffix added.

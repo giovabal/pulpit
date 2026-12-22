@@ -192,9 +192,9 @@ def group_noun(strategy_name: str, count: int = 2) -> str:
 
 # ── Parameterised community strategies & strategy instances ────────────────────
 #
-# Most strategies are parameter-free, but LEIDEN_CPM takes a tunable knob and may be requested more
-# than once with different settings — e.g. LEIDEN_CPM(resolution=0.01) alongside
-# LEIDEN_CPM(resolution=0.05). The shared token machinery (network.tokens) turns the comma-separated
+# Some strategies are parameter-free; those of PARAMETERISED_STRATEGIES (LEIDEN_CPM, SBM, LEIDEN_TEMPORAL,
+# SBM_ASSORTATIVE, CONSENSUS) take parameters and may be requested more than once with different settings —
+# e.g. LEIDEN_CPM(resolution=0.01) alongside LEIDEN_CPM(resolution=0.05). The shared token machinery (network.tokens) turns the comma-separated
 # --community-strategies value into an ordered list of StrategyInstance objects; each instance maps to
 # a distinct, parameter-suffixed partition key (``StrategyInstance.key``) so two instances of one
 # strategy never overwrite each other's communities[...] entry. This mirrors the measures system.
@@ -348,7 +348,7 @@ PARAMETERISED_STRATEGIES: dict[str, StrategySpec] = {
                 label="Threshold τ",
                 help="Minimum share of the input partitions that must co-assign two channels for the "
                 "pair to survive into the consensus graph (Lancichinetti & Fortunato 2012). "
-                "0.5 = a majority of the algorithms agree; higher = stricter, smaller cores.",
+                "0.5 = at least half of the algorithms agree (one of two is enough); higher = stricter, smaller cores.",
             ),
         ),
         primary_keys=("consensus",),
@@ -1245,7 +1245,7 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=CONSENSUS_DEFAULT_THRESHOLD,
         scope="strategy:CONSENSUS",
         affects="A CONSENSUS token without a threshold links two channels in the consensus graph only when at "
-        "least this share of the input partitions co-assign them (0.5 = a majority).",
+        "least this share of the input partitions co-assign them (0.5 = at least half: one of two inputs is enough).",
         source=f"{_SOURCE}: CONSENSUS_DEFAULT_THRESHOLD",
         note="Lancichinetti & Fortunato (2012).",
     ),

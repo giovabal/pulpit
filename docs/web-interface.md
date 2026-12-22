@@ -107,7 +107,7 @@ Every figure is counted over the in-target channels' alive messages inside their
 
 ## Audience — `/audience/`
 
-The **commenters** of in-target channels — the accounts replying in their discussion groups, the one part of a channel's audience Telegram lets a crawler follow person by person. Replies count when they answer a post inside its channel's in-target period, without the Telegram bots and bulk posters [Manage → Commenters](#commenters--managecommenters) leaves out. The header says how many channels in scope have comments, and the **Scope** menu limits the page to a container label, as on the home page. Five tabs, each with a CSV of its main table:
+The **commenters** of in-target channels — the accounts replying in their discussion groups, the one part of a channel's audience Telegram lets a crawler follow person by person. Replies count when they answer a post inside its channel's in-target period, without the Telegram bots and bulk posters [Manage → Commenters](#commenters--managecommenters) leaves out. The header says how many channels in scope have comments, and the **Scope** menu limits the page to one label, as on the home page. Five tabs, each with a CSV of its main table:
 
 - **Participation** — how concentrated the commenting is: top 10% / 1% shares, Gini coefficient, effective commenters, one-time and hyperactive accounts, a Lorenz curve, and the same per channel.
 - **Breadth** (`/audience/breadth/`) — channels reached per commenter against chance, and the spread across the labels of each partition group.

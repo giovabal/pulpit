@@ -3,8 +3,9 @@
 
 Backs docs/dominance.md § Validation: corrected over the tested links alone, the hypergeometric test validated
 at least one link in 26–85% of networks drawn from its own null; corrected over every pair of a citing and a
-cited channel, as Pulpit does, in about 1% (5% is the level asked), and ten links given a dozen citations more
-than chance were all found.
+cited channel, as Pulpit does, in about 1% (5% is the level asked), and networks given ten links with a dozen
+citations more than chance had 10.1 validated links on average (the count of validated links: the script does
+not check that they are the ten planted).
 
 The null is the test's own: the channels that cite and the channels that are cited are two separate sets, and
 the citations are a random matching of citing stubs to cited stubs, so that the count of every pair is exactly

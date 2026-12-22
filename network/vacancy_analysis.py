@@ -52,8 +52,8 @@ MEASURE_LABELS: dict[str, str] = {
 EXTRAS_KEY = "_extras"
 
 # Factory cap on the candidates scored per vacancy (mirrors ``[vacancy].max_candidates``
-# in webapp_engine/config/defaults.py). The cap is also the Benjamini-Hochberg family
-# size, so the q-values depend on it — see :func:`configured_max_candidates`.
+# in webapp_engine/config/defaults.py). The cap decides what is scored and shown; the q-values are
+# adjusted over every channel that could have been a candidate (:func:`candidate_family`), not over it.
 DEFAULT_MAX_CANDIDATES = 30
 
 # Time zone of the before/after window boundaries: the closure day's midnight (and the after-window's
@@ -90,8 +90,8 @@ SCORE_DECIMALS = 3
 _SOURCE = "network/vacancy_analysis.py"
 
 #: The values fixed in this module that shape the vacancy analysis (``PARAMETERS.md``). The
-#: measures, the before/after windows and the candidate cap — also the Benjamini–Hochberg family
-#: size of every q-value — are run options (``--vacancy-*``), not listed here.
+#: measures, the before/after windows and the candidate cap are run options (``--vacancy-*``), not listed
+#: here; the Benjamini–Hochberg family of the q-values is :func:`candidate_family`, not the cap.
 FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
     FixedParameter(
         name="Window time zone",

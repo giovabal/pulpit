@@ -24,7 +24,7 @@ Run it from **Manage → Calibration** (`/manage/calibration/`) or from a termin
 
 The page lists them with Pulpit's own values, which are read from the code. An analysis uses those unless a [saved calibration](#saved-calibrations) is chosen for it. The values an analysis read are recorded in its export's [`PARAMETERS.md`](export-formats.md#parametersmd--the-parameters-of-the-run).
 
-Three checks say nothing about a single value and test a whole procedure instead: the **modularity test**, the **whole-network baselines** (the `SIGNIFICANCE` statistics) and the **robustness null**. They answer one question: does the test read nothing where there is nothing?
+Three checks test a whole procedure instead of a single value: the **modularity test**, the **whole-network baselines** (the `SIGNIFICANCE` statistics) and the **robustness null**. They answer one question: does the test read nothing where there is nothing? (The first of them also judges one value, the weight classes of the table above, by trying other numbers of them.)
 
 ---
 
@@ -51,7 +51,7 @@ python manage.py calibrate --calibration "Spring corpus"    # check a saved cali
 | Option | What it does |
 | :----- | :----------- |
 | `--checks` | Comma-separated: `rewiring`, `fits`, `modularity`, `baselines`, `robustness`, `flows`, or `ALL` (default). |
-| `--effort` | `quick`, `standard` (default) or `thorough`: how many graphs each check reads. More graphs tell smaller deviations apart. |
+| `--effort` | `quick`, `standard` (default) or `thorough`: how many graphs each check reads ([the numbers](#the-efforts)). More graphs tell smaller deviations apart. |
 | `--jobs N` | Worker processes. Default: half the processors, at most 8. |
 | `--like-export NAME` | Build the network with the options the export `exports/NAME/` was made with. |
 | `--calibration NAME` | Check the values of a saved calibration in place of Pulpit's own. |
@@ -76,11 +76,28 @@ On the page, *Network built as in* offers three choices:
 
 Each is today's data with those options: the checks never read an export's files. The page starts on the form's settings when it was opened from the form, on the export it was opened for from the Analysis page, and otherwise on the most recent export. Choosing the form's settings or an export sets the Timeline and Window to its own; both can then be changed.
 
-**With a timeline.** An analysis with a timeline computes on the network of every period as well as on the whole range, and a year of 90 channels is another network than seven years of 400. `--timeline-step` and `--timeline-window` are the two options of Structural Analysis, with the same periods: the checks run on the whole range, then on each period's network. A period is checked from 20 channels with a tie and 50 ties up; a smaller one is listed as too small, since the checks have too little to read there and the analysis' own tests too little power. The result opens with a table, **Network by network**, of what each parameter needs on each of them, and the page shows the tables of the network chosen under *Network shown below*. A parameter is **too low** when it is too low on any network, and the value suggested is the largest any of them suggests. It **holds** when it holds on at least one network and is too low on none: a network on which the check could not tell, often a small period, does not take the verdict away, and the row names it. That is a number only when every such network names one: where one of them found no value that is enough, the suggestion is worded (*more than 100*, *at least 200*) and no value is taken from it.
+**With a timeline.** An analysis with a timeline computes on the network of every period as well as on the whole range, and a year of 90 channels is another network than seven years of 400. `--timeline-step` and `--timeline-window` are the two options of Structural Analysis, with the same periods: the checks run on the whole range, then on each period's network. A period is checked from 20 channels with a tie and 50 ties up; a smaller one is listed as too small, since the checks have too little to read there and the analysis' own tests too little power. The result opens with a table, **Network by network**, of what each parameter needs on each of them, and the page shows the tables of the network chosen under *Network shown below*. A parameter is **too low** when it is too low on any network, and the value suggested is the largest any of them suggests. It reads **No value settles it** when that is the verdict on any network and it is too low on none. It **holds** when it holds on at least one network and neither of the two on any: a network on which the check could not tell, often a small period, does not take the verdict away, and the row names it. That is a number only when every such network names one: where one of them found no value that is enough, the suggestion is worded (*more than 100*, *at least 200*) and no value is taken from it.
 
 **How long.** On a real corpus of 388 channels and 7,700 ties, on 12 worker processes: about 10 minutes at quick effort and half an hour at standard. A timeline adds its periods: on that corpus five yearly networks were large enough to check, and together they took about as long again as the whole range. The robustness null, the modularity test and the label flows take most of it. On one processor a standard calibration of that network takes several hours: choose the checks you need, or the quick effort first.
 
 **How many worker processes.** Each worker holds its own copy of the graphs, so memory, not the number of processors, is what limits them. The **Resources** handle under the log shows what the run takes at the moment, and unfolds into graphs that show both as the run goes: the *Processor* line should sit near the number of workers, and the *Memory* line well below the machine's total. If the whole machine's memory line climbs to the top, stop the run and start it again with fewer workers. When the system itself stops a worker for want of memory, the run ends as failed and says that a worker process ended before its work was done. The log's last line says what the run took, for the next time.
+
+### The efforts
+
+What each effort computes. The last two rows are why a verdict on the label flows below the thorough effort is about the numbers of that effort.
+
+| | Quick | Standard | Thorough |
+| :-- | --: | --: | --: |
+| Chains of swaps followed, for each graph and kind of rewiring | 60 | 200 | 600 |
+| Fits drawn, as a multiple of the number in use | 4 | 4 | 8 |
+| Graphs without structure of each kind (modularity test, baselines) | 8 | 20 | 50 |
+| Random graphs each of them is tested against | 20 | 30 | 50 |
+| Graphs without structure of each kind (robustness null) | 4 | 10 | 22 |
+| Graphs of each case (label flows) | 8 | 20 | 40 |
+| Reference graphs of the label flows | 40 | 50 | the analysis' own, 200 |
+| Permutations of the label flows | 1,000 | 2,000 | the analysis' own, 10,000 |
+
+The robustness null is tested against as many random networks as `--robustness-null` asks, at every effort.
 
 ---
 
@@ -100,7 +117,7 @@ The random graphs of the label flows are not followed here. They are drawn on th
 
 Leiden, Louvain and the block models report the best of many seeded fits. More fits than an analysis runs are drawn here (four times as many, eight at thorough effort). Then, many times over, two separate sets of N fits are taken from them and the partitions the two would report are compared by Adjusted Rand Index, over all the channels with a tie and over those the fits [settle](community-detection.md#where-the-partition-is-settled).
 
-The number in use **holds** when two sets agree at 0.95 or more where the fits settle. It is **too low** when a larger number tested does. And **no value settles it** when the largest number of fits tested (twice the number in use, four times at the thorough effort) gains nothing over it: the network then has several partitions of nearly the same quality, which no number of fits tells apart, and a statement about a community should rest on the settled channels.
+The number in use **holds** when two sets agree at 0.95 or more where the fits settle. It is **too low** when a larger number tested does. And **no value settles it** when the largest number of fits tested (twice the number in use, four times at the thorough effort) gains nothing over it: the network then has several partitions of nearly the same quality (Good, de Montjoye & Clauset 2010), which no number of fits tells apart, and a statement about a community should rest on the settled channels.
 
 **The block models** are read on request only (`--block-models`; *More options* on the page): a fit of theirs takes seconds where a Leiden fit takes milliseconds, and an analysis without them has nothing to learn from it. The check then draws the same pools for the `SBM` in its default mode and for `SBM_ASSORTATIVE`, and both answer for one value, the number of fits of every block model. A block-model fit stops at the first partition it cannot improve, and on a few hundred channels few fits stop near the shortest description there is: on a yearly network of a real corpus two sets of 30 fits of the nested SBM agreed at 0.92 where the fits settle and a set found the best fit known 22% of the time, against 0.965 and 46% for sets of 60, so the check read *too low* and suggested 60. On the whole range of that corpus the value held, at 0.98 where the fits settle and 0.87 over all the channels: the fits differ there on the channels they do not settle. The assortative SBM held at 30 on both. Without graph-tool the value is listed as not checked. With `refine=MCMC` the reported partition is sampled from the best fit, which depends on the fits in the same way.
 
@@ -151,7 +168,7 @@ Two cases, each with the labels left where they are.
 
 The figure is the share of graphs with at least one flow flagged (q < 0.05). The target is 5%. A reading is **calibrated** when at most one graph in ten is flagged and the graphs read rule out one in three; it **reads high** when significantly more than one in ten is. With twenty graphs that is up to two flagged, and five or more. The reference graphs hold when no reading is off and all the readings together stay within one in ten: one reading alone is flagged three times in twenty by chance too often to ask it for more.
 
-Below the thorough effort the check uses fewer reference graphs and permutations than an analysis, to stay within minutes: the verdict is then about the number it used, which the row gives, not about the 200 of an analysis nor about a saved calibration's value. The table's intervals say how much the graphs it read can tell.
+Below the thorough effort the check uses fewer reference graphs and permutations than an analysis, to stay within minutes: the verdict is then about the number it used, which the row gives, not about the 200 of an analysis nor about a saved calibration's value. The row gives the reference graphs; the permutations matter as much, since they set the smallest p a flow can reach — 0.002 with the 1,000 of the quick effort, 0.001 with the 2,000 of the standard one, 0.0002 with the 10,000 of an analysis. After the correction over every tested flow, a q under 0.05 then needs several flows at that floor at once where the group has many: with about 220 tested flows, nine of them at the quick effort and five at the standard one, against one in an analysis. On a label group with many labels a *calibrated* at those efforts says less than it seems; run the thorough one. The table's intervals say how much the graphs it read can tell.
 
 ---
 
@@ -255,6 +272,7 @@ If a test reads high and no parameter explains it, the random networks lose some
 - Maslov, S. & Sneppen, K. (2002) "Specificity and stability in topology of protein networks." *Science* 296(5569), 910–913. [doi:10.1126/science.1065103](https://doi.org/10.1126/science.1065103) — the degree-preserving swaps.
 - Squartini, T. & Garlaschelli, D. (2011) "Analytical maximum-likelihood method to detect patterns in real networks." *New Journal of Physics* 13, 083001. [doi:10.1088/1367-2630/13/8/083001](https://doi.org/10.1088/1367-2630/13/8/083001) — the reciprocal configuration model.
 - Guimerà, R., Sales-Pardo, M. & Amaral, L.A.N. (2004) "Modularity from fluctuations in random graphs and complex networks." *Physical Review E* 70, 025101. [doi:10.1103/PhysRevE.70.025101](https://doi.org/10.1103/PhysRevE.70.025101) — why a test of modularity needs random networks.
+- Good, B.H., de Montjoye, Y.-A. & Clauset, A. (2010) "Performance of modularity maximization in practical contexts." *Physical Review E* 81, 046106. [doi:10.1103/PhysRevE.81.046106](https://doi.org/10.1103/PhysRevE.81.046106) — many partitions of nearly the best modularity that disagree with one another.
 - Hennig, C. (2007) "Cluster-wise assessment of cluster stability." *Computational Statistics & Data Analysis* 52(1), 258–271. [doi:10.1016/j.csda.2006.11.025](https://doi.org/10.1016/j.csda.2006.11.025) — stability of a cluster across resampled data sets; here, across seeded fits.
 - Hubert, L. & Arabie, P. (1985) "Comparing partitions." *Journal of Classification* 2, 193–218. [doi:10.1007/BF01908075](https://doi.org/10.1007/BF01908075) — the Adjusted Rand Index.
 

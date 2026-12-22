@@ -6,7 +6,7 @@ order (rank correlation 1.00); with 95% of the pairs unknown, as in a citation n
 SpringRank recovers it at 0.97 and David's score at 0.90, and they set 95% and 86% of the pairs they know in
 their true order; with 98% unknown, 0.91 against 0.82. How far a channel sits from the middle of David's list
 follows its number of partners (0.48 at 95% unknown), which owes nothing to the planted order; in SpringRank's it
-does not (0.00).
+does not (−0.01).
 
 David's score adds up a channel's wins and losses over its partners, and an unknown pair adds nothing: it was
 designed for groups in which nearly every pair has met. In a citation network the number of partners runs from

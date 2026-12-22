@@ -32,9 +32,10 @@ order on most topologies.  The same carve-out covers the two *dismantling*
 strategies: ``collective_influence`` (Morone & Makse 2015 optimal-percolation
 heuristic, CI over a ball of radius :data:`CI_RADIUS`) and ``fragmentation_dyn``
 (greedy maximisation of Borgatti's 2006 KPP-Neg component-fragmentation
-objective) both use multi-hop topology purely to order removals — they bound
-the network's worst-case vulnerability from below in a way the single-score
-rankings cannot, and are judged solely by the S(f) curves.  ``subscribers``
+objective) both use multi-hop topology purely to order removals — they aim at
+the set whose removal breaks the network up, which a single-score ranking does
+not, and are judged solely by the S(f) curves. They are heuristics like the
+others: the R of any order is at least that of the most damaging one.  ``subscribers``
 ranks by Telegram audience size — not a structural score at all, but the
 closest proxy for *real* moderation pressure, which targets visible channels
 rather than structurally optimal ones (deplatforming lineage: Rogers 2020).

@@ -62,7 +62,7 @@ Each copy is one citation event copier → origin, counted under its own type (a
 
 ## References
 
-- Zauner, C. (2010) *Implementation and benchmarking of perceptual image hash functions.* Master's thesis, Upper Austria University of Applied Sciences.
+- Zauner, C. (2010) *Implementation and benchmarking of perceptual image hash functions.* Master's thesis, Upper Austria University of Applied Sciences, Hagenberg. [link](https://www.phash.org/docs/pubs/thesis_zauner.pdf) — the DCT hash is in its §3.2.1.
 - Zannettou, S., Caulfield, T., Blackburn, J., De Cristofaro, E., Sirivianos, M., Stringhini, G. & Suarez-Tangil, G. (2018) "On the origins of memes by means of fringe web communities." *Proceedings of the Internet Measurement Conference 2018*, 188–202. [doi:10.1145/3278532.3278550](https://doi.org/10.1145/3278532.3278550) — pHash clustering of images across communities.
 
 ---
