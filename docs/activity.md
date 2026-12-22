@@ -70,4 +70,6 @@ The export's totals table, and the home page's cards, by label:
 
 ---
 
-← [Outbound links](outbound-links.md) · [Audience](audience.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

@@ -258,6 +258,6 @@ If a test reads high and no parameter explains it, the random networks lose some
 
 ---
 
-← [README](../README.md) · [Workflow](workflow.md) · [Communities](community-detection.md) · [Network stats](whole-network-statistics.md) · [Robustness](robustness-analysis.md) · [Web interface](web-interface.md) · [Exports](export-formats.md)
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
 
 <img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

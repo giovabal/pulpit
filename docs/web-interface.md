@@ -2,7 +2,7 @@
 
 Pulpit's browser interface is the primary way to browse collected data, monitor operations, and manage the corpus. This document describes each section of the interface.
 
-The Operations panel is the dashboard you use to launch data collection and analysis. Click Run, watch the log stream in real time, then open the Data tab when done to see the outputs.
+The Operations panel is the dashboard you use to launch data collection and analysis. Click Run, watch the log stream in real time, then open **Analysis** when done to see the outputs.
 
 ---
 
@@ -131,12 +131,14 @@ Tags are informal, colour-coded bookmarks for posts, kept so you can find them a
 
 ---
 
-## Exports browser — `/operations/exports/`
+## Analysis — `/operations/analysis/`
 
-The export browser. Shows all completed exports ordered by date. For each export:
+The list of your exports, opened from **Analysis** in the navigation bar. It shows every completed export, the newest first. For each export:
 
-- Node and edge counts, export date, all options used
-- Links to `index.html`, `graph.html`, `graph3d.html`, table files, and downloads
+- Its name, which opens the export's front page (`index.html`): the map, the tables and the downloads are one click from there
+- When it was made, its node and edge counts, the outputs and options it was run with, and the Pulpit version
+- Whether its tested results were checked on its own network, with a link to [calibrate](calibration.md) it
+- **Delete**, to remove an export you no longer need
 
 Use this page as the starting point for sharing or exploring results without navigating to the file system.
 
@@ -146,11 +148,11 @@ Use this page as the starting point for sharing or exploring results without nav
 
 <figure>
 <img src="../webapp_engine/static/screenshot_13.jpg" alt="Operations panel">
-<figcaption><em>Operations panel: four numbered pipeline steps as task cards with real-time log output.</em></figcaption>
+<figcaption><em>Operations panel: the four operations as numbered cards, with real-time log output.</em></figcaption>
 </figure>
 <br>
 
-The operations panel presents the four pipeline tasks as numbered cards:
+The operations panel presents its four operations as numbered cards. The first three are steps of every project ([Workflow](workflow.md)); the fourth compares two finished analyses:
 
 1. **Search Channels** — find new channels by keyword
 2. **Crawl Channels** — crawl messages and resolve references
@@ -297,6 +299,6 @@ A **Log out** button appears in the top navigation bar when a user is logged in.
 
 ---
 
-← [README](../README.md) · [Getting started](getting-started.md) · [Workflow](workflow.md) · [Measures](network-measures.md) · [Communities](community-detection.md) · [Network stats](whole-network-statistics.md) · [Layouts](graph-layouts.md) · [Vacancy analysis](vacancy-analysis.md) · [Robustness](robustness-analysis.md) · [Coordination](coordination-analysis.md) · [Interesting messages](interesting-messages.md) · [Web interface](web-interface.md) · [Exports](export-formats.md)
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
 
 <img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

@@ -80,4 +80,6 @@ The fixed parameters — the week rule, the share floor, the minimum weeks per s
 
 ---
 
-← [Dyadic models](dyadic-models.md) · [Image copies](image-copies.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

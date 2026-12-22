@@ -1,8 +1,10 @@
 # Workflow
 
-This guide walks you through the four steps of a Pulpit research project, from finding channels to opening the finished network map in a browser.
+The four steps of a Pulpit research project, each with all its options: finding channels, organizing them, collecting their messages, generating the map.
 
-**The pipeline:**
+> **New to Pulpit?** Start with [Your first map](first-map.md): the same four steps on a small project, with the options left as they are and a picture of each screen. Come back here when you want to know what an option does.
+
+**The four steps:**
 
 ```
 1. Find channels  →  2. Organize  →  3. Collect messages  →  4. Generate the map
@@ -10,7 +12,20 @@ This guide walks you through the four steps of a Pulpit research project, from f
 
 Everything is done through the browser interface at [http://localhost:8000](http://localhost:8000). You do not need to use the terminal for normal research work.
 
-Between the analyses you explore with and the one you report there is one more step, which checks Pulpit's statistical settings on your own network: [Before you rely on the numbers](#before-you-rely-on-the-numbers).
+Steps 1, 3 and 4 are run from the cards of the **Operations** page: *Search Channels*, *Crawl Channels* and *Structural Analysis*. Step 2 is done in **Manage**. The fourth card, *Compare Analysis*, is for [comparing two maps](#compare-two-networks).
+
+Between the analyses you explore with and the one you report there is one more thing to do, which checks Pulpit's statistical settings on your own network: [Before you rely on the numbers](#before-you-rely-on-the-numbers).
+
+**On this page**
+
+- [Step 1 — Find channels](#step-1--find-channels)
+- [Step 2 — Organize your channels](#step-2--organize-your-channels)
+- [Step 3 — Collect messages](#step-3--collect-messages), with [what each crawl option does](#what-the-options-do-expand-options-to-see-them)
+- [Step 4 — Generate the map](#step-4--generate-the-map)
+- [Before you rely on the numbers](#before-you-rely-on-the-numbers)
+- [What else you can do](#what-else-you-can-do): timeline, comparison, events, robustness and the other analyses
+- [Viewing your results](#viewing-your-results)
+- [Advanced: running from the command line](#advanced-running-from-the-command-line)
 
 ---
 
@@ -26,25 +41,25 @@ Then open [http://localhost:8000](http://localhost:8000) in your browser.
 
 ---
 
-## Step 1 — Add keywords to find channels
+## Step 1 — Find channels
 
-Go to **Manage** in the navigation bar, then choose **Search terms**.
+### Add keywords
 
-Click **Add search term** and type a keyword — for example, a political party name, a topic, or a country name. Add as many terms as you need to cover the scope of your research. You can add more at any time.
+Go to **Manage** (top right), then choose **Search Terms**.
+
+Type a keyword in the box and press Enter, or click **Add** — for example, a political party name, a topic, or a country name. Add as many terms as you need to cover the scope of your research. You can add more at any time.
 
 > **Tip:** use terms in the same language as the channels you are looking for. Telegram's search is language-sensitive.
 
-Once your terms are saved, go back to the home page and click **Operations** in the navigation bar. This is the control panel where you launch all data collection steps.
+Once your terms are saved, click **Operations** in the navigation bar. This is the control panel where you launch the data collection and the analysis.
 
----
+### Search for channels
 
-## Step 2 — Search for channels
-
-In the Operations panel, find the **Search Channels** card (Step 1) and click **Run**.
+In the Operations panel, find the **Search Channels** card and click **Run**.
 
 Pulpit searches Telegram for channels matching your keywords and saves the results. You will see a live log of what is happening. When it finishes, the status badge changes from *running* to *done*.
 
-The first time Pulpit connects to Telegram, it will send a verification code to your Telegram app. Enter it in the terminal when prompted.
+The first time Pulpit connects to Telegram, Telegram sends a verification code to your Telegram app. Type it in the terminal window where Pulpit is running, and press Enter.
 
 > **Nothing found?** Try broader or different keywords. Telegram's search only matches channel names and descriptions, not message content.
 
@@ -92,7 +107,7 @@ It covers in-target channels' posts within their in-target periods. Looking up h
 
 ---
 
-## Step 3 — Organize your channels
+## Step 2 — Organize your channels
 
 Your job here is to decide which channels matter for your research and label them. A channel enters the analysis only while it carries an **in-target** label.
 
@@ -121,7 +136,7 @@ Each label is marked **in target** or not. **Only channels that hold at least on
 
 Channels with no in-target label are left out of the analysis.
 
-> **Tip — bulk assign.** In the Channels list, tick the checkboxes next to several channels, then use the **Bulk assign** bar at the bottom of the page to give them all the same label at once.
+> **Tip — bulk assign.** In the Channels list, tick the checkboxes next to several channels, then choose a label next to **Assign label** in the bar that appears above the list and press **Apply**, to give them all the same label at once.
 
 > **Why dated memberships?** Because label memberships are time-bounded, every forward is counted against whichever label the channel held *on the date of that message*. A channel that changed allegiance is split correctly across the timeline instead of being forced into a single present-day box.
 
@@ -131,9 +146,9 @@ Set it from the **Inspect** column in the Channels list (inline checkbox) or fro
 
 ---
 
-## Step 4 — Collect messages
+## Step 3 — Collect messages
 
-In the Operations panel, find the **Crawl Channels** card (Step 2) and click **Run**.
+In the Operations panel, find the **Crawl Channels** card and click **Run**.
 
 Pulpit downloads messages from every in-target channel, and traces every cross-channel link — when one channel forwards a message from another, or mentions another channel by name.
 
@@ -193,7 +208,7 @@ The options panel is organized into four independent groups — each is its own 
 
 **Environment:** the **Environment** fieldset (CLI: `--environment`) extends the crawl beyond your monitored channels to the channels they cite. Flip the switch and Pulpit also fetches, after the normal passes, every out-of-scope channel that an in-scope channel forwards from or mentions (`t.me/` link or @handle) — their full details and profile picture, plus every message dated inside your monitored channels' in-target window (from the earliest in-target period start to the latest end; open-ended periods leave that side unbounded). The window follows the run's scope: when a later run's window is wider (an earlier period start, or a broader `--filter-labels` / source / type / `--ids` selection), the dates it adds are fetched once, and a narrower window fetches nothing again. **How deep** sets the citation distance: `1` stops at the channels your corpus cites, `2` also crawls the channels *those* cite, and so on — each level is discovered from the in-window messages of the previous one, so a deeper level costs another round of Telegram traffic. Message holes are filled for these channels too when *Fix message holes* is on. The five media checkboxes in the fieldset choose what to download for environment channels, independently of the **Media types** fieldset (all off by default — text only). Reached channels — crawled without error and confirmed live, i.e. not lost, private or a user account — are tagged with their distance (an *Environment · N* badge on the channel page, an `env N` tag and an *Environment* status filter in Manage → Channels), they keep their messages across `purge_out_of_target_messages`, and they stay out of the network map unless a Structural Analysis run sets an **Environment level** (below) — by default only in-target channels form nodes and edges, so the environment enriches what you can browse without changing the analysis. A channel whose crawl fails (flood wait, error, database locked) or that turns out lost, private or a user account is not tagged and does not seed the next level; the next run retries it. The tag records the smallest distance ever observed and is never cleared automatically; labelling an environment channel in-target simply makes it a monitored channel from then on: its badge and its `env N` tag are no longer shown and the *Environment* filter no longer lists it, and they come back if the label is taken away.
 
-> **The first connection to Telegram:** if this is your first run, Telegram will send a verification code to your phone. Enter it in the terminal when prompted.
+> **The first connection to Telegram:** if this is your first run, Telegram sends a verification code to your Telegram app. Type it in the terminal window where Pulpit is running, and press Enter.
 
 ### Where a crawl's time goes
 
@@ -238,9 +253,9 @@ The channel page shows all of this under **History**, and a post's earlier texts
 
 ---
 
-## Step 5 — Generate the map
+## Step 4 — Generate the map
 
-In the Operations panel, find the **Structural Analysis** card (Step 3) and click **Run**.
+In the Operations panel, find the **Structural Analysis** card and click **Run**.
 
 This step builds the network graph, runs community-detection algorithms to identify clusters of channels, and produces the output files. By default it writes the data files needed to power the interactive map.
 
@@ -256,7 +271,7 @@ Before clicking Run, expand **Options** and choose which outputs you want:
 | **Excel spreadsheets** | The same tables as `.xlsx` files you can open in Excel or Google Sheets. |
 | **GEXF / GraphML** | Files for network analysis software like Gephi or Cytoscape. |
 
-> **Tip:** tick at least **Structural 2D map** and **HTML tables** for a first run. That gives you the interactive map and a spreadsheet-style overview.
+> **Tip:** **Structural 2D map** and **HTML tables** are ticked already. For a first run that is enough: the interactive map and a spreadsheet-style overview.
 
 Whatever you tick, every export also gets a `PARAMETERS.md` at its root: a plain-text record of every option the run used (as resolved, with automatic values such as a CPM resolution replaced by the value actually used), every value fixed in Pulpit's code for the parts of the analysis that ran, and the library versions — the methods appendix for that export. See [Export formats § PARAMETERS.md](export-formats.md#parametersmd--the-parameters-of-the-run).
 
@@ -278,7 +293,7 @@ The map can group and colour channels two complementary ways. Pick from either o
 | **Environment level** | An integer right after the map toggles in the Outputs fieldset (CLI: `--environment-depth N`). `0` = nothing changes, in-target channels only; `1` or more = the *environment* previously crawled by Crawl Channels' Environment pass enters the analysis, as far out as that many citation hops — its channels take part in full (edges, measures, communities, coordination, dominance) and every node carries an Environment depth (0 in target) the map can colour by. An environment channel's messages count only inside the environment window — the span of all in-target periods, from the earliest start to the latest end (an open-ended period leaves that side open; no in-target period, no environment messages) — the window the crawl stores them for, so messages a channel kept from a wider earlier crawl, or from being *To inspect*, stay out. Capped at the deepest level crawled so far, which the tooltip shows. |
 | **Worker processes** | How many processes the analysis spreads its work over (*Computation* fieldset; CLI: `--jobs N`). Much of an analysis is made of computations that do not need one another: the community detections and each fit of a block model, the layouts, the random networks behind the label flows and the modularity test, the attack curves of the robustness analysis, the periods of a timeline. Each worker takes some of them. More workers make a run shorter and change none of its results: everything random is still drawn in the same order. Left empty, Pulpit takes half the machine's processors, eight at most; `1` keeps everything in one process. Each worker takes memory (a few hundred MB, more for a block model): the *Resources* graphs under the log show how much ([Web interface](web-interface.md#operations-panel--operations)). |
 
-When the export finishes, click **Data** in the navigation bar to browse your exports and open the map.
+When the export finishes, click **Analysis** in the navigation bar to browse your exports and open the map.
 
 ---
 
@@ -331,7 +346,7 @@ Every period runs the whole analysis, so the run time grows with the number of p
 
 ### Compare two networks
 
-Run a second export — perhaps with a later date range or a different set of channels. Then go to the **Compare Analysis** card (Step 4) in the Operations panel, pick the export to write the comparison into (*this analysis*) and the export to compare it with, and click Run. Pulpit adds to the first export a comparison page — the whole-network statistics and the modularity of the two side by side, their degree distributions and measures overlaid — and copies in the other analysis' own pages, workbooks and methods record. The comparison stays until the next structural analysis of that export; see [Export formats § network comparison](export-formats.md#network_compare_tablehtml--network-comparison).
+Run a second export — perhaps with a later date range or a different set of channels. Then go to the **Compare Analysis** card in the Operations panel, pick the export to write the comparison into (*this analysis*) and the export to compare it with, and click Run. Pulpit adds to the first export a comparison page — the whole-network statistics and the modularity of the two side by side, their degree distributions and measures overlaid — and copies in the other analysis' own pages, workbooks and methods record. The comparison stays until the next structural analysis of that export; see [Export formats § network comparison](export-formats.md#network_compare_tablehtml--network-comparison).
 
 ### Mark events on charts — and test them
 
@@ -390,7 +405,7 @@ Per-channel z-scored engagement is always on once the relevant migration has bee
 
 ## Viewing your results
 
-Go to **Operations → Exports** (`/operations/exports/`) to see all your exports. Click an export name to open its index page, which links to the interactive map, tables, and any other files you generated.
+Click **Analysis** in the navigation bar (`/operations/analysis/`) to see all your exports. Click an export name to open its index page, which links to the interactive map, tables, and any other files you generated.
 
 You can also share an export by copying the whole `exports/<name>/` folder to a web server or to a colleague's machine. Viewing it needs no Pulpit, Python or database, but its maps and charts load their libraries from the internet ([Technology stack § What needs an internet connection](technology-stack.md#what-needs-an-internet-connection)).
 
@@ -558,6 +573,6 @@ See `python manage.py <command> --help` for the full list of flags for any comma
 
 ---
 
-← [README](../README.md) · [Getting started](getting-started.md) · [Workflow](workflow.md) · [Measures](network-measures.md) · [Communities](community-detection.md) · [Network stats](whole-network-statistics.md) · [Layouts](graph-layouts.md) · [Vacancy analysis](vacancy-analysis.md) · [Robustness](robustness-analysis.md) · [Coordination](coordination-analysis.md) · [Interesting messages](interesting-messages.md) · [Image copies](image-copies.md) · [Outbound links](outbound-links.md) · [Audience](audience.md) · [Web interface](web-interface.md) · [Exports](export-formats.md)
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
 
 <img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

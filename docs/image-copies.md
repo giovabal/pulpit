@@ -67,4 +67,6 @@ Each copy is one citation event copier → origin, counted under its own type (a
 
 ---
 
-← [Event impact](event-impact.md) · [Outbound links](outbound-links.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

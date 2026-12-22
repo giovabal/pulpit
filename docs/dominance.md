@@ -113,4 +113,6 @@ Read the three together. A leaderless milieu typically shows a significant Sprin
 
 ---
 
-← [Robustness analysis](robustness-analysis.md) · [Coordination analysis](coordination-analysis.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

@@ -362,6 +362,6 @@ A small, committed file containing `APP_VERSION` and `REPOSITORY_URL`. These val
 
 ---
 
-← [README](../README.md) · [Getting started](getting-started.md) · [Workflow](workflow.md) · [Operations defaults](operations-defaults.md) · [Changelog](../CHANGELOG.md)
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
 
 <img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

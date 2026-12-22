@@ -113,3 +113,9 @@ The bundle contains `configuration/.env` (Telegram API keys, Django `SECRET_KEY`
 - Never commit it to a repository or upload it to a shared drive in the clear.
 
 Anyone who obtains the bundle can act as your Telegram account and read your entire database.
+
+---
+
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

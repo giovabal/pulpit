@@ -89,4 +89,6 @@ Both run on the full range and, with `--timeline-step`, on every period (the reg
 
 ---
 
-← [Whole-network statistics](whole-network-statistics.md) · [Dominance analysis](dominance.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

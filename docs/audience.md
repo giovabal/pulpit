@@ -118,4 +118,6 @@ With no reply in scope the section is skipped with a warning. `PARAMETERS.md` li
 
 ---
 
-← [Activity over time](activity.md) · [Web interface](web-interface.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

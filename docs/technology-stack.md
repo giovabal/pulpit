@@ -128,6 +128,6 @@ Only needed to change Pulpit's code, not to run it.
 
 ---
 
-← [README](../README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md) · [Export formats](export-formats.md) · [Changelog](../CHANGELOG.md)
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
 
 <img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

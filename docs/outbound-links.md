@@ -87,4 +87,6 @@ The fixed rules — the site rule, the platform and Telegram hosts, the co-linki
 
 ---
 
-← [Image copies](image-copies.md) · [Activity over time](activity.md) →
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
+
+<img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">

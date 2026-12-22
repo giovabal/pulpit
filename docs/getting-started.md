@@ -24,19 +24,19 @@ The recommended way to install Pulpit is to download the latest **stable release
 
 1. Open the **[releases page](https://github.com/giovabal/pulpit/releases/latest)** in your browser.
 2. Under **Assets**, click **Source code (zip)** to download it.
-3. Unzip the downloaded file. This gives you a folder named something like `pulpit-0.25` (the number is the version). Move it wherever you'd like to keep it — your Documents folder is fine.
+3. Unzip the downloaded file. This gives you a folder named something like `pulpit-0.32` (the number is the version). Move it wherever you'd like to keep it — your Documents folder is fine.
 
 Now open a terminal (on Windows: search for **Command Prompt** or **PowerShell**; on Mac: search for **Terminal**; on Linux: you know what to do), move into that folder, and run the setup script:
 
 **macOS / Linux**
 ```sh
-cd path/to/pulpit-0.25
+cd path/to/pulpit-0.32
 sh setup.sh
 ```
 
 **Windows**
 ```cmd
-cd path\to\pulpit-0.25
+cd path\to\pulpit-0.32
 setup.bat
 ```
 
@@ -81,13 +81,9 @@ Think of this step as authorising Pulpit to use your Telegram account — the sa
 
 ## Step 3 — Fill in your credentials
 
-The setup script (`setup.sh` on Mac/Linux, `setup.bat` on Windows) already created your credentials file:
+The setup script (`setup.sh` on Mac/Linux, `setup.bat` on Windows) already created the file that holds your settings: `configuration/.env`, inside your Pulpit folder.
 
-- **`configuration/.env`** — credentials and deployment settings. Open it and fill in your Telegram credentials. Also holds optional Telegram-client tuning (`TELEGRAM_SESSION_NAME`, `TELEGRAM_CONNECTION_RETRIES`, `TELEGRAM_FLOOD_SLEEP_THRESHOLD`, etc.); see the commented block in `configuration/env.example`. Sensible defaults apply when these are unset.
-
-Crawler and analysis form defaults ship in two committed TOML files under `configuration/` — **`.operations-crawl`** and **`.operations-structural`** — that pre-populate the Operations panel. You don't need to edit them by hand. After you've configured a Crawl Channels or Structural Analysis form to taste, click **Save as defaults**, type a title, and a timestamped snapshot is written alongside the baseline. Click **Load defaults** on a later visit to pick from any saved snapshot (the committed baseline is always available as "Pulpit defaults"). See [Operations defaults & configuration](operations-defaults.md) for the full picture.
-
-Open `configuration/.env` in any text editor (Notepad on Windows; TextEdit on Mac; any editor on Linux). Find these three lines and replace the placeholders with your values:
+Open it in any text editor (Notepad on Windows; TextEdit on Mac; any editor on Linux). Find these three lines and replace the placeholders with your values:
 
 ```
 TELEGRAM_API_ID=your_api_id_here
@@ -97,7 +93,9 @@ TELEGRAM_PHONE_NUMBER=+39123456789
 
 Use the phone number linked to your Telegram account, including the country code (e.g. `+1` for USA, `+44` for UK, `+39` for Italy). Save the file.
 
-All other settings have sensible defaults. You do not need to change anything else for a first run.
+> **Can't see the file?** Its name starts with a dot, and Mac and Linux hide such files: in a file window, Cmd + Shift + . on Mac, or Ctrl + H on Linux, shows them. On Mac you can also open it from the terminal, from inside the Pulpit folder: `open -e configuration/.env`.
+
+All other settings have sensible defaults. You do not need to change anything else for a first run; the [Configuration reference](configuration.md) lists them all.
 
 ---
 
@@ -111,7 +109,9 @@ You should see a message ending with `Starting development server at http://127.
 
 **[http://localhost:8000](http://localhost:8000)**
 
-You are now looking at the Pulpit interface. Proceed to [Workflow](workflow.md) for a guided walkthrough of the four-step pipeline.
+You are now looking at the Pulpit interface. Go on to **[Your first map](first-map.md)**: one small project through the four steps, from finding channels to a map you can click through.
+
+> **One more thing Telegram will ask.** The first time you search for channels or collect messages, Telegram sends a login code to your Telegram app. Type it in this terminal window and press Enter. This happens once.
 
 > **Leaving Pulpit running:** the server keeps running until you stop it. To stop it, press **Ctrl + C** in the terminal. To start it again later, run `python manage.py runserver` from inside your Pulpit folder (the one you unzipped or cloned).
 
@@ -205,6 +205,6 @@ The `--exclude` flags are required — those tables are populated automatically 
 
 ---
 
-← [README](../README.md) · [Getting started](getting-started.md) · [Workflow](workflow.md) · [Measures](network-measures.md) · [Communities](community-detection.md) · [Network stats](whole-network-statistics.md) · [Layouts](graph-layouts.md) · [Vacancy analysis](vacancy-analysis.md) · [Robustness](robustness-analysis.md) · [Coordination](coordination-analysis.md) · [Interesting messages](interesting-messages.md) · [Web interface](web-interface.md) · [Exports](export-formats.md)
+← [Pulpit](../README.md) · [Documentation](README.md) · [Getting started](getting-started.md) · [Your first map](first-map.md) · [Workflow](workflow.md)
 
 <img src="../webapp_engine/static/pulpit_logo.svg" alt="" width="80">
