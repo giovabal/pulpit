@@ -21,9 +21,11 @@ and reports:
   sites as observed and every site is linked by as many channels as observed. A pair's shared sites are
   then a sum of independent Bernoulli variables (one per site, probability p_ia · p_ja), and its p-value
   the exact Poisson-binomial tail; Benjamini–Hochberg-corrected over every pair of linking channels. A
-  uniform-draw null (the hypergeometric test of Tumminello et al. 2011) is not used: it ignores that a
-  few sites (a video platform, a mainstream network, a donation service) are linked by most channels, and
-  on real data it validates most pairs of active channels for sharing them.
+  uniform-draw null (the plain hypergeometric test, without the division by degree of Tumminello et al.
+  2011) is not used: it ignores that a few sites (a video platform, a mainstream network, a donation
+  service) are linked by most channels, and on real data it validates four in ten of the pairs for sharing
+  them. The model is conservative against the null that keeps both degree sequences exactly, which has no
+  formula (docs/outbound-links.md § Co-linking pairs; validation/colinking_nulls.py).
 
 One-degree reading: a link is a pointer a channel published, not a visit, a payment or an affiliation.
 """
@@ -97,7 +99,9 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="What a co-linking pair is tested against: the overlap expected from each channel's activity and "
         "each site's popularity.",
         source=f"{_SOURCE}: bicm_probabilities, _shared_site_pvalues",
-        note="Saracco, Di Clemente, Gabrielli & Squartini (2015); Saracco et al. (2017).",
+        note="Saracco, Di Clemente, Gabrielli & Squartini (2015); Saracco et al. (2017). Conservative against "
+        "the null that keeps both degrees exactly: on a real corpus it validated 73 pairs where that null "
+        "validated 300, the 73 among them.",
     ),
     FixedParameter(
         name="Co-linking: BiCM convergence",

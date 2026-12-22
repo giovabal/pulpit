@@ -241,17 +241,17 @@ The text compared is each channel's own writing: its posts with no forward heade
 
 A channel needs **200 words of its own** in its window; below that the cell is empty (the tooltip says how many it had), and when the vacancy itself has fewer, or fewer than ten channels have enough after the closure, the whole column is (a note under the table says which). The **Style rank** column is the candidate's place among those channels, by how close their writing is to the vacancy's — *1 of 105* for the closest of 105 channels, channels tied sharing the better place: whether the candidate writes more like the vacancy than the other channels of the period do, the question the impostors method asks (Koppel & Winter 2014). It is a place and not a test, and the score carries no q and no star. In a ranking some channel is always first, so the first place is no evidence by itself; and a rank read as a p-value cannot pass a correction over the candidates: the k-th smallest is at least k over the number of channels compared, which Benjamini–Hochberg turns into at least the size of the family over that number, and the two are of the same order — the closest channel of all would read q = 1. Read the place with the re-upload count and Score O. The cell's tooltip also carries the **re-upload count**: the candidate's after-window posts whose earliest near-identical text is a post of the vacancy — the text counterpart of Score O's archive forwards, invisible to it because pasted posts carry no forward header.
 
-**How well it finds a channel's own hand.** Labelled successors are the real test (see [Known successors and validation](#known-successors-and-validation)); before there are any, the score can be checked the standard way of authorship verification. On a real corpus each channel's own posts were split in time into an earlier and a later half, and the earlier half compared with every channel's later half.
+**How well it finds a channel's own hand.** Labelled successors are the real test (see [Known successors and validation](#known-successors-and-validation)); before there are any, the score can be checked the standard way of authorship verification. On a real corpus each channel's own posts were cut in time where half its words are written, and the earlier half compared with the later half of every channel with 100 words or more in each (`validation/style_own_hand.py`; the channel's own later half among itself and 30 others drawn at random, then among all).
 
-| Words in each half | Channels | Own later half ranked first among 31 | … among all 249 |
+| Words in the shorter half | Channels | Own later half ranked first among 31 | … among all 226 |
 | ---: | ---: | ---: | ---: |
-| 100–200 | 38 | 73% | 47% |
-| 200–300 | 30 | 83% | 67% |
-| 300–500 | 33 | 72% | 39% |
-| 500–1,000 | 49 | 86% | 63% |
-| 1,000 and more | 77 | 93% | 78% |
+| 100–200 | 42 | 71% | 33% |
+| 200–300 | 31 | 84% | 55% |
+| 300–500 | 30 | 73% | 50% |
+| 500–1,000 | 45 | 93% | 64% |
+| 1,000 and more | 78 | 94% | 77% |
 
-Chance is 3% among 31. Character 4-grams, and profiles without the distortion, did as well within the noise of these few channels; the distortion was kept because it protects against topic at little cost. Through the scorer itself, on 22 simulated vacancies (a channel "closed" at the middle of its history, its own later posts hidden among a median of 148 channels writing after the closure), the hidden successor ranked first 17 times, in the top three 20 times, in the top five 21 times (MRR 0.86). It takes about five seconds per vacancy on that corpus (up to ten): finding what was pasted means reading every channel's posts.
+Chance is 3% among 31 and 0.4% among all; from the floor of 200 words on, 89% and 66%. Character 4-grams did a little worse (82% and 62%), and profiles without the distortion as well within the noise of these few channels (85% and 68%); the distortion was kept because it protects against topic at little cost. Through the scorer itself, on 162 simulated vacancies (every channel with 200 words on both sides of the day half its posts are written, "closed" on that day, its own later posts hidden among a median of 134 channels writing after the closure), the hidden successor ranked first 125 times, in the first three 146 times, in the first five 151 times (MRR 0.84). It takes about five seconds per vacancy on that corpus (up to ten): finding what was pasted means reading every channel's posts.
 
 **References:**
 - Koppel, M. & Winter, Y. (2014) "Determining if two documents are written by the same author." *Journal of the Association for Information Science and Technology* 65(1):178–187. [doi:10.1002/asi.22954](https://doi.org/10.1002/asi.22954) — the impostors method: same author when the two texts are closer than the texts of others are; the Style rank asks it against the channels of the period.
