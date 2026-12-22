@@ -1,6 +1,9 @@
 # Changelog
 ## [0.33] - To be announced
 
+### Improvements
+- **Dependencies refreshed.** ruff 0.17.7 → 0.17.8, the lint tooling (globals 17.15.1, html-validate 11.30) and, in the browser, sigma 4.1.0 → 4.1.3 with its node-border 4.0.1 and three.js 0.187 → 0.188. The 2D and 3D maps draw as they did, compared picture by picture on a real export. pandas 3.1 and umap-learn 0.6 still wait: they need numpy 2, which would shadow the numpy 1 that Ubuntu 24.04's graph-tool is built against.
+
 ## [0.32] - 2026-12-22
 *Analysis code checked against the literature and the docs. Vacancy analysis for any channel, with a writing-style score. Independent amplifiers, h-degree and uptake lag. Tools to re-run and compare exports.*
 
