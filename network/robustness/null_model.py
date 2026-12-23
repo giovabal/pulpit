@@ -35,15 +35,17 @@ network merely has reciprocated dyads".
     mutual tie is answered by a heavy one.
 
 **What they do not keep: in-strengths.** They are left to chance, and come back only as far as the dealing
-brings them (r = 0.81 with the data's on a real corpus' full graph, a rank correlation of 0.53 on its sparse
-backbone). Earlier versions refitted the weights after the swaps, by iterative proportional fitting, to bring
-both strength sequences back. That stretched the weights apart (their Gini index went from 0.76 to 0.84 on that
-corpus; from 0.54 to 0.67 on its backbone), which biased every statistic that reads the weights, and on a sparse
-graph it could not succeed: the fitting ended on the in-strengths and left the out-strengths 30% off at the
-median, so an attack ranked by out-strength removed other channels in the random graphs than in the data. On
-structure-free graphs with that backbone's degrees and weights the refit read the out-strength attack 3 to 5
-standard deviations too robust, and the PageRank and betweenness attacks 1 to 2.5 too fragile; with the weights
-handed back, every attack reads within 0.6 of zero (docs/robustness-analysis.md § Null model,
+brings them (r = 0.74 with the data's on a real corpus, on its full graph and on its backbone alike). Earlier
+versions refitted the weights after the swaps, by iterative proportional fitting, to bring both strength
+sequences back. That stretched the weights apart (their Gini index went from 0.77 to 0.83 on that corpus; from
+0.51 to 0.70 on its backbone), which biased every statistic that reads the weights, and on a sparse graph it
+could not succeed: the fitting ended on the in-strengths and left the out-strengths off (7% at the median on
+that backbone, with three in ten of the channels of highest out-strength no longer the same), so an attack
+ranked by out-strength removed other channels in the random graphs than in the data
+(validation/random_graphs_keep.py reads the earlier rewiring from the repository's history). On structure-free
+graphs with that backbone's degrees and weights the refit read the out-strength attack 2 to 4 standard
+deviations too robust, and the PageRank and betweenness attacks 0.5 to 2 too fragile; with the weights handed
+back, every attack reads within 0.6 of zero (docs/robustness-analysis.md § Null model,
 docs/whole-network-statistics.md § SIGNIFICANCE).
 
 **The two kinds of swap of the reciprocity-keeping mode are interleaved.**
@@ -186,9 +188,9 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
             "PageRank or betweenness and the weighted reading of the damage.",
             source=f"{_SOURCE}: WEIGHTS_RULE",
             note="Refitting the weights to the observed in- and out-strengths instead made them more unequal and, "
-            "on a sparse backbone, left the out-strengths about 30% off: structure-free graphs then read the "
-            "out-strength attack 3 to 5 sd too robust. With the weights handed back every attack reads within "
-            "0.6 sd of zero.",
+            "on a sparse backbone, left the out-strengths off (7% at the median on a real corpus' backbone, more "
+            "on a sparser one): structure-free graphs then read the out-strength attack 2 to 4 sd too robust. "
+            "With the weights handed back every attack reads within 0.6 sd of zero.",
         )
         for scope in ("robustness", "network_significance", "community_stats", "homophily")
     ),
@@ -251,7 +253,7 @@ def rewire_profile_preserving(
        its own — the local weight reshuffle of Opsahl et al. (2008) — so its out-strength and the weight
        distribution are exact.
 
-    Nothing is refitted: in-strengths are left to chance (on a real corpus they came back at r = 0.81 with the
+    Nothing is refitted: in-strengths are left to chance (on a real corpus they came back at r = 0.74 with the
     data's). Three habits a plain reshuffle loses are kept, because each alone makes a graph without groups
     look modular or the reverse: heavier ties to the channels everyone cites, heavier ties to the channels that
     cite back, and a heavy tie answered by a heavy one. On group-less graphs with the degrees of a real corpus

@@ -448,10 +448,11 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         note="Maslov & Sneppen (2002) swaps within dyad classes (the reciprocity constraint of Squartini & "
         "Garlaschelli 2011) with each channel's own weights (the local reshuffle of Opsahl et al. 2008), dealt in "
         "the order of the targets' in-degree. On graphs with the degrees of a real corpus and no group structure "
-        "the test read z within half a standard deviation of zero and flagged 2% to 10% at p < 0.05 (about 3% "
+        "the test read z within half a standard deviation of zero and flagged up to 2% at p < 0.05 (about 3% "
         "expected), whether the heavier ties went to much-cited channels, to mutual ones or to neither; random "
-        "graphs that only carry the weights read such graphs from 2 sd too low to 4 sd too high. It stays cautious "
-        "when weights follow popularity very closely, and a z of 2 or 3 is weak evidence.",
+        "graphs that only carry the weights read such graphs from 2 sd too low to 4 sd too high "
+        "(validation/modularity_structure_free.py). It stays cautious when weights follow popularity very "
+        "closely, and a z of 2 or 3 is weak evidence.",
     ),
     FixedParameter(
         name="Modularity significance: statistic",

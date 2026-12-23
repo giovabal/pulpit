@@ -171,7 +171,8 @@ def consensus_eligible(strategy_name: str) -> bool:
     detection of the graph being aggregated), and not SBM: its blocks group the channels that cite
     and are cited alike, which answers another question. On a real corpus they were finer than the
     communities and held less than half as many of the ties, and two block-model instances among
-    five inputs moved the consensus to an Adjusted Rand Index of 0.5 from the cohesive methods'.
+    five inputs moved the consensus to an Adjusted Rand Index of 0.6 from the cohesive methods'
+    (validation/partitions_on_corpus.py).
     SBM_ASSORTATIVE, which looks for cohesive groups only, stays eligible. Mirrored by
     ``_consensusExcluded`` in webapp_engine/map/js/consensus_matrix.js.
     """
@@ -671,7 +672,8 @@ TEMPORAL_INTERSLICE_SCALE_RULE = (
 #: The partitions each LEIDEN_TEMPORAL fit starts the joint optimisation from, in the order tried; the fit keeps the
 #: one that ends at the highest joint quality (detect_leiden_temporal). Started only from every channel alone, the
 #: optimiser stops far from the best partition: on a real corpus at a weak coupling the best of 100 such fits was
-#: below what most fits reach with the three starts, and the fits agreed with the reported one at 0.50 against 0.85.
+#: below what most fits reach with the three starts, and the fits agreed with the reported one at 0.49 against 0.84
+#: (validation/temporal_starts.py).
 TEMPORAL_STARTS = ("singletons", "periods", "channels")
 #: What each start is, for the run log and PARAMETERS.md.
 TEMPORAL_START_LABELS = {
@@ -963,7 +965,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Each computed starting partition of a fit is the best of this many seeded runs (of each period on "
         "its own; of the channels over all periods), with seeds of the fit's own.",
         source=f"{_SOURCE}: TEMPORAL_START_RUNS",
-        note="On a real corpus 10 runs brought the stability within 0.03 of what 20 give.",
+        note="On a real corpus 10 runs brought the stability within 0.03 of what 20 give (0.84 against 0.87: "
+        "validation/temporal_starts.py --start-runs 20).",
     ),
     FixedParameter(
         name="Full-range plurality rule",

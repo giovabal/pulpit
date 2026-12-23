@@ -157,7 +157,7 @@ Where every tie weighs the same (`--edge-weight-strategy NONE`) there is no habi
 
 **Robustness null.** The graphs are built from the backbone the robustness analysis runs on, and each is put through the ranked attacks (in-strength, out-strength, PageRank, betweenness, collective influence) against its own random networks, as many as `--robustness-null` and of the model `--robustness-null-model` names. One row per attack, the mean z of the R-index for each of the four damage metrics.
 
-The null is judged on the graphs it can account for. The default *configuration* null redraws the mutual ties, so to it they are structure, and it is judged on the two kinds that keep the degrees only. The graphs that also keep the mutual ties are read in rows of their own, *with the mutual ties only*, and not judged: they say how far the network's mutual ties alone move each attack. On a real corpus whose backbone had a fifth of its ties mutual, such graphs read 1 to 2 standard deviations more fragile than their random versions under most attacks, with nothing else in them. A z of that size in a robustness analysis is then no evidence of structure beyond the mutual ties. `--robustness-null-model reciprocal` keeps them, and is judged on all four kinds.
+The null is judged on the graphs it can account for. The default *configuration* null redraws the mutual ties, so to it they are structure, and it is judged on the two kinds that keep the degrees only. The graphs that also keep the mutual ties are read in rows of their own, *with the mutual ties only*, and not judged: they say how far the network's mutual ties alone move each attack. On a real corpus whose backbone had a fifth of its ties mutual, such graphs read more fragile than their random versions under most attacks, by one standard deviation at the median and up to four, with nothing else in them (`validation/robustness_structure_free.py --mutual-ties`). A z of that size in a robustness analysis is then no evidence of structure beyond the mutual ties. `--robustness-null-model reciprocal` keeps them, and is judged on all four kinds.
 
 ### Label flows
 
@@ -195,7 +195,7 @@ For a test:
 
 The share of graphs flagged is read for the modularity test and the baselines — for the baselines at the thorough effort only, since with 20 or 30 random graphs they cannot flag ([above](#tests-on-graphs-without-structure)). The robustness rows are judged on their mean z alone.
 
-No test is exact. The thresholds are those a real corpus' calibration found for the present random networks: mean z between −0.2 and +0.5 where the habits are as strong as in the data. A result that is off by less than the tolerance is within what the method can promise.
+No test is exact. The thresholds are those a real corpus' calibration found for the present random networks: mean z within half a standard deviation of zero where the habits are as strong as in the data (−0.4 to +0.4 over the modularity test and the baselines: `validation/modularity_structure_free.py`, `validation/baselines_structure_free.py`). A result that is off by less than the tolerance is within what the method can promise.
 
 **Which exports a calibration covers.** A calibration speaks of the networks it read. The **Analysis** page sets every export against the finished calibrations, for the four results an export can read against random networks:
 

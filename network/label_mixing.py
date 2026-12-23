@@ -153,8 +153,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "flow is set against what its channels' own activity and popularity give, not against the labels' sizes.",
         source=f"{_SOURCE}: FLOW_REFERENCE_RULE",
         note="Under shuffled labels the expected flow follows the labels' sizes alone: on graphs wired by the "
-        "degrees of a real corpus, with its labels, a test of the counts flagged a flow in 30 to 100% of them, "
-        "depending on the label group.",
+        "degrees of a real corpus, with its labels, a test of the counts flagged a flow in nearly every one under two "
+        "of its three label groups (validation/label_flows_null.py).",
     ),
     FixedParameter(
         name="Label flows: number of random graphs",
@@ -172,8 +172,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "way, lies at least as far on the same side (add-one, at most 1); the z is never read against a normal "
         "curve.",
         source=f"{_SOURCE}: FLOW_DEVIATION_RULE",
-        note="Pulpit's own construction. The spread formula stood within 8% of the spread across the random "
-        "graphs for nine flows in ten on a real corpus.",
+        note="Pulpit's own construction. The spread formula stood within 11% of the spread across the random "
+        "graphs for nine flows in ten on a real corpus, under a group of 37 labels (validation/label_flows_graphs.py).",
     ),
     FixedParameter(
         name="Label permutations",

@@ -54,8 +54,8 @@ UNIFORM_WEIGHT_ABS_TOL = 1e-12
 #: What becomes of a tie one of whose ends has no other tie in that direction — a channel that cites, or is
 #: cited by, one channel only: there the test has nothing to compare the tie with.
 #: ``keep``: the tie is kept whatever the other end says. No channel the data tie to the network is cut off;
-#: the backbone is the larger for it — by 2% of its ties on a real corpus of 388 channels (1,150 against
-#: 1,126 of 7,734), by several times on a sparse graph where most ties hang from a channel with no other.
+#: the backbone is the larger for it — by 2% of its ties on a real corpus of 395 channels (1,162 against
+#: 1,136 of 7,799), by several times on a sparse graph where most ties hang from a channel with no other.
 #: ``test``: the rule of Serrano et al. (2009, footnote 1) — the tie is kept only if it passes the test at its
 #: other end; unconditionally only when neither end has another tie to compare it with.
 SINGLE_TIES_KEEP = "keep"
