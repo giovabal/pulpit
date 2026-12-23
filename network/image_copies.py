@@ -56,8 +56,9 @@ POST_RULE = (
 )
 MATCH_RULE = "same Telegram photo id (distance 0), or pHash Hamming distance ≤ --image-copy-distance"
 FINGERPRINT_RULE = (
-    "a pHash is read only with exactly 31 of its 63 bits set; an image whose low frequencies tie at their median "
-    "(a flat colour, bands, a two-colour split) sets fewer, has no fingerprint and matches by photo id only"
+    "an image that varies along one axis only (bands, a two-colour split: under a ten-thousandth of its low-frequency "
+    "energy off one row or one column of the block) has no fingerprint, like a flat colour, and matches by photo "
+    "id only; a stored pHash whose bits all lie on that row or column is not read"
 )
 
 _SOURCE = "network/image_copies.py"
@@ -83,12 +84,13 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         name="Image copies: fingerprints read",
         value=FINGERPRINT_RULE,
         scope="image_copies",
-        affects="Which pictures can match by look. Two images of bands hashed on their few bits lay within the "
-        "default distance of each other without showing the same thing; every fingerprint read has 31 bits set, "
-        "so the distance between two is an even number.",
+        affects="Which pictures can match by look. Two images of bands hashed on the few bits of their one axis "
+        "lay within the default distance of each other without showing the same thing. A mirror-symmetric picture "
+        "keeps its fingerprint, on half the bits of another picture's: half its frequencies are zero.",
         source=f"{_SOURCE}: FINGERPRINT_RULE",
-        note="crawler/image_hash.py: PHASH_BITS_SET, MIN_GRAY_STD (a thumbnail of standard deviation under 4 "
-        "grey levels is not hashed either).",
+        note="crawler/image_hash.py: PHASH_MIN_OFF_AXIS, MIN_GRAY_STD (a thumbnail of standard deviation under 4 "
+        "grey levels is not hashed either). A band image saved as JPEG and hashed before 0.33 keeps its stored "
+        "fingerprint until the files are hashed again (hash_media --rehash).",
     ),
     FixedParameter(
         name="Image copies: boilerplate share",
@@ -377,7 +379,7 @@ def image_copies_for_channels(
             for photo_id, phash in ImageFingerprint.objects.filter(
                 kind=ImageFingerprint.KIND_PICTURE, telegram_id__in=photo_list[start : start + 500]
             ).values_list("telegram_id", "phash")
-            if has_structure(phash)  # FINGERPRINT_RULE: a row hashed before the rule is not a fingerprint
+            if has_structure(phash)  # FINGERPRINT_RULE: the row of an image of bands, hashed before the rule
         )
     links, posts = find_image_copies(rows, hashes, distance=distance)
     links = [link for link in links if _in_window(link.copy_date, start_date, end_date)]

@@ -64,14 +64,21 @@ class FingerprintTests(TestCase):
         b = fingerprint(self._save(_texture(2), "b.png"))
         self.assertGreater(hamming(a[0], b[0]), 20)
 
-    def test_a_fingerprint_has_31_bits_set(self) -> None:
-        from crawler.image_hash import PHASH_BITS_SET, has_structure
+    def test_a_stored_hash_of_bands_is_told_by_where_its_bits_lie(self) -> None:
+        from crawler.image_hash import has_structure
 
         for seed in (1, 2, 3):
             phash = fingerprint(self._save(_texture(seed), f"t{seed}.png"))[0]
-            self.assertEqual((phash & 0xFFFFFFFFFFFFFFFF).bit_count(), PHASH_BITS_SET)
+            self.assertEqual((phash & 0xFFFFFFFFFFFFFFFF).bit_count(), 31)  # no frequency at the median
             self.assertTrue(has_structure(phash))
-        self.assertFalse(has_structure(0b1111))
+        first_row = 0b01010101 << 56  # bands down the image: the frequencies of the first row alone
+        first_column = sum(1 << (63 - 8 * row) for row in (1, 3, 4))  # bands across it: the first column alone
+        self.assertFalse(has_structure(first_row))
+        self.assertFalse(has_structure(first_column))
+        self.assertFalse(has_structure(0))
+        self.assertTrue(has_structure(first_row | first_column))  # a bit off each: both axes
+        self.assertTrue(has_structure(1 << 20))
+        self.assertTrue(has_structure(-(1 << 63) | 1 << 20))  # as stored: a signed 64-bit integer
 
     def test_an_image_of_bands_has_no_fingerprint(self) -> None:
         # An image that varies along one axis only has most of its low frequencies at zero, tied at the median: it
@@ -90,6 +97,35 @@ class FingerprintTests(TestCase):
         self.assertIsNone(fingerprint(self._save(bands(["#000000", "#ff0000", "#ffd700"]), "h3.jpg")))
         self.assertIsNone(fingerprint(self._save(bands(["#009246", "#ffffff", "#ce2b37"], vertical=True), "v3.png")))
         self.assertIsNone(fingerprint(self._save(bands(["#0057b7", "#ffd700"]), "h2.jpg")))
+
+    def test_bands_saved_as_jpeg_have_no_fingerprint_at_any_size(self) -> None:
+        # A JPEG leaves a little noise where the frequencies of bands are zero: they no longer tie at the median,
+        # and a rule reading the ties hashed one such image in fifteen, on bits of noise.
+        colours = ["#ffffff", "#0000a0", "#c80000", "#ff8c00", "#00823c", "#fad200", "#000000", "#78b4ff"]
+        number = 0
+        for width, height in ((300, 200), (640, 427), (724, 543), (724, 407), (1000, 667), (1400, 933)):
+            for quality in (75, 90):
+                for first in range(len(colours)):
+                    image = Image.new("RGB", (width, height))
+                    for index in range(3):
+                        colour = colours[(first + 3 * index) % len(colours)]
+                        image.paste(colour, (0, index * height // 3, width, (index + 1) * height // 3))
+                    number += 1
+                    with self.subTest(width=width, height=height, quality=quality, first=first):
+                        self.assertIsNone(fingerprint(self._save(image, f"band{number}.jpg", quality=quality)))
+
+    def test_a_mirror_symmetric_picture_keeps_its_fingerprint(self) -> None:
+        # Half its frequencies are exactly zero and tie at the median, without its being an image of bands.
+        from crawler.image_hash import has_structure
+
+        half = _texture(4).crop((0, 0, 128, 256))
+        image = Image.new("RGB", (256, 256))
+        image.paste(half, (0, 0))
+        image.paste(half.transpose(Image.Transpose.FLIP_LEFT_RIGHT), (128, 0))
+        found = fingerprint(self._save(image, "symmetric.png"))
+        self.assertIsNotNone(found)
+        self.assertTrue(has_structure(found[0]))
+        self.assertLess((found[0] & 0xFFFFFFFFFFFFFFFF).bit_count(), 31)  # the ties the earlier rule refused
 
     def test_uniform_and_unreadable_images_have_no_fingerprint(self) -> None:
         self.assertIsNone(fingerprint(self._save(Image.new("RGB", (64, 64), "#ff0000"), "flat.png")))
@@ -117,11 +153,26 @@ class HashStoredPicturesTests(TestCase):
         MessagePicture.objects.create(message=forward, telegram_id=1, picture="photos/1.jpg")
 
     def test_incremental_hashing(self) -> None:
-        self.assertEqual(hash_stored_pictures(limit=1), {"hashed": 1, "skipped": 0, "unchanged": 1})
-        self.assertEqual(hash_stored_pictures(), {"hashed": 1, "skipped": 0, "unchanged": 1})
-        self.assertEqual(hash_stored_pictures(), {"hashed": 0, "skipped": 0, "unchanged": 2})
+        self.assertEqual(hash_stored_pictures(limit=1), {"hashed": 1, "skipped": 0, "dropped": 0, "unchanged": 1})
+        self.assertEqual(hash_stored_pictures(), {"hashed": 1, "skipped": 0, "dropped": 0, "unchanged": 1})
+        self.assertEqual(hash_stored_pictures(), {"hashed": 0, "skipped": 0, "dropped": 0, "unchanged": 2})
         self.assertEqual(hash_stored_pictures(rehash=True)["hashed"], 2)
         self.assertEqual(ImageFingerprint.objects.count(), 2)
+
+    def test_hashing_again_drops_the_fingerprint_of_a_file_that_gets_none(self) -> None:
+        # An image of bands saved as JPEG was hashed until 0.32, on bits of noise: its row cannot be told from a
+        # picture's, so it goes when the file is read again. A file that cannot be read keeps its row.
+        hash_stored_pictures()
+        media = os.path.join(self.media_root, "photos")
+        bands = Image.new("RGB", (724, 543), "#ffffff")
+        bands.paste("#0000a0", (0, 181, 724, 362))
+        bands.paste("#c80000", (0, 362, 724, 543))
+        bands.save(os.path.join(media, "1.jpg"), quality=90)
+        os.remove(os.path.join(media, "2.jpg"))
+        self.assertEqual(hash_stored_pictures()["dropped"], 0)  # not read again: the rows are up to date
+        counts = hash_stored_pictures(rehash=True)
+        self.assertEqual((counts["hashed"], counts["skipped"], counts["dropped"]), (0, 2, 1))
+        self.assertEqual(list(ImageFingerprint.objects.values_list("telegram_id", flat=True)), [2])
 
     def test_hash_media_command_and_crawl_option(self) -> None:
         out = io.StringIO()

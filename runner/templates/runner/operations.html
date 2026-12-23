@@ -570,6 +570,8 @@
                 <label class="ops-flag"><input type="checkbox" name="links" {% if ad.SA_LINKS %}checked{% endif %}>Outbound links
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
                      title="The web sites the observed channels link to, by the categories of Manage → Domains: per-channel link measures in the channel table (linking posts, distinct sites, platform diversity, monetisation / mainstream / alternative shares), a sites table, a label × category matrix and statistically validated co-linking pairs. Writes links.html with HTML tables, links.xlsx, channel_sites.csv. See docs/outbound-links.md."></i>
+                  <i class="bi bi-sliders ops-tip ops-flag-param" data-bs-toggle="tooltip" data-bs-placement="top"
+                     title="Tunable: Co-linking fixed-degree test (Linked parameters)"></i>
                 </label>
                 <label class="ops-flag"><input type="checkbox" name="audience" {% if ad.SA_AUDIENCE %}checked{% endif %}>Audience
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
@@ -614,6 +616,13 @@
                        title="Random relabellings of the channels per predictor behind each dyadic-regression p-value; the smallest p is 1/(N+1). 0 = coefficients only. Default: 1000."></i>
                   </label>
                   <input type="number" name="mrqap_permutations" id="mrqap_permutations" placeholder="{{ ad.SA_MRQAP_PERMUTATIONS }}" value="{{ ad.SA_MRQAP_PERMUTATIONS }}" min="0" max="100000" data-width="sm">
+                </div>
+                <div class="ops-param" data-requires-flag="links">
+                  <label class="ops-flag" for="colinking_fixed_degrees" style="margin-top:1.5rem">
+                    <input type="checkbox" name="colinking_fixed_degrees" id="colinking_fixed_degrees" {% if ad.SA_COLINKING_FIXED_DEGREES %}checked{% endif %}>Co-linking fixed-degree test
+                    <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                       title="Test the co-linking pairs a second time, against random channel × site links in which every channel links to exactly as many sites as it does and every site is linked by exactly as many channels. The test of every export keeps these numbers only on average, which makes it the stricter of the two: on a real corpus it validated a quarter of the pairs this one does. Slow: up to 200,000 random networks are drawn, for the whole network and again for each timeline period — minutes of processor on a few hundred linking channels. Adds its own expected shared sites, q and verdict beside the others. Off by default. See docs/outbound-links.md."></i>
+                  </label>
                 </div>
               </div>
             </fieldset>
@@ -2430,6 +2439,7 @@ function showToast(msg, type) {
         setVal('timeline_window', opts.timeline_window ? opts.timeline_window : '');
         setCheck('event_impact', opts.event_impact);
         setCheck('links', opts.links);
+        setCheck('colinking_fixed_degrees', opts.colinking_fixed_degrees);
         setCheck('audience', opts.audience !== false);
         setCheck('activity', opts.activity !== false);
         setVal('event_window_weeks', opts.event_window_weeks != null ? opts.event_window_weeks : '');

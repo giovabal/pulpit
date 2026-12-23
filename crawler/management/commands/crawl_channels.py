@@ -952,7 +952,7 @@ class Command(BaseCommand):
         self.stdout.flush()
         counts = hash_stored_pictures(progress=lambda line: (self.stdout.write(line), self.stdout.flush()))
         self.stdout.write(
-            f"Images: {counts['hashed']} fingerprinted, {counts['skipped']} unreadable or uniform, "
+            f"Images: {counts['hashed']} fingerprinted, {counts['skipped']} unreadable, uniform or bands, "
             f"{counts['unchanged']} already done"
         )
 

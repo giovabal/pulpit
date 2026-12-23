@@ -959,6 +959,26 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "keeps its number of sites and every site its number of channels.",
         ),
         (r"q", "Benjamini–Hochberg q-value: that p corrected for every pair of linking channels."),
+        (
+            r"expected_shared_fixed_degrees",
+            "Shared sites expected under the fixed-degree test (only with --colinking-fixed-degrees): their mean "
+            "over random channel × site graphs in which every channel keeps its number of sites and every site its "
+            "number of channels exactly.",
+        ),
+        (
+            r"p_fixed_degrees",
+            "p-value of the fixed-degree test: the share of its random graphs in which the pair shares at least as "
+            "many sites, the data counted as one graph. Never under one over the number of graphs plus one.",
+        ),
+        (
+            r"q_fixed_degrees",
+            "Benjamini–Hochberg q-value of the fixed-degree test: that p corrected for every pair of linking channels.",
+        ),
+        (
+            r"validated_fixed_degrees",
+            "1 when the pair shares more sites than chance under the fixed-degree test (its q under the threshold), "
+            "else 0.",
+        ),
     ),
     "links_channel_sites": ((r"messages", "Messages of the channel linking to the site."),),
     "activity_monthly": (

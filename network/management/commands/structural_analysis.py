@@ -654,8 +654,10 @@ class ResolvedOptions:
     # Event impact (interrupted time series around the recorded events)
     do_event_impact: bool = False
     event_window_weeks: int = event_impact.EVENT_WINDOW_WEEKS_DEFAULT
-    # Outbound-link layer (network.link_layer): the sites linked to, by domain category.
+    # Outbound-link layer (network.link_layer): the sites linked to, by domain category; and whether its
+    # co-linking pairs are also tested against random graphs keeping every number of links exactly.
     do_links: bool = False
+    colinking_fixed_degrees: bool = False
     # The Audience page's sections over the export's scope (network.audience_layer) — on unless --no-audience.
     do_audience: bool = True
     # The home page's monthly charts and totals over the export's scope (network.activity_layer) — on unless
@@ -784,6 +786,7 @@ class ResolvedOptions:
             "event_impact": self.do_event_impact,
             "event_window_weeks": self.event_window_weeks,
             "links": self.do_links,
+            "colinking_fixed_degrees": self.colinking_fixed_degrees,
             "audience": self.do_audience,
             "activity": self.do_activity,
             "interest_structural": self.do_interest_structural,
@@ -1686,6 +1689,21 @@ class Command(BaseCommand):
                 "alternative shares), a sites table, a label × category matrix and statistically validated "
                 "co-linking pairs. Writes data/links.json; links.html with --html, links.xlsx with --xlsx, "
                 "links_channel_sites.csv with --csv. See docs/outbound-links.md."
+            ),
+        )
+        parser.add_argument(
+            "--colinking-fixed-degrees",
+            dest="colinking_fixed_degrees",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help=(
+                "With --links: test the co-linking pairs a second time, against random channel × site graphs in "
+                "which every channel links to exactly as many sites as it does and every site is linked by exactly "
+                "as many channels (the test of every export keeps these numbers on average, and is the stricter "
+                f"of the two). The graphs are drawn, up to {link_layer.COLINK_FIXED_MAX_GRAPHS:,} of them for the "
+                "whole network and again for each timeline period: minutes of processor on a few hundred linking "
+                "channels. Adds its expected shared sites, p, q and verdict beside the others. Off by default. See "
+                "docs/outbound-links.md."
             ),
         )
         parser.add_argument(
@@ -2911,6 +2929,7 @@ class Command(BaseCommand):
         mrqap_permutations: int = mrqap.MRQAP_PERMUTATIONS_DEFAULT,
         do_dyadic_export: bool = False,
         do_links: bool = False,
+        colinking_fixed_degrees: bool = False,
         do_audience: bool = False,
     ) -> dict | None:
         """Run the full export pipeline for one timeline period and write its ``data_<key>/`` files.
@@ -3021,6 +3040,8 @@ class Command(BaseCommand):
                 start_date=start_date,
                 end_date=end_date,
                 environment_depth=options.get("environment_depth"),
+                colinking_fixed_degrees=colinking_fixed_degrees,
+                pool=self._workers,
             )
             measures_labels += link_layer.inject_node_scores(graph_data, links_payload)
 
@@ -3524,6 +3545,7 @@ class Command(BaseCommand):
             do_dyadic_export=_o("dyadic_export", False),
             do_event_impact=_o("event_impact", False),
             do_links=_o("links", False),
+            colinking_fixed_degrees=bool(_o("colinking_fixed_degrees", False)),
             do_audience=_o("audience", True),
             do_activity=_o("activity", True),
             event_window_weeks=max(
@@ -3880,12 +3902,18 @@ class Command(BaseCommand):
                 start_date=opts.start_date,
                 end_date=opts.end_date,
                 environment_depth=opts.environment_depth,
+                colinking_fixed_degrees=opts.colinking_fixed_degrees,
+                pool=self._workers,
             )
             measures_labels += link_layer.inject_node_scores(graph_data, global_links_payload)
             summary = global_links_payload["summary"]
+            colinking = global_links_payload["colinking"]
+            fixed = colinking.get("fixed")
             self.stdout.write(
                 f"{summary['sites']} sites over {summary['linking_messages']} messages "
-                f"({global_links_payload['colinking']['validated']} validated co-linking pairs)"
+                f"({colinking['validated']} validated co-linking pairs"
+                + (f"; {fixed['validated']} against fixed degrees, on {fixed['graphs']} random graphs" if fixed else "")
+                + ")"
             )
 
         # The Audience page's sections over the export's own scope (observed in-target channels, its dates).
@@ -4507,6 +4535,7 @@ class Command(BaseCommand):
                     "mrqap_permutations": opts.mrqap_permutations,
                     "do_dyadic_export": opts.do_dyadic_export,
                     "do_links": opts.do_links,
+                    "colinking_fixed_degrees": opts.colinking_fixed_degrees,
                     # A full range without a reply in scope has none in any period either.
                     "do_audience": audience_result is not None,
                 }

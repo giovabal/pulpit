@@ -1140,10 +1140,10 @@ def write_links_xlsx(
         CATEGORY_COLUMNS,
         CHANNEL_COLUMNS,
         CHANNEL_SITE_COLUMNS,
-        PAIR_COLUMNS,
         SITE_COLUMNS,
         channel_site_rows,
         flat_rows,
+        pair_columns,
     )
 
     wb = _new_workbook(project_title)
@@ -1152,7 +1152,8 @@ def write_links_xlsx(
         headers = [name for name, _ in columns]
         _table_sheet(wb, title, headers, [(p, flat_rows(columns, scope.get(key, []))[1]) for p, scope in periods])
     _table_sheet(wb, "Categories", *_single(flat_rows(CATEGORY_COLUMNS, payload.get("categories", []))))
-    _table_sheet(wb, "Co-linking", *_single(flat_rows(PAIR_COLUMNS, payload.get("colinking", {}).get("pairs", []))))
+    pairs = payload.get("colinking", {}).get("pairs", [])
+    _table_sheet(wb, "Co-linking", *_single(flat_rows(pair_columns(payload), pairs)))
     _table_sheet(wb, "Channel sites", list(CHANNEL_SITE_COLUMNS), [("", channel_site_rows(payload))])
     for matrix in payload.get("matrices", []):
         _table_sheet(

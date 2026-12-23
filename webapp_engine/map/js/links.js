@@ -5,7 +5,9 @@
 //   - matrix:     labels × categories for one partition label group
 //   - channels:   one row per observed channel with its link measures
 //   - sites:      one row per linked site
-//   - pairs:      co-linking pairs, validated against the bipartite configuration model
+//   - pairs:      co-linking pairs, validated against the bipartite configuration model; with
+//                 --colinking-fixed-degrees also against random graphs keeping every number of links
+//                 exactly (colinking.fixed, and q_fixed / validated_fixed on each pair)
 //
 // Period switcher: same pattern as dominance.js — when opened from a per-period data dir the
 // "All" button fetches the global payload from data/.
@@ -62,6 +64,13 @@ var PAIR_COLUMNS = [
     { label: "q", number: true, title: "Benjamini–Hochberg adjusted p-value of the number of shared sites under the bipartite configuration model, over every pair of linking channels" },
     { label: "Shared sites (rarest first)", number: false },
 ];
+// The column the fixed-degree test adds, before the shared sites.
+var PAIR_FIXED_COLUMN = { label: "q, fixed degrees", number: true, title: "Benjamini–Hochberg adjusted p-value of the number of shared sites against random channel × site links keeping each channel's number of sites and each site's number of channels exactly; the p is the share of the random graphs in which the pair shares at least as many sites" };
+// The filters of the pairs the fixed-degree test adds, after "Validated, across labels".
+var PAIR_FIXED_FILTERS = [
+    ["fixed", "Validated with fixed degrees"],
+    ["fixed-cross", "Validated with fixed degrees, across labels"],
+];
 
 function _swatch(color) {
     return "<span class=\"d-inline-block rounded-1 me-1 align-middle\" style=\"width:.8em;height:.8em;background:" + escHtml(color || NO_CATEGORY_COLOR) + "\" aria-hidden=\"true\"></span>";
@@ -84,7 +93,8 @@ function _renderPreamble() {
         fmtInt(s.linking_messages) + " of " + fmtInt(s.messages) + " messages (" + _fmtShare(s.link_share) + ") carry " +
         fmtInt(s.link_events) + " links to " + fmtInt(s.sites) + " sites, " + _fmtShare(s.categorised_share) +
         " of them to a categorised site. " + fmtInt(co.validated) + " co-linking pairs validated at q < " + co.q_threshold +
-        " out of " + fmtInt(co.tested) + " pairs of linking channels.";
+        " out of " + fmtInt(co.tested) + " pairs of linking channels" +
+        (co.fixed ? "; " + fmtInt(co.fixed.validated) + " with every number of links kept exactly (" + fmtInt(co.fixed.both) + " by both tests)" : "") + ".";
     var target = document.getElementById("ln-preamble");
     target.innerHTML = "";
     target.appendChild(p);
@@ -249,27 +259,56 @@ function _renderSites() {
 
 // ── Co-linking pairs ─────────────────────────────────────────────────────────
 
+// The filters of the fixed-degree test are offered only where it was run (a period switch can change that).
+function _syncPairFilters(fixed) {
+    var select = document.getElementById("ln-pair-filter");
+    var present = !!select.querySelector("option[value=\"fixed\"]");
+    if (fixed && !present) {
+        var before = select.querySelector("option[value=\"all\"]");
+        PAIR_FIXED_FILTERS.forEach(function(f) {
+            var option = document.createElement("option");
+            option.value = f[0];
+            option.textContent = f[1];
+            select.insertBefore(option, before);
+        });
+    } else if (!fixed && present) {
+        if (select.value.indexOf("fixed") === 0) select.value = "validated";
+        PAIR_FIXED_FILTERS.forEach(function(f) { select.querySelector("option[value=\"" + f[0] + "\"]").remove(); });
+    }
+}
+
 function _renderPairs() {
+    var co = _payload.colinking || {};
+    var fixed = co.fixed || null;
+    _syncPairFilters(fixed);
     var filter = document.getElementById("ln-pair-filter").value;
     var needle = (document.getElementById("ln-pair-search").value || "").trim().toLowerCase();
-    var co = _payload.colinking || {};
+    var byFixed = filter.indexOf("fixed") === 0;
+    var across = filter === "cross" || filter === "fixed-cross";
     var table = document.getElementById("ln-pairs");
-    _header(table, PAIR_COLUMNS);
+    _header(table, fixed ? PAIR_COLUMNS.slice(0, -1).concat([PAIR_FIXED_COLUMN], PAIR_COLUMNS.slice(-1)) : PAIR_COLUMNS);
     var all = co.pairs || [];
     var rows = [];
     all.forEach(function(p) {
-        if (filter !== "all" && !p.validated) return;
-        if (filter === "cross" && p.a.organization === p.b.organization) return;
+        if (filter !== "all" && !(byFixed ? p.validated_fixed : p.validated)) return;
+        if (across && p.a.organization === p.b.organization) return;
         if (!_matches(needle, [p.a.label, p.a.organization, p.b.label, p.b.organization].concat(p.common))) return;
         rows.push("<tr>" + _channelCell(p.a) + _channelCell(p.b) +
             _numCell(p.shared, fmtInt(p.shared)) +
             _numCell(p.expected, fmtFixed(p.expected, 1)) +
             qCell(p.q) +
+            (fixed ? qCell(p.q_fixed) : "") +
             "<td class=\"small\">" + p.common.map(escHtml).join(", ") + "</td></tr>");
     });
     table.querySelector("tbody").innerHTML = rows.join("");
+    // What the fixed-degree q rests on: its random graphs, and how many pairs they can validate at the least.
+    var fixedNote = "";
+    if (fixed && fixed.graphs) {
+        fixedNote = " Fixed degrees: " + fmtInt(fixed.graphs) + " random graphs, so no p under 1 in " + fmtInt(fixed.graphs + 1) +
+            (fixed.pairs_needed > 1 ? "; pairs are validated only if at least " + fmtInt(fixed.pairs_needed) + " of them are reached in none of the graphs" : "") + ".";
+    }
     document.getElementById("ln-pair-count").textContent = fmtInt(rows.length) + " of " + fmtInt(all.length) +
-        " listed pairs shown (pairs sharing at least " + co.min_shared + " sites). " + sigLegend("q");
+        " listed pairs shown (pairs sharing at least " + co.min_shared + " sites). " + sigLegend("q") + fixedNote;
     initSortableTables();
 }
 

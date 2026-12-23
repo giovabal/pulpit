@@ -34,6 +34,8 @@ class RerunExportTests(TestCase):
         "0.1",
         "--backbone-single-ties",
         "test",
+        "--links",
+        "--colinking-fixed-degrees",
         "--timeline-step",
         "quarter",
         "--include-lost",
@@ -65,7 +67,7 @@ class RerunExportTests(TestCase):
         self.assertEqual(
             set(unrecorded), {"--dead-leaves-color", "--community-palette", "--community-palette-reversed"}
         )
-        for flag in ("--backbone-single-ties", "--include-lost", "--no-mentions"):
+        for flag in ("--backbone-single-ties", "--include-lost", "--no-mentions", "--colinking-fixed-degrees"):
             self.assertIn(flag, again)
 
     def test_an_older_export_names_what_it_does_not_record(self) -> None:

@@ -85,6 +85,7 @@ SCOPES: frozenset[str] = frozenset(
         "timeline",
         "event_impact",
         "links",
+        "colinking_fixed",
         "audience",
         "activity",
     }
@@ -197,6 +198,7 @@ _SECTION_BY_SCOPE: dict[str, str] = {
     "timeline": "Timeline",
     "event_impact": "Event impact",
     "links": "Outbound links",
+    "colinking_fixed": "Outbound links",
     "audience": "Audience",
     "activity": "Activity over time",
 }
@@ -229,6 +231,7 @@ _SCOPE_LABELS: dict[str, str] = {
     "timeline": "timeline",
     "event_impact": "event impact",
     "links": "outbound links",
+    "colinking_fixed": "fixed-degree co-linking test",
     "audience": "audience",
     "activity": "activity over time",
     "strategy:LABELGROUP": "label-group partitions",
@@ -397,6 +400,8 @@ def active_scopes(opts: Any, *, coordination_laid_out: bool = True) -> set[str]:
         scopes.add("event_impact")
     if getattr(opts, "do_links", False):
         scopes.add("links")
+        if getattr(opts, "colinking_fixed_degrees", False):
+            scopes.add("colinking_fixed")
     if getattr(opts, "do_audience", False):
         scopes.add("audience")
     if getattr(opts, "do_activity", False):
@@ -1469,6 +1474,13 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                         _code("--links"),
                         "The sites the observed channels link to, read against the domain categories of Manage → "
                         "Domains as they stood at export time.",
+                    ),
+                    (
+                        "Co-linking: fixed-degree test",
+                        _yes(getattr(opts, "colinking_fixed_degrees", False)),
+                        _code("--colinking-fixed-degrees"),
+                        "Whether the co-linking pairs are also tested against random graphs keeping every "
+                        "channel's and every site's number of links exactly, beside the test every export runs.",
                     ),
                 ],
             )

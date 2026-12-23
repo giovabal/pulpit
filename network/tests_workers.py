@@ -370,6 +370,10 @@ class SameExportTests(TestCase):
                             telegram_id=n, channel=a, date=day + datetime.timedelta(hours=n), forwarded_from=b
                         )
                         n += 1
+                # Three sites of five for each channel: pairs of channels share sites, for the co-linking tests.
+                sites = " ".join(f"https://site{k}.example/page" for k in (i % 3, (i + 1) % 3, 3 + i % 2))
+                Message.objects.create(telegram_id=n, channel=a, date=day + datetime.timedelta(hours=n), message=sites)
+                n += 1
 
     FLAGS = (
         "--graph-2d",
@@ -394,6 +398,8 @@ class SameExportTests(TestCase):
         "--mrqap",
         "--mrqap-permutations",
         "20",
+        "--links",
+        "--colinking-fixed-degrees",
         "--timeline-step",
         "year",
     )
@@ -429,7 +435,8 @@ class SameExportTests(TestCase):
         handed = set(pools[0].handed)
         # Everything that can be handed out was: the detections, the fits of the block models, the maps and an extra layout, the random
         # networks of the modularity tests and of the label flows, the attack curves of the robustness
-        # analysis, the regression, the activity, and each period of the timeline.
+        # analysis, the regression, the activity, the chains of the co-linking pairs' fixed-degree test, and each
+        # period of the timeline.
         self.assertLessEqual(
             {
                 "detect_apart",
@@ -444,6 +451,7 @@ class SameExportTests(TestCase):
                 "order_curves",
                 "design_and_mrqap",
                 "compute_activity",
+                "curveball_chain",
                 "export_period_apart",
             },
             handed,
@@ -451,6 +459,8 @@ class SameExportTests(TestCase):
         self.assertEqual(pools[0].handed.count("export_period_apart"), 2)
         self.assertEqual(sorted(alone), sorted(apart))
         self.assertIn("data_2023/channels.json", alone)
+        self.assertGreater(alone["data/links.json"]["colinking"]["fixed"]["graphs"], 0)
+        self.assertTrue(alone["data_2023/links.json"]["colinking"]["pairs"])
         for name in alone:
             self.assertEqual(alone[name], apart[name], name)
 

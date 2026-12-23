@@ -17,6 +17,7 @@ configuration/.env
 configuration/.operations-crawl-*
 configuration/.operations-structural-*
 *.sqlite3*
+validation/snapshot/
 *.session
 *.session-journal
 node_modules/

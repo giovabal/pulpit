@@ -69,7 +69,11 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
         ("links.xlsx", "Channels", [name for name, _get in link_layer.CHANNEL_COLUMNS]),
         ("links.xlsx", "Sites", [name for name, _get in link_layer.SITE_COLUMNS]),
         ("links.xlsx", "Categories", [name for name, _get in link_layer.CATEGORY_COLUMNS]),
-        ("links.xlsx", "Co-linking", [name for name, _get in link_layer.PAIR_COLUMNS]),
+        (
+            "links.xlsx",
+            "Co-linking",
+            [name for name, _get in link_layer.PAIR_COLUMNS + link_layer.PAIR_FIXED_COLUMNS],
+        ),
         ("links.xlsx", "Channel sites", list(link_layer.CHANNEL_SITE_COLUMNS)),
         ("data/near_copies.csv", "", list(exporter._NEAR_COPY_COLUMNS)),
         (

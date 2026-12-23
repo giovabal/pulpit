@@ -804,6 +804,10 @@ class RunTaskViewTests(TestCase):
         self.assertEqual(args[args.index("--image-copy-distance") + 1], "4")
         self.assertIn("--links", args)
         self.assertIn("--no-links", _build_args("structural_analysis", FakePost()))
+        # The co-linking pairs' second test is off unless its box is ticked.
+        self.assertIn("--no-colinking-fixed-degrees", args)
+        asked = _build_args("structural_analysis", FakePost({"links": "on", "colinking_fixed_degrees": "on"}))
+        self.assertIn("--colinking-fixed-degrees", asked)
 
     def test_structural_audience_flag(self):
         self.assertIn("--audience", _build_args("structural_analysis", FakePost({"audience": "on"})))

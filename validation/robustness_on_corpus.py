@@ -20,7 +20,8 @@ scores that reach zero, and the order of the channels with the same score) and �
 
     python validation/robustness_on_corpus.py --like-export NAME          # some minutes on 12 processors
 
-Read on a real corpus of 395 channels and 7,799 ties, with the five default attacks and the adaptive collective
+Read on a real corpus of 395 channels and 7,799 ties, with the command's default attacks (random failure, in- and
+out-strength, PageRank, betweenness: the Operations panel's four and out-strength) and the adaptive collective
 influence one. The backbones held 1,162 ties (keep) and 1,136 (test): 26 ties, 2%; the attacks came in the same
 order by R on two of the four damage metrics, the largest shift in R was 0.05, none of 20 z-scores of 2 or more
 changed side, and random failure on the weak component read −16.0 and −10.6. With 5% of the channels removed

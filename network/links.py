@@ -150,6 +150,13 @@ SITE_RULE = (
     "one count per (message, site)"
 )
 
+#: The category of a site without one of its own.
+CATEGORY_RULE = (
+    "a site has its own row's category; a site not indexed yet, and a new row of the index, take that of their "
+    "hosting platform's row, else that of the name they were part of before the Public Suffix List told them "
+    "apart (the public suffix itself or a tail of it: mf.gov.pl takes gov.pl's)"
+)
+
 _SOURCE = "network/links.py"
 
 #: The rules fixed in this module (``PARAMETERS.md``).
@@ -198,6 +205,15 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="links",
         affects="Hosts left out: a t.me link is a citation already in the graph.",
         source=f"{_SOURCE}: TELEGRAM_HOSTS",
+    ),
+    FixedParameter(
+        name="Outbound links: category of a site without one",
+        value=CATEGORY_RULE,
+        scope="links",
+        affects="The category shares and the label × category matrix, for the sites the analyst has not filed: "
+        "a category given until 0.32 to a name that stood for every site under a suffix (gov.pl) still counts for "
+        "those sites, until each is given its own.",
+        source=f"{_SOURCE}: CATEGORY_RULE",
     ),
 )
 
@@ -298,6 +314,40 @@ def platform_of(site: str) -> str:
     return domain if domain in PLATFORM_HOSTS and site != domain else ""
 
 
+def merged_names(site: str) -> list[str]:
+    """The names *site* can have been part of before its public suffix was told from the list: that suffix, and
+    each shorter tail of it down to two labels, the longest first (``mf.gov.pl`` → ``gov.pl``).
+
+    Until 0.32 a site was the last two labels of its host (three under a short list of suffixes), so every site
+    under a suffix that list did not hold was one name, the suffix itself or a tail of it, and a category may
+    have been given to that name. Empty for a site under a one-label suffix, for one that is more than its
+    suffix and a label (a platform's outlet, a service host) and for an IP address.
+    """
+    try:
+        ipaddress.ip_address(site)
+    except ValueError:
+        pass
+    else:
+        return []
+    labels = site.split(".")
+    suffix = _public_suffix_labels(labels)
+    if suffix < 2 or len(labels) != suffix + 1:
+        return []
+    return [".".join(labels[start:]) for start in range(1, len(labels) - 1)]
+
+
+def inherited_category(site: str, category_of: "dict[str, int | None]") -> int | None:
+    """The category a *site* without one of its own takes (:data:`CATEGORY_RULE`): its hosting platform's, else
+    that of the name it was part of until its public suffix was read from the list (:func:`merged_names`)."""
+    platform = platform_of(site)
+    if platform:
+        return category_of.get(platform)
+    for name in merged_names(site):
+        if category_of.get(name) is not None:
+            return category_of[name]
+    return None
+
+
 def message_urls(text: str | None, webpage_url: str | None = None, link_urls: Iterable[str] | None = None) -> list[str]:
     """Every URL a message carries: its text URLs, its captured link entities and buttons, its preview."""
     urls = text_urls(text)
@@ -344,9 +394,11 @@ def scan_message_sites(
 def index_domains(*, progress: Callable[[str], None] | None = None) -> dict[str, int]:
     """Rebuild the ``Domain`` counts from the in-target channels' alive, in-period messages.
 
-    Every site seen gets a row (new ones inherit the category of their hosting platform's own row, so a new
-    ``name.substack.com`` is filed with ``substack.com``); a row no message links to any more keeps its
-    category and note with zero counts. Returns ``{"messages", "domains", "new"}``.
+    Every site seen gets a row. A new one takes the category of its hosting platform's own row (a new
+    ``name.substack.com`` is filed with ``substack.com``), else that of the name it was part of before its
+    public suffix was read from the list (a new ``mf.gov.pl`` is filed with ``gov.pl``:
+    :func:`inherited_category`). A row no message links to any more keeps its category and note with zero
+    counts. Returns ``{"messages", "domains", "new"}``.
     """
     from network.utils import channel_cutoff_q
     from webapp.models import Domain
@@ -372,7 +424,7 @@ def index_domains(*, progress: Callable[[str], None] | None = None) -> dict[str,
     new_rows = []
     for site in posts:
         if site not in existing:
-            new_rows.append(Domain(name=site, category_id=category_of.get(platform_of(site))))
+            new_rows.append(Domain(name=site, category_id=inherited_category(site, category_of)))
     Domain.objects.bulk_create(new_rows, batch_size=500)
     rows = list(Domain.objects.all())
     for row in rows:
@@ -397,8 +449,8 @@ def domain_categories() -> "tuple[dict[str, int | None], dict[int, Any]]":
 
 
 def category_for(site: str, site_categories: dict[str, int | None]) -> int | None:
-    """The category of *site*: its own row's, else its hosting platform's (a site not indexed yet)."""
+    """The category of *site*: its own row's, else, for a site not indexed yet, the one it would be given when
+    indexed (:func:`inherited_category`)."""
     if site in site_categories:
         return site_categories[site]
-    platform = platform_of(site)
-    return site_categories.get(platform) if platform else None
+    return inherited_category(site, site_categories)

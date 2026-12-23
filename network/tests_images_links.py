@@ -10,9 +10,9 @@ from pathlib import Path
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings, tag
 
-from network import dyads, exporter, link_layer
+from network import dyads, exporter, link_layer, workers
 from network.graph_builder import build_graph
 from network.image_copies import find_image_copies, image_copies_for_channels
 from network.links import index_domains, message_sites, platform_of, site_of, text_urls
@@ -20,6 +20,7 @@ from network.measures import apply_content_originality, apply_visual_originality
 from network.utils import channel_cutoff_q, citation_count
 from webapp.models import Domain, DomainCategory, ImageFingerprint, Message, MessagePicture
 from webapp.test_helpers import make_channel, make_label
+from webapp_engine.test_runner import STARTS_PROCESSES
 
 import numpy as np
 
@@ -117,11 +118,18 @@ class ImageCopyGraphTests(TestCase):
         self.assertEqual(detection["image_posts"], {self.origin.pk: 1, self.copier.pk: 1})
         self.assertEqual(detection["copied_posts"], {self.copier.pk: 1})
 
-    def test_a_hash_without_its_31_bits_is_not_a_fingerprint(self) -> None:
-        # Images of bands were hashed on the few frequencies above the median until 0.32, and two of them lay a
-        # bit or two apart without showing the same thing. Such rows may still be stored: they are not read.
-        ImageFingerprint.objects.filter(telegram_id=77).update(phash=0b1111)
-        ImageFingerprint.objects.filter(telegram_id=78).update(phash=0b0111)
+    def test_the_hash_of_an_image_of_bands_is_not_a_fingerprint(self) -> None:
+        # Images of bands were hashed until 0.32, on the few frequencies of the one row or column of the block
+        # that holds them, and two of them lay a bit or two apart without showing the same thing. Such rows may
+        # still be stored: they are not read.
+        across = [sum(1 << (63 - 8 * row) for row in rows) for rows in ((1, 2, 4), (1, 2, 5))]  # the first column
+        ImageFingerprint.objects.filter(telegram_id=77).update(phash=across[0])
+        ImageFingerprint.objects.filter(telegram_id=78).update(phash=across[1])
+        detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
+        self.assertEqual(detection["links"], [])
+        down = [0b0110_0001 << 56, 0b0110_0010 << 56]  # bands down the image: the first row
+        ImageFingerprint.objects.filter(telegram_id=77).update(phash=down[0] - (1 << 64) if down[0] >> 63 else down[0])
+        ImageFingerprint.objects.filter(telegram_id=78).update(phash=down[1] - (1 << 64) if down[1] >> 63 else down[1])
         detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
         self.assertEqual(detection["links"], [])
         self.assertEqual(detection["hashed"], 0)
@@ -129,6 +137,13 @@ class ImageCopyGraphTests(TestCase):
         _picture(Message.objects.create(telegram_id=4, channel=self.copier, date=_day(3), message="again"), 77)
         detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
         self.assertEqual([link.distance for link in detection["links"]], [0])
+
+    def test_a_hash_with_ties_at_the_median_is_read(self) -> None:
+        # A mirror-symmetric picture has half its frequencies at zero: fewer than 31 bits, on both axes.
+        ImageFingerprint.objects.filter(telegram_id=77).update(phash=0b1111_0000_1111)
+        ImageFingerprint.objects.filter(telegram_id=78).update(phash=0b1111_0000_1110)
+        detection = image_copies_for_channels([self.origin.pk, self.copier.pk], cutoff_q=channel_cutoff_q(), distance=6)
+        self.assertEqual([link.distance for link in detection["links"]], [1])
 
     def test_off_by_default(self) -> None:
         graph, _, edge_list, _ = build_graph()
@@ -309,6 +324,33 @@ class IndexDomainsTests(TestCase):
         self.assertEqual(outlet.category, Domain.objects.get(name="substack.com").category)
         self.assertFalse(Domain.objects.filter(name="gab.com", posts__gt=0).exists())
 
+    def test_a_site_under_a_suffix_takes_the_category_of_the_name_it_was_part_of(self) -> None:
+        # Until 0.32 every site under gov.pl was the site gov.pl. The category that name was given is the one
+        # its sites start with, at the next rebuild and, before it, in an export.
+        from network.links import category_for, domain_categories, inherited_category, merged_names
+
+        self.assertEqual(merged_names("mf.gov.pl"), ["gov.pl"])
+        self.assertEqual(merged_names("school.pvt.k12.ma.us"), ["pvt.k12.ma.us", "k12.ma.us", "ma.us"])
+        self.assertEqual(merged_names("example.com"), [])  # a one-label suffix was never a name
+        self.assertEqual(merged_names("joe.substack.com"), [])
+        self.assertEqual(merged_names("192.168.10.20"), [])
+        state = DomainCategory.objects.create(name="State")
+        Domain.objects.create(name="gov.pl", category=state)
+        Domain.objects.create(name="edu.pl")  # a merged name the analyst left without a category
+        Message.objects.create(telegram_id=5, channel=self.b, date=_day(3), message="https://www.mf.gov.pl/a")
+        Message.objects.create(telegram_id=6, channel=self.b, date=_day(3), message="https://uw.edu.pl/b")
+        categories, _by_id = domain_categories()
+        self.assertEqual(category_for("mf.gov.pl", categories), state.pk)  # not indexed yet
+        self.assertIsNone(category_for("uw.edu.pl", categories))
+        self.assertIsNone(inherited_category("example.com", categories))
+        index_domains()
+        self.assertEqual(Domain.objects.get(name="mf.gov.pl").category, state)
+        self.assertIsNone(Domain.objects.get(name="uw.edu.pl").category)
+        # A row of its own decides from then on, with or without a category.
+        Domain.objects.filter(name="mf.gov.pl").update(category=None)
+        categories, _by_id = domain_categories()
+        self.assertIsNone(category_for("mf.gov.pl", categories))
+
     def test_a_site_no_longer_linked_keeps_its_row_with_zero_counts(self) -> None:
         index_domains()
         Domain.objects.filter(name="joe.substack.com").update(note="their newsletter")
@@ -429,6 +471,39 @@ class ImageAndLinkExportTests(TestCase):
         self.assertIn("Image copies", parameters)
         self.assertIn("Outbound links", parameters)
         self.assertIn("links.html", (export / "index.html").read_text())
+        # The fixed-degree test is asked for: without it nothing of it is written.
+        self.assertIs(summary["options"]["colinking_fixed_degrees"], False)
+        self.assertIsNone(json.loads((export / "data" / "links.json").read_text())["colinking"]["fixed"])
+        self.assertIn("| Co-linking: fixed-degree test | no | `--colinking-fixed-degrees` |", parameters)
+        self.assertNotIn("random graphs of the fixed-degree test", parameters)
+        with open(export / "links_colinking.csv", newline="") as handle:
+            self.assertNotIn("p_fixed_degrees", next(csv.reader(handle)))
+
+    def test_the_fixed_degree_test_is_written_when_asked_for(self) -> None:
+        # Four channels linking to enough of the same sites for pairs to be listed.
+        sites = ["one.example", "two.example", "three.example", "four.example", "five.example"]
+        text = " ".join(f"https://{site}/x" for site in sites[:3])
+        Message.objects.create(telegram_id=10, channel=self.a, date=_day(4), message=text)
+        Message.objects.create(telegram_id=11, channel=self.b, date=_day(4), message=text + f" https://{sites[3]}/y")
+        export = self._run("--links", "--colinking-fixed-degrees", "--xlsx", "--csv", "--timeline-step", "year")
+        summary = json.loads((export / "summary.json").read_text())
+        self.assertIs(summary["options"]["colinking_fixed_degrees"], True)
+        for folder in ("data", "data_2024"):
+            colinking = json.loads((export / folder / "links.json").read_text())["colinking"]
+            self.assertEqual(colinking["fixed"]["graphs"], link_layer.fixed_degree_graphs(colinking["tested"]))
+            self.assertEqual(colinking["fixed"]["pairs_needed"], 1)
+            pair = colinking["pairs"][0]
+            self.assertEqual(pair["shared"], 3)
+            self.assertTrue(0 < pair["p_fixed"] <= 1 and pair["p_fixed"] <= pair["q_fixed"] <= 1)
+        with open(export / "links_colinking.csv", newline="") as handle:
+            header = next(csv.reader(handle))
+        self.assertEqual(
+            header[-4:],
+            ["expected_shared_fixed_degrees", "p_fixed_degrees", "q_fixed_degrees", "validated_fixed_degrees"],
+        )
+        parameters = (export / "PARAMETERS.md").read_text()
+        self.assertIn("| Co-linking: fixed-degree test | yes | `--colinking-fixed-degrees` |", parameters)
+        self.assertIn("Co-linking: random graphs of the fixed-degree test", parameters)
 
     def test_distance_outside_64_bits_is_rejected(self) -> None:
         with self.assertRaises(CommandError):
@@ -508,3 +583,121 @@ class ColinkingNullTests(TestCase):
                 if "0" not in (pair["a"]["id"], pair["b"]["id"]) and "1" not in (pair["a"]["id"], pair["b"]["id"])
             )
         )
+
+
+def _popular_sites() -> tuple[dict, dict, dict]:
+    """Ten channels all linking the same three platforms, two of them sharing three rare sites besides."""
+    channel_sites = {str(i): collections.Counter({"x.com": 1, "youtube.com": 1, "gab.com": 1}) for i in range(10)}
+    for site in ("shop.example", "fund.example", "club.example"):
+        channel_sites["0"][site] = 1
+        channel_sites["1"][site] = 1
+    for i in range(2, 10):
+        channel_sites[str(i)][f"own{i}.example"] = 1
+    site_channels = collections.defaultdict(set)
+    for node, sites in channel_sites.items():
+        for site in sites:
+            site_channels[site].add(node)
+    return channel_sites, site_channels, {n: {"id": n, "label": n, "organization": ""} for n in channel_sites}
+
+
+class FixedDegreeTestTests(SimpleTestCase):
+    """``--colinking-fixed-degrees``: the co-linking pairs against random graphs keeping both degree sequences."""
+
+    #: The sites of five channels, small enough for every graph with these degrees to be written out.
+    ROWS = ([0, 1, 2], [0, 1, 3], [0, 4], [1, 2, 4, 5], [0, 5])
+    SITES = 6
+
+    def _pairs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        held = [set(sites) for sites in self.ROWS]
+        pairs = [(i, j) for i in range(len(held)) for j in range(i + 1, len(held)) if held[i] & held[j]]
+        a, b = (np.array(side) for side in zip(*pairs, strict=True))
+        return a, b, np.array([len(held[i] & held[j]) for i, j in pairs])
+
+    def test_the_random_graphs_are_those_with_the_same_degrees(self) -> None:
+        import itertools
+
+        a, b, k = self._pairs()
+        by_site = collections.Counter(site for sites in self.ROWS for site in sites)
+        every = [
+            [set(sites) for sites in graph]
+            for graph in itertools.product(*(itertools.combinations(range(self.SITES), len(r)) for r in self.ROWS))
+            if collections.Counter(site for sites in graph for site in sites) == by_site
+        ]
+        self.assertEqual(len(every), 2204)
+        exact_p = [
+            sum(len(g[i] & g[j]) >= shared for g in every) / len(every) for i, j, shared in zip(a, b, k, strict=True)
+        ]
+        exact_mean = [sum(len(g[i] & g[j]) for g in every) / len(every) for i, j in zip(a, b, strict=True)]
+        test = link_layer.fixed_degree_test(list(self.ROWS), self.SITES, a, b, k, tested=10, graphs=6000)
+        self.assertEqual(test["graphs"], 6000)
+        self.assertLess(float(np.abs(test["exceedances"] / 6000 - exact_p).max()), 0.02)
+        self.assertLess(float(np.abs(test["expected"] - exact_mean).max()), 0.04)
+        # The data counts as one graph: no p is 0, and none is under one over the graphs plus one.
+        self.assertTrue(np.allclose(test["p"], (1 + test["exceedances"]) / 6001))
+
+    def test_the_graphs_are_enough_for_one_pair_alone_up_to_the_cap(self) -> None:
+        chains, level = link_layer.COLINK_FIXED_CHAINS, link_layer.COLINK_Q_THRESHOLD
+        for tested in (1, 10, 45, 1225, 9999):
+            graphs = link_layer.fixed_degree_graphs(tested)
+            self.assertEqual(graphs % chains, 0)
+            # A pair reached in no graph has q = tested ÷ (graphs + 1): under the level.
+            self.assertLess(tested / (graphs + 1), level)
+            self.assertEqual(link_layer.pairs_needed(tested, graphs), 1)
+        self.assertEqual(link_layer.fixed_degree_graphs(10), 220)
+        # At the cap a pair alone cannot pass: the run says how many must.
+        self.assertEqual(link_layer.fixed_degree_graphs(42_778), link_layer.COLINK_FIXED_MAX_GRAPHS)
+        self.assertEqual(link_layer.pairs_needed(42_778, 200_000), 5)
+        q = link_layer._bh(np.full(5, 1 / 200_001), 42_778)
+        self.assertTrue((q < level).all())
+        self.assertFalse((link_layer._bh(np.full(4, 1 / 200_001), 42_778) < level).any())
+
+    def test_the_test_adds_to_the_pairs_and_changes_nothing_else(self) -> None:
+        channel_sites, site_channels, info = _popular_sites()
+        plain = link_layer._colinking(channel_sites, site_channels, info)
+        self.assertIsNone(plain["fixed"])
+        self.assertNotIn("p_fixed", plain["pairs"][0])
+        both = link_layer._colinking(channel_sites, site_channels, info, fixed_degrees=True)
+        added = {"expected_fixed", "p_fixed", "q_fixed", "validated_fixed"}
+        self.assertEqual([{k: v for k, v in pair.items() if k not in added} for pair in both["pairs"]], plain["pairs"])
+        for key in set(plain) - {"fixed", "pairs"}:
+            self.assertEqual(both[key], plain[key], key)
+        fixed = both["fixed"]
+        self.assertEqual(fixed["graphs"], link_layer.fixed_degree_graphs(45))
+        self.assertEqual(fixed["smallest_p"], 1 / (fixed["graphs"] + 1))
+        self.assertEqual(fixed["pairs_needed"], 1)
+        top = both["pairs"][0]
+        self.assertEqual({top["a"]["id"], top["b"]["id"]}, {"0", "1"})
+        self.assertLess(top["p_fixed"], 0.05)
+        # The three platforms everyone links are shared in every graph with these degrees: p is 1.
+        self.assertTrue(all(pair["p_fixed"] == 1.0 and not pair["validated_fixed"] for pair in both["pairs"][1:]))
+        self.assertEqual(len(link_layer.pair_columns({"colinking": both})), len(link_layer.PAIR_COLUMNS) + 4)
+        self.assertEqual(link_layer.pair_columns({"colinking": plain}), link_layer.PAIR_COLUMNS)
+
+    def test_channels_sharing_no_site_leave_an_empty_test(self) -> None:
+        channel_sites = {"1": collections.Counter({"a.example": 1}), "2": collections.Counter({"b.example": 1})}
+        site_channels = {"a.example": {"1"}, "b.example": {"2"}}
+        info = {n: {"id": n, "label": n, "organization": ""} for n in channel_sites}
+        co = link_layer._colinking(channel_sites, site_channels, info, fixed_degrees=True)
+        self.assertEqual((co["fixed"]["graphs"], co["fixed"]["validated"], co["pairs"]), (0, 0, []))
+
+    def test_one_process_gives_what_no_pool_gives(self) -> None:
+        a, b, k = self._pairs()
+        alone = link_layer.fixed_degree_test(list(self.ROWS), self.SITES, a, b, k, tested=10)
+        handed = link_layer.fixed_degree_test(list(self.ROWS), self.SITES, a, b, k, tested=10, pool=workers.Workers(1))
+        self.assertTrue(np.array_equal(alone["exceedances"], handed["exceedances"]))
+        self.assertTrue(np.array_equal(alone["expected"], handed["expected"]))
+
+
+@tag(STARTS_PROCESSES)
+class FixedDegreeTestOnWorkersTests(SimpleTestCase):
+    """The chains seed themselves: two worker processes give the figures of one."""
+
+    def test_the_figures_do_not_depend_on_the_workers(self) -> None:
+        a, b, k = FixedDegreeTestTests()._pairs()
+        rows = list(FixedDegreeTestTests.ROWS)
+        alone = link_layer.fixed_degree_test(rows, FixedDegreeTestTests.SITES, a, b, k, tested=10)
+        pool = workers.Workers(2)
+        self.addCleanup(pool.close)
+        spread = link_layer.fixed_degree_test(rows, FixedDegreeTestTests.SITES, a, b, k, tested=10, pool=pool)
+        self.assertTrue(np.array_equal(alone["exceedances"], spread["exceedances"]))
+        self.assertTrue(np.array_equal(alone["expected"], spread["expected"]))

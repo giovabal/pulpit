@@ -33,7 +33,8 @@ class Command(BaseCommand):
         counts = hash_stored_pictures(limit=options["limit"], rehash=options["rehash"], progress=_progress)
         self.stdout.write(
             self.style.SUCCESS(
-                f"{counts['hashed']} file(s) fingerprinted, {counts['skipped']} skipped (unreadable or uniform), "
+                f"{counts['hashed']} file(s) fingerprinted, {counts['skipped']} skipped (unreadable, uniform or "
+                f"bands; {counts['dropped']} of them had a fingerprint, now dropped), "
                 f"{counts['unchanged']} already up to date."
             )
         )

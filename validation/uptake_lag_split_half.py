@@ -15,10 +15,10 @@ they have, and the correlation is the mean over ``--runs`` random splits.
     python validation/uptake_lag_split_half.py                 # a few seconds on 400 channels
     python validation/uptake_lag_split_half.py --window 7
 
-Read on a real corpus of 388 channels, 30-day window (323 channels with a value, 45,101 forwards timed): two
-halves agree at 0.57 for the channels with ten forwards or fewer, 0.72 from eleven to fifty, 0.93 above; a fifth
+Read on a real corpus of 395 channels, 30-day window (326 channels with a value, 45,441 forwards timed): two
+halves agree at 0.59 for the channels with ten forwards or fewer, 0.74 from eleven to fifty, 0.92 above; a fifth
 of the forwards came within three minutes of the post and half within the hour. The lag is no copy of a column
-the battery has: its rank correlation with the diffusion lag is +0.39, with the number of channels citing −0.09.
+the battery has: its rank correlation with the diffusion lag is +0.40, with the number of channels citing −0.08.
 
 The figures are those of the corpus the script is run on. It reads the database (forwards between channels:
 channel ids and dates, nothing else) and writes nothing to it.

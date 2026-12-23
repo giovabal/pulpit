@@ -1148,6 +1148,7 @@ def write_summary_json(
         "event_impact",
         "event_window_weeks",
         "links",
+        "colinking_fixed_degrees",
         "audience",
         "activity",
     )
@@ -1292,14 +1293,14 @@ def write_links_json(payload: dict, graph_dir: str) -> None:
 def write_channel_sites_csv(payload: dict, output_dir: str) -> None:
     """Write links_channel_sites.csv: one row per (channel, linked site) with the messages linking to it, plus
     links_colinking.csv with the listed co-linking pairs."""
-    from network.link_layer import CHANNEL_SITE_COLUMNS, PAIR_COLUMNS, channel_site_rows, flat_rows
+    from network.link_layer import CHANNEL_SITE_COLUMNS, channel_site_rows, flat_rows, pair_columns
 
     os.makedirs(output_dir, exist_ok=True)
     with open(os.path.join(output_dir, CHANNEL_SITES_CSV), "w", newline="", encoding="utf-8") as fh:
         writer = csv_writer(fh)
         writer.writerow(csv_header(CHANNEL_SITE_COLUMNS))
         writer.writerows(channel_site_rows(payload))
-    headers, rows = flat_rows(PAIR_COLUMNS, payload.get("colinking", {}).get("pairs", []))
+    headers, rows = flat_rows(pair_columns(payload), payload.get("colinking", {}).get("pairs", []))
     with open(os.path.join(output_dir, "links_colinking.csv"), "w", newline="", encoding="utf-8") as fh:
         writer = csv_writer(fh)
         writer.writerow(csv_header(headers))

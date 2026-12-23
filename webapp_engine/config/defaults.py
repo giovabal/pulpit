@@ -163,6 +163,9 @@ STRUCTURAL_DEFAULTS: dict = {
         "backbone_single_ties": "keep",
         # Event impact: weeks on each side of an event's week.
         "event_window_weeks": 26,
+        # Outbound links: test the co-linking pairs a second time, against random channel × site graphs keeping
+        # every channel's and every site's number of links exactly (minutes of processor; off by default).
+        "colinking_fixed_degrees": False,
         # The saved calibration (Manage → Calibration) the form starts on, by name; "" = Pulpit's own values.
         "calibration": "",
     },

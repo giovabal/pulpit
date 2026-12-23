@@ -9,7 +9,11 @@
   per message; <code>t.me</code> links are citations and stay in the network.</p>
   <p>Shares by role (monetisation, mainstream, alternative) count uncategorised links in the denominator, so they are
   lower bounds until every site is filed. <em>Co-linking</em> pairs share more sites than their activity and the
-  sites' popularity explain: bipartite configuration model, exact p-values, Benjamini–Hochberg q over every pair.</p>
+  sites' popularity explain: bipartite configuration model, exact p-values, Benjamini–Hochberg q over every pair.
+  That test keeps each channel's number of sites and each site's number of channels on average only, so it lists
+  the firmest pairs, not all of them. When the export was made with the fixed-degree test, a second q is given:
+  the same question against random links keeping both numbers exactly, which validates more pairs and is read
+  off a number of random graphs, not a formula.</p>
   <p>A link is a pointer the channel published, not a visit, a payment or an affiliation.</p>
 </details>
 <div id="timeline-nav" class="export-period-nav"></div>
@@ -106,7 +110,7 @@
 <p class="text-muted small" id="ln-pair-count">Loading…</p>
 <div class="table-responsive export-wide">
   <table class="table table-hover table-sm sortable" id="ln-pairs" aria-label="Co-linking pairs">
-    <caption class="sr-only">One row per pair of channels sharing linked sites: shared sites against the number expected by chance, q-value and the shared sites, rarest first. Sort by clicking a column heading.</caption>
+    <caption class="sr-only">One row per pair of channels sharing linked sites: shared sites against the number expected by chance, q-value (and the q-value of the fixed-degree test when it was run) and the shared sites, rarest first. Sort by clicking a column heading.</caption>
     <thead></thead>
     <tbody></tbody>
   </table>

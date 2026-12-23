@@ -16,7 +16,7 @@ convention: discarding the only incident edge of a node would isolate it from
 the network entirely.  This is Pulpit's own variant, not the paper's rule:
 Serrano et al. (2009, footnote 1) keep such an edge only when it passes the test
 at its *other* end, which gives a smaller backbone: by 2% of its ties on a real
-corpus of 388 channels, several times smaller on a sparse graph where most nodes
+corpus of 395 channels, several times smaller on a sparse graph where most nodes
 have a single edge in one direction.  ``single_ties="test"`` applies the paper's
 rule (``--backbone-single-ties test``).
 

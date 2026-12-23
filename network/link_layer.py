@@ -25,13 +25,17 @@ and reports:
   2011) is not used: it ignores that a few sites (a video platform, a mainstream network, a donation
   service) are linked by most channels, and on real data it validates four in ten of the pairs for sharing
   them. The model is conservative against the null that keeps both degree sequences exactly, which has no
-  formula (docs/outbound-links.md § Co-linking pairs; validation/colinking_nulls.py).
+  formula: ``--colinking-fixed-degrees`` adds that test beside it, on random graphs drawn by curveball
+  trades (:func:`fixed_degree_test`; docs/outbound-links.md § Co-linking pairs;
+  validation/colinking_nulls.py).
 
 One-degree reading: a link is a pointer a channel published, not a visit, a payment or an affiliation.
 """
 
 import collections
 import datetime
+import math
+import random
 from typing import Any
 
 from django.db.models import Q
@@ -59,6 +63,17 @@ COLINK_MIN_SHARED = 2
 COLINK_MAX_PAIRS = 2000
 #: Shared sites listed per co-linking pair (rarest first).
 COLINK_SITES_LISTED = 8
+#: The fixed-degree test (``--colinking-fixed-degrees``). Most random graphs it draws: under the cap it draws
+#: enough for one pair to be validated alone (:func:`fixed_degree_graphs`).
+COLINK_FIXED_MAX_GRAPHS = 200_000
+#: Chains the graphs are drawn on, each started from the data on a seed of its own: the figures do not depend
+#: on the number of worker processes.
+COLINK_FIXED_CHAINS = 20
+COLINK_FIXED_SEED = 42
+#: Trades before a chain's first graph and between two graphs kept, in units of the number of channels (one
+#: unit: every channel trades twice on average).
+COLINK_FIXED_BURN_IN = 20
+COLINK_FIXED_THINNING = 1
 #: Top sites listed per channel in the XLSX sheet.
 CHANNEL_TOP_SITES = 10
 #: Label breakdown kept per site.
@@ -100,8 +115,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "each site's popularity.",
         source=f"{_SOURCE}: bicm_probabilities, _shared_site_pvalues",
         note="Saracco, Di Clemente, Gabrielli & Squartini (2015); Saracco et al. (2017). Conservative against "
-        "the null that keeps both degrees exactly: on a real corpus it validated 73 pairs where that null "
-        "validated 300, the 73 among them.",
+        "the null that keeps both degrees exactly (--colinking-fixed-degrees adds it): on a real corpus it "
+        "validated 73 pairs where that null validated 301, the 73 among them.",
     ),
     FixedParameter(
         name="Co-linking: BiCM convergence",
@@ -117,6 +132,29 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         affects="Above this many operations the p-values use the Poisson approximation of the shared-site count "
         "(the run records which: colinking.p_method).",
         source=f"{_SOURCE}: COLINK_EXACT_BUDGET",
+    ),
+    FixedParameter(
+        name="Co-linking: fixed-degree test",
+        value=f"curveball trades; one graph kept every {COLINK_FIXED_THINNING} × the channels trades, after "
+        f"{COLINK_FIXED_BURN_IN} × the channels; {COLINK_FIXED_CHAINS} chains, seed {COLINK_FIXED_SEED}",
+        scope="colinking_fixed",
+        affects="The random channel × site graphs of --colinking-fixed-degrees: every channel's number of sites "
+        "and every site's number of channels kept exactly. A pair's p is the share of them in which it shares at "
+        "least as many sites, the data counted as one.",
+        source=f"{_SOURCE}: curveball_chain, fixed_degree_test",
+        note="Fixed degree sequence model: Zweig & Kaufmann (2011); curveball: Strona et al. (2014). The chains "
+        "are seeded one by one, so the figures are the same on any number of workers.",
+    ),
+    FixedParameter(
+        name="Co-linking: random graphs of the fixed-degree test",
+        value=f"pairs of linking channels ÷ {COLINK_Q_THRESHOLD:g}, at most {COLINK_FIXED_MAX_GRAPHS:,}",
+        scope="colinking_fixed",
+        affects="No p of the test is under one over the number of graphs. Under the cap one pair can be validated "
+        "alone; at the cap, only several pairs reached in none of the graphs (the run records how many: "
+        "colinking.fixed.pairs_needed).",
+        source=f"{_SOURCE}: fixed_degree_graphs, COLINK_FIXED_MAX_GRAPHS",
+        note="On a real corpus (293 linking channels, 42,778 pairs) the cap applied: 5 pairs needed, 99 of the "
+        "301 validated reached in none of the 200,000 graphs.",
     ),
     FixedParameter(
         name="Co-linking: minimum shared sites listed",
@@ -269,10 +307,141 @@ def _bh(pvals: np.ndarray, family: int) -> np.ndarray:
     return out
 
 
+def fixed_degree_graphs(tested: int) -> int:
+    """Random graphs the fixed-degree test draws for *tested* pairs of linking channels: enough for one pair,
+    reached in none of them, to be validated alone (its q, *tested* ÷ (graphs + 1), under the level), at most
+    ``COLINK_FIXED_MAX_GRAPHS``, and as many on every chain."""
+    wanted = min(math.floor(tested / COLINK_Q_THRESHOLD) + 1, COLINK_FIXED_MAX_GRAPHS)
+    return COLINK_FIXED_CHAINS * math.ceil(wanted / COLINK_FIXED_CHAINS)
+
+
+def pairs_needed(tested: int, graphs: int) -> int:
+    """The fewest pairs that must be reached in none of *graphs* random graphs for any pair to be validated: a
+    p is never under 1 ÷ (graphs + 1), and Benjamini–Hochberg asks of the n-th smallest p to be under
+    n × the level ÷ *tested*. 1 while the graphs are enough for a pair alone."""
+    return math.floor(tested / ((graphs + 1) * COLINK_Q_THRESHOLD)) + 1
+
+
+def curveball_chain(
+    rows: list[list[int]],
+    n_sites: int,
+    a: np.ndarray,
+    b: np.ndarray,
+    k: np.ndarray,
+    seed: int,
+    index: int,
+    graphs: int,
+    thinning: int = COLINK_FIXED_THINNING,
+) -> tuple[np.ndarray, np.ndarray]:
+    """One chain of *graphs* random channel × site graphs with every channel's and every site's number of
+    links as in *rows* (the sites of each channel), started from them: ``(Σ shared sites, graphs in which the
+    shared sites reach k)`` per pair of channels ``(a, b)``.
+
+    A curveball trade (Strona et al. 2014): two channels drawn at random keep the sites both link to and
+    deal the others between them at random, each keeping its number of sites. Trades leave every site's
+    number of channels as it is and reach every graph with these degrees; ``COLINK_FIXED_BURN_IN`` × the
+    channels of them come before the first graph kept, *thinning* × the channels between two.
+
+    The chain seeds itself from *seed* and its *index*, and is what a worker is handed
+    (:func:`fixed_degree_test`).
+    """
+    from scipy import sparse
+
+    rng = random.Random(seed * 1_000_003 + index)
+    held = [set(sites) for sites in rows]
+    n = len(held)
+    channels = range(n)
+    indptr = np.zeros(n + 1, dtype=np.int64)
+    np.cumsum([len(sites) for sites in held], out=indptr[1:])
+    ones = np.ones(int(indptr[-1]), dtype=np.float32)
+
+    def trades(count: int) -> None:
+        for _ in range(count):
+            i, j = rng.sample(channels, 2)
+            first, second = held[i], held[j]
+            common = first & second
+            pool = list(first ^ second)
+            if not pool:
+                continue
+            rng.shuffle(pool)
+            kept = len(first) - len(common)
+            held[i] = common | set(pool[:kept])
+            held[j] = common | set(pool[kept:])
+
+    trades(COLINK_FIXED_BURN_IN * n)
+    total = np.zeros(len(k))
+    reached = np.zeros(len(k), dtype=np.int64)
+    for _ in range(graphs):
+        trades(thinning * n)
+        indices = np.fromiter((site for sites in held for site in sites), dtype=np.int64, count=len(ones))
+        incidence = sparse.csr_matrix((ones, indices, indptr), shape=(n, n_sites))
+        shared = (incidence @ incidence.T).toarray()[a, b]
+        total += shared
+        reached += shared >= k
+    return total, reached
+
+
+def fixed_degree_test(
+    rows: list[list[int]],
+    n_sites: int,
+    a: np.ndarray,
+    b: np.ndarray,
+    k: np.ndarray,
+    tested: int,
+    *,
+    pool: Any = None,
+    graphs: int | None = None,
+    seed: int = COLINK_FIXED_SEED,
+    thinning: int = COLINK_FIXED_THINNING,
+) -> dict[str, Any]:
+    """The pairs ``(a, b)`` sharing *k* sites against the **fixed degree sequence model** (Zweig & Kaufmann
+    2011): random channel × site graphs in which every channel links to exactly as many sites as in *rows*
+    and every site is linked by exactly as many channels. The model has no formula; the graphs are drawn on
+    ``COLINK_FIXED_CHAINS`` chains of curveball trades (:func:`curveball_chain`), handed to *pool*
+    (:class:`network.workers.Workers`) when there is one.
+
+    Returns ``{"graphs", "expected", "exceedances", "p"}``: the mean shared sites, the graphs in which a pair
+    shares at least what it does in the data, and p = (1 + exceedances) ÷ (graphs + 1) — the data counted as
+    one graph, so that no p is 0 (Phipson & Smyth 2010). *graphs* defaults to
+    :func:`fixed_degree_graphs` of the *tested* pairs.
+    """
+    graphs = fixed_degree_graphs(tested) if graphs is None else graphs
+    per_chain = max(1, graphs // COLINK_FIXED_CHAINS)
+    arguments = [(rows, n_sites, a, b, k, seed, index, per_chain, thinning) for index in range(COLINK_FIXED_CHAINS)]
+    if pool is None:
+        results = [curveball_chain(*one) for one in arguments]
+    else:
+        tasks = [pool.submit(curveball_chain, *one) for one in arguments]
+        results = [task.result() for task in tasks]
+    graphs = per_chain * COLINK_FIXED_CHAINS
+    exceedances = sum(reached for _total, reached in results)
+    return {
+        "graphs": graphs,
+        "expected": sum(total for total, _reached in results) / graphs,
+        "exceedances": exceedances,
+        "p": (1 + exceedances) / (graphs + 1),
+    }
+
+
+#: ``colinking.fixed`` when the fixed-degree test was asked for and no pair of channels shares a site.
+_NO_FIXED_TEST: dict[str, Any] = {
+    "graphs": 0,
+    "validated": 0,
+    "both": 0,
+    "smallest_p": None,
+    "pairs_needed": 1,
+    "most_exceedances": None,
+    "never_reached": 0,
+}
+
+
 def _colinking(
     channel_sites: dict[str, "collections.Counter[str]"],
     site_channels: dict[str, set[str]],
     node_info: dict[str, dict[str, Any]],
+    *,
+    fixed_degrees: bool = False,
+    pool: Any = None,
 ) -> dict[str, Any]:
     from scipy import sparse
 
@@ -287,6 +456,8 @@ def _colinking(
         "min_shared": COLINK_MIN_SHARED,
         "null": "bicm",
         "p_method": "exact",
+        # The fixed-degree test, when asked for (--colinking-fixed-degrees): None without it.
+        "fixed": dict(_NO_FIXED_TEST) if fixed_degrees else None,
         "pairs": [],
     }
     if len(channels) < 2 or not sites:
@@ -308,6 +479,30 @@ def _colinking(
     p, payload["p_method"] = _shared_site_pvalues(probabilities, a, b, k)
     q = _bh(p, payload["tested"])
     payload["validated"] = int((q < COLINK_Q_THRESHOLD).sum())
+    fixed: dict[str, Any] | None = None
+    if fixed_degrees and len(k):
+        fixed = fixed_degree_test(
+            [sorted(s_index[site] for site in channel_sites[n]) for n in channels],
+            len(sites),
+            a,
+            b,
+            k,
+            payload["tested"],
+            pool=pool,
+        )
+        fixed["q"] = _bh(fixed["p"], payload["tested"])
+        passing = fixed["q"] < COLINK_Q_THRESHOLD
+        payload["fixed"] = {
+            "graphs": fixed["graphs"],
+            "validated": int(passing.sum()),
+            "both": int((passing & (q < COLINK_Q_THRESHOLD)).sum()),
+            "smallest_p": 1.0 / (fixed["graphs"] + 1),
+            "pairs_needed": pairs_needed(payload["tested"], fixed["graphs"]),
+            # How finely the cut is read: the most graphs a validated pair was reached in, and the validated
+            # pairs reached in none.
+            "most_exceedances": int(fixed["exceedances"][passing].max()) if passing.any() else None,
+            "never_reached": int((fixed["exceedances"][passing] == 0).sum()),
+        }
     listed = np.nonzero(k >= COLINK_MIN_SHARED)[0]
     listed = listed[np.lexsort((-k[listed], p[listed]))][:COLINK_MAX_PAIRS]
     rarity = {s: len(site_channels[s]) for s in sites}
@@ -328,6 +523,13 @@ def _colinking(
                 "common": common[:COLINK_SITES_LISTED],
             }
         )
+        if fixed is not None:
+            payload["pairs"][-1].update(
+                expected_fixed=round(float(fixed["expected"][idx]), 3),
+                p_fixed=float(fixed["p"][idx]),
+                q_fixed=float(fixed["q"][idx]),
+                validated_fixed=bool(fixed["q"][idx] < COLINK_Q_THRESHOLD),
+            )
     return payload
 
 
@@ -338,8 +540,13 @@ def compute_links(
     start_date: datetime.date | None = None,
     end_date: datetime.date | None = None,
     environment_depth: int | None = None,
+    colinking_fixed_degrees: bool = False,
+    pool: Any = None,
 ) -> dict[str, Any]:
-    """The outbound-link payload of *graph*'s observed channels (module docstring) — ``data/links.json``."""
+    """The outbound-link payload of *graph*'s observed channels (module docstring) — ``data/links.json``.
+
+    *colinking_fixed_degrees* adds the fixed-degree test of the co-linking pairs (:func:`fixed_degree_test`),
+    its chains handed to *pool* when there is one."""
     from webapp.models import Message
 
     dead = dead_leaf_ids(graph)
@@ -525,7 +732,9 @@ def compute_links(
         "channels": channel_rows,
         "sites": site_rows,
         "matrices": matrices,
-        "colinking": _colinking(channel_sites, site_channels, node_info),
+        "colinking": _colinking(
+            channel_sites, site_channels, node_info, fixed_degrees=colinking_fixed_degrees, pool=pool
+        ),
     }
 
 
@@ -598,6 +807,18 @@ PAIR_COLUMNS: tuple[tuple[str, Any], ...] = (
     ("Validated", lambda r: r["validated"]),
     ("Common sites (rarest first)", lambda r: ", ".join(r["common"])),
 )
+# The columns --colinking-fixed-degrees adds to the pairs, after the others.
+PAIR_FIXED_COLUMNS: tuple[tuple[str, Any], ...] = (
+    ("Expected shared (fixed degrees)", lambda r: r.get("expected_fixed")),
+    ("p (fixed degrees)", lambda r: r.get("p_fixed")),
+    ("q (fixed degrees)", lambda r: r.get("q_fixed")),
+    ("Validated (fixed degrees)", lambda r: r.get("validated_fixed")),
+)
+
+
+def pair_columns(payload: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """The columns of the co-linking pairs of *payload*: with the fixed-degree test's when it was run."""
+    return PAIR_COLUMNS + PAIR_FIXED_COLUMNS if (payload.get("colinking") or {}).get("fixed") else PAIR_COLUMNS
 
 
 CHANNEL_SITE_COLUMNS: tuple[str, ...] = ("Channel ID", "Channel", "Label", "Site", "Category", "Messages")

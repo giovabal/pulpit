@@ -522,6 +522,8 @@ SA_TIMELINE_STEP = _structural.outputs.timeline_step
 SA_TIMELINE_WINDOW = int(getattr(_structural.outputs, "timeline_window", 0) or 0)
 SA_EVENT_IMPACT = bool(getattr(_structural.outputs, "event_impact", False))
 SA_LINKS = bool(getattr(_structural.outputs, "links", False))
+# The co-linking pairs' second test, against random graphs keeping every number of links exactly (slow).
+SA_COLINKING_FIXED_DEGREES = bool(getattr(_structural.computation, "colinking_fixed_degrees", False))
 SA_AUDIENCE = bool(getattr(_structural.outputs, "audience", True))
 SA_ACTIVITY = bool(getattr(_structural.outputs, "activity", True))
 SA_EVENT_WINDOW_WEEKS = int(getattr(_structural.computation, "event_window_weeks", 26) or 26)
