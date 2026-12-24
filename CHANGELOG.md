@@ -1,4 +1,6 @@
 # Changelog
+## [0.34] - To be announced
+
 ## [0.33] - 2026-12-24
 *Documentation for newcomers, checked against the code, the papers and the data. A second test for the co-linking pairs. The environment put to use: candidates for the target, and a control series for the events. A security review of the web interface and the exports.*
 
