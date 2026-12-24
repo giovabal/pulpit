@@ -108,7 +108,7 @@ Each analysis writes an *export*: a small web site that you open in your browser
 
 You need a computer with Python (3.12, 3.13 or 3.14) and a Telegram account. **No programming is needed.** If you have never opened a terminal, [Getting started](docs/getting-started.md) explains every step below, one click at a time.
 
-1. **Download the latest stable release:** open the **[releases page](https://github.com/giovabal/pulpit/releases/latest)**, download **Source code (zip)** under *Assets*, and unzip it. You'll get a folder such as `pulpit-0.32`.
+1. **Download the latest stable release:** open the **[releases page](https://github.com/giovabal/pulpit/releases/latest)**, download **Source code (zip)** under *Assets*, and unzip it. You'll get a folder such as `pulpit-0.33`.
 2. **Open a terminal in that folder** and run the setup for your platform:
 
 **macOS / Linux**

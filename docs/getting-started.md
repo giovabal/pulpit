@@ -24,19 +24,19 @@ The recommended way to install Pulpit is to download the latest **stable release
 
 1. Open the **[releases page](https://github.com/giovabal/pulpit/releases/latest)** in your browser.
 2. Under **Assets**, click **Source code (zip)** to download it.
-3. Unzip the downloaded file. This gives you a folder named something like `pulpit-0.32` (the number is the version). Move it wherever you'd like to keep it — your Documents folder is fine.
+3. Unzip the downloaded file. This gives you a folder named something like `pulpit-0.33` (the number is the version). Move it wherever you'd like to keep it — your Documents folder is fine.
 
 Now open a terminal (on Windows: search for **Command Prompt** or **PowerShell**; on Mac: search for **Terminal**; on Linux: you know what to do), move into that folder, and run the setup script:
 
 **macOS / Linux**
 ```sh
-cd path/to/pulpit-0.32
+cd path/to/pulpit-0.33
 sh setup.sh
 ```
 
 **Windows**
 ```cmd
-cd path\to\pulpit-0.32
+cd path\to\pulpit-0.33
 setup.bat
 ```
 

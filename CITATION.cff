@@ -6,8 +6,8 @@ authors:
   - family-names: Baldini
     given-names: Giovanni
     email: giovanni.baldini@gmail.com
-version: "0.32"
-date-released: "2026-12-22"
+version: "0.33"
+date-released: "2026-12-24"
 repository-code: "https://github.com/giovabal/pulpit"
 license: GPL-3.0-only
 abstract: >-
