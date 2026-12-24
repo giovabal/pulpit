@@ -93,6 +93,12 @@ FILES: tuple[tuple[str, str, str], ...] = (
     ),
     ("event_impact.xlsx", SPREADSHEETS_GROUP, "Event impact: the effects of each event and the weekly series."),
     (
+        "boundary.xlsx",
+        SPREADSHEETS_GROUP,
+        "Boundary: the environment channels ranked as candidates for the target, and how well each score finds "
+        "in-target channels.",
+    ),
+    (
         "links.xlsx",
         SPREADSHEETS_GROUP,
         "Outbound links: channels, sites, categories, co-linking pairs and label matrices.",
@@ -119,6 +125,7 @@ FILES: tuple[tuple[str, str, str], ...] = (
     ("dominance_channels.csv", CSV_GROUP, "Dominance ranking and role of each channel."),
     ("dominance_pairs.csv", CSV_GROUP, "Dependence of each pair of channels with a citation between them."),
     ("event_impact.csv", CSV_GROUP, "Level and slope change of each metric around each event."),
+    ("boundary.csv", CSV_GROUP, "The environment channels ranked as candidates for the target."),
     ("links_channel_sites.csv", CSV_GROUP, "Messages of each channel linking to each site."),
     ("links_colinking.csv", CSV_GROUP, "Pairs of channels linking to the same sites, against chance."),
     (
@@ -482,6 +489,10 @@ TABLES: tuple[tuple[str, str, str], ...] = (
     ("event_impact.xlsx", "Effects", "event_effects"),
     ("event_impact.csv", "", "event_effects"),
     ("event_impact.xlsx", "Weekly series", "event_series"),
+    ("event_impact.xlsx", "Environment series", "event_series"),
+    ("boundary.xlsx", "Candidates", "boundary_candidates"),
+    ("boundary.csv", "", "boundary_candidates"),
+    ("boundary.xlsx", "Scores", "boundary_scores"),
     ("links.xlsx", "Channels", "links_channels"),
     ("links.xlsx", "Sites", "links_sites"),
     ("links.xlsx", "Categories", "links_categories"),
@@ -930,6 +941,55 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "pairs by relation and channels by role.",
         ),
         (r"value", "Its value on the network of the row's period."),
+    ),
+    "boundary_candidates": (
+        (
+            r"rank",
+            "Place of the channel among the environment channels, by the score that found most hidden in-target "
+            "channels (the lower bound of the share to target when that check did not run).",
+        ),
+        (
+            r"share_to_target_at_least",
+            "The share to target with the number of citations behind it counted: the lower end of the 95% Wilson "
+            "score interval of the share. Empty for a channel that cites nobody.",
+        ),
+        (
+            r"share_to_target",
+            "The channel's citations of in-target channels over all the citations it makes. Empty for a channel "
+            "that cites nobody.",
+        ),
+        (
+            r"seed_pagerank",
+            "Personalised PageRank from the in-target channels: the share of a walk along the ties, in either "
+            "direction, that restarts on an in-target channel.",
+        ),
+        (r"mutual", "In-target channels that cite the channel and that it cites."),
+        (r"cited_by", "In-target channels citing the channel."),
+        (r"cites", "In-target channels the channel cites."),
+        (r"citations_to_target", "The channel's citations of in-target channels."),
+        (
+            r"citations_made",
+            "All the citations the channel makes, of a channel of the analysis or not: what the share to target is "
+            "a share of.",
+        ),
+        (r"citations_from_target", "Citations of the channel by in-target channels."),
+    ),
+    "boundary_scores": (
+        (r"score", "The score the row is about, by the name of its column in the Candidates table."),
+        (
+            r"found_again",
+            "Of the in-target channels hidden in a run, the share the score ranks among the first k candidates, k "
+            "being their number: the mean over the runs.",
+        ),
+        (r"found_again_lowest_run", "The same share in the run where the score found fewest."),
+        (r"found_again_highest_run", "The same share in the run where the score found most."),
+        (
+            r"above_an_environment_channel",
+            "How often a hidden in-target channel has a higher score than an environment channel, a tie counting "
+            "one half (the area under the ROC curve), averaged over the runs: 0.5 is chance.",
+        ),
+        (r"hidden_in_target_.*", "A quartile of the score over the hidden in-target channels of every run."),
+        (r"environment_.*", "A quartile of the score over the environment channels among the candidates of every run."),
     ),
     "event_effects": (
         (r"type", "The event's type, as recorded with the event."),
@@ -1527,7 +1587,10 @@ COLUMNS: dict[str, str] = {
     "event": "The event's subject, as recorded.",
     "type": "The kind of thing the row records, as the analysis names it: an event's type, a citation's kind.",
     "scope": "The labels the event is scoped to, or “whole network”.",
-    "design": "The model fitted: a segmented regression of the whole network, or a comparison of the scoped labels with the rest.",
+    "design": "The model fitted: “single”, a segmented regression of the series alone, or “comparative”, the "
+    "series set against a comparison series.",
+    "compared_with": "The comparison series of a comparative row: the other in-target channels for a scoped event, "
+    "the environment for an event without a scope (only with an environment level); empty for a single series.",
     "metric": "The weekly metric the effect is measured on.",
     "unit": "How the metric is modelled: “log(1 + count)” for counts, “share” for shares.",
     "weeks_before": "Weeks with data before the event's week, inside the window.",
@@ -1537,12 +1600,12 @@ COLUMNS: dict[str, str] = {
     "level_se": "Standard error of the level change, robust to autocorrelation (Newey–West).",
     "level_p_hac": "p-value of the level change from that standard error.",
     "level_p_placebo": "Share of the placebo weeks at which the same model finds a level change at least as large (add-one corrected).",
-    "level_q": "Benjamini–Hochberg q-value of the placebo p of the level change, over every event and metric.",
+    "level_q": "Benjamini–Hochberg q-value of the placebo p of the level change, over every event, metric and design.",
     "slope_change": "Change of the metric's weekly trend from the event's week on.",
     "slope_se": "Standard error of the slope change, robust to autocorrelation (Newey–West).",
     "slope_p_hac": "p-value of the slope change from that standard error.",
     "slope_p_placebo": "Share of the placebo weeks at which the same model finds a slope change at least as large (add-one corrected).",
-    "slope_q": "Benjamini–Hochberg q-value of the placebo p of the slope change, over every event and metric.",
+    "slope_q": "Benjamini–Hochberg q-value of the placebo p of the slope change, over every event, metric and design.",
     "placebo_dates": "Number of placebo weeks the placebo p-values compare the event with.",
     "confounded_by": "Other recorded events inside the window, whose effects mix with this one's.",
     "week": "The week, by the date of its Monday (YYYY-MM-DD).",
@@ -1779,6 +1842,19 @@ SHEETS: dict[tuple[str, str], str] = {
         "Effects",
     ): "One row per event and metric: level and slope change with their p- and q-values.",
     ("event_impact.xlsx", "Weekly series"): "The network's weekly metrics the effects are fitted on.",
+    (
+        "boundary.xlsx",
+        "Candidates",
+    ): "One row per environment channel: its scores as a candidate for the target and the counts behind them.",
+    (
+        "boundary.xlsx",
+        "Scores",
+    ): "One row per score: how well it found in-target channels hidden among the environment.",
+    (
+        "event_impact.xlsx",
+        "Environment series",
+    ): "The same weekly metrics for the environment channels, the comparison series of the events without a scope "
+    "(only with an environment level).",
     ("links.xlsx", "Channels"): "One row per observed channel: how much it links out and where.",
     ("links.xlsx", "Sites"): "One row per linked site.",
     ("links.xlsx", "Categories"): "One row per site category.",

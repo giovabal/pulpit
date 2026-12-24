@@ -8,6 +8,7 @@ import tempfile
 from django.test import SimpleTestCase, TestCase
 
 from network import (
+    boundary,
     data_dictionary as dd,
     dominance,
     event_impact,
@@ -66,6 +67,8 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
         ("dominance.xlsx", "Channels", [name for name, _get in dominance.NODE_COLUMNS]),
         ("dominance.xlsx", "Pairs", [name for name, _get in dominance.PAIR_COLUMNS]),
         ("event_impact.xlsx", "Effects", list(event_impact.EFFECT_COLUMNS)),
+        ("boundary.xlsx", "Candidates", list(boundary.CHANNEL_COLUMNS)),
+        ("boundary.xlsx", "Scores", list(boundary.CHECK_COLUMNS)),
         ("links.xlsx", "Channels", [name for name, _get in link_layer.CHANNEL_COLUMNS]),
         ("links.xlsx", "Sites", [name for name, _get in link_layer.SITE_COLUMNS]),
         ("links.xlsx", "Categories", [name for name, _get in link_layer.CATEGORY_COLUMNS]),

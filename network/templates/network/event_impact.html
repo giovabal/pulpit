@@ -11,7 +11,10 @@
   <p>For each event the analyst recorded, the weekly series around its date are fitted with a <em>segmented
   regression</em>: the <em>level change</em> is the jump at the event's week, the <em>slope change</em> the bend in the
   trend after it. An event scoped to labels is tested as a <em>comparative</em> series (the channels holding those labels
-  against all the others), so a movement-wide shift does not count as the event's effect.</p>
+  against the other in-target channels), so a movement-wide shift does not count as the event's effect. In an analysis
+  with an environment level, an event without a scope is fitted twice: on the in-target channels' own series, and on
+  that series set against the environment's. Read the two together: a change the environment shared shows in the
+  first table and not in the second.</p>
   <p><em>p (HAC)</em> uses autocorrelation-robust standard errors. <em>p (placebo)</em> is the share of other dates at
   which the same model finds an effect at least as large, and <em>q</em> corrects it for the number of events and metrics
   tested (Benjamini–Hochberg). Counts are modelled on log(1 + count): a level change of 0.1 is about +10%.</p>

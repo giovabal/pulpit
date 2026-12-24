@@ -37,6 +37,7 @@ parameter only when its scope was active in the run. Scope keys:
 * ``interest`` — the structural interest of messages
 * ``timeline`` — the per-period exports
 * ``event_impact`` — the interrupted time series around recorded events (``--event-impact``)
+* ``boundary`` — the environment channels ranked as candidates for the target (``--environment-depth``)
 * ``links`` — the outbound-link layer (``--links``)
 * ``audience`` — the Audience page's sections over the export's commenters (``--audience``)
 * ``activity`` — the home page's monthly series and totals over the export's scope (``--activity``)
@@ -84,6 +85,7 @@ SCOPES: frozenset[str] = frozenset(
         "interest",
         "timeline",
         "event_impact",
+        "boundary",
         "links",
         "colinking_fixed",
         "audience",
@@ -143,6 +145,7 @@ PARAMETER_MODULES: tuple[str, ...] = (
     "network.dyads",
     "network.periods",
     "network.event_impact",
+    "network.boundary",
     "network.links",
     "network.link_layer",
     "network.layout",
@@ -171,6 +174,7 @@ SECTION_ORDER: tuple[str, ...] = (
     "Structural interest",
     "Timeline",
     "Event impact",
+    "Boundary",
     "Outbound links",
     "Audience",
     "Activity over time",
@@ -197,6 +201,7 @@ _SECTION_BY_SCOPE: dict[str, str] = {
     "interest": "Structural interest",
     "timeline": "Timeline",
     "event_impact": "Event impact",
+    "boundary": "Boundary",
     "links": "Outbound links",
     "colinking_fixed": "Outbound links",
     "audience": "Audience",
@@ -230,6 +235,7 @@ _SCOPE_LABELS: dict[str, str] = {
     "interest": "structural interest",
     "timeline": "timeline",
     "event_impact": "event impact",
+    "boundary": "boundary",
     "links": "outbound links",
     "colinking_fixed": "fixed-degree co-linking test",
     "audience": "audience",
@@ -321,6 +327,7 @@ def active_scopes(opts: Any, *, coordination_laid_out: bool = True) -> set[str]:
       ``--coordination-3d``; ``layout:<TOKEN>`` per extra layout selected for a map that is drawn.
     * ``robustness`` (+ ``robustness_replay``, which only runs inside it), ``coordination``,
       ``dominance``, ``vacancy``, ``interest`` and ``timeline`` with their own options.
+    * ``boundary`` with an environment level (``--environment-depth``): it has no option of its own.
     """
     from network.community import is_metadata_strategy
 
@@ -398,6 +405,9 @@ def active_scopes(opts: Any, *, coordination_laid_out: bool = True) -> set[str]:
         scopes.add("timeline")
     if getattr(opts, "do_event_impact", False):
         scopes.add("event_impact")
+    # The boundary analysis runs with every environment level: it has no switch of its own.
+    if getattr(opts, "environment_depth", None):
+        scopes.add("boundary")
     if getattr(opts, "do_links", False):
         scopes.add("links")
         if getattr(opts, "colinking_fixed_degrees", False):

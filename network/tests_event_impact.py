@@ -92,6 +92,19 @@ class OlsHacTests(TestCase):
         y[25:35] = 1.0
         self.assertIsNone(_fit_at(30, 26, {"network": y}, "share"))
 
+    def test_a_silent_comparison_is_no_control(self) -> None:
+        # A count is never missing: a comparison series of zeros would pass for a control, and the comparative
+        # effect would be the affected series' own change. Asked for an active comparison, the fit refuses it.
+        rng = np.random.default_rng(4)
+        affected = 20 + rng.integers(0, 5, size=60).astype(float)
+        silent = np.zeros(60)
+        silent[:30] = 3.0  # it posted before the event, never after
+        series = {"affected": affected, "comparison": silent}
+        self.assertIsNotNone(_fit_at(30, 26, series, "count"))
+        self.assertIsNone(_fit_at(30, 26, series, "count", active_comparison=True))
+        series["comparison"] = 5 + rng.integers(0, 3, size=60).astype(float)
+        self.assertIsNotNone(_fit_at(30, 26, series, "count", active_comparison=True))
+
 
 @override_settings(TIME_ZONE="UTC")
 class ComputeEventImpactTests(TestCase):
@@ -186,6 +199,90 @@ class ComputeEventImpactTests(TestCase):
         header, series = event_impact.series_rows(payload)
         self.assertEqual(len(series), len(payload["weeks"]))
         self.assertEqual(header[0], "Week")
+
+    def _environment(self, after: int, weeks: int = 120, break_week: int = 60, lead: int = 0) -> list:
+        """Two environment channels the target cites, posting every week — ``lead`` weeks before the target's first
+        message too — and ``after`` more messages a week from the break on."""
+        rng = np.random.default_rng(5)
+        surroundings = [
+            make_channel(telegram_id=100 + i, title=f"E{i}", environment_depth=1, in_degree=1) for i in range(2)
+        ]
+        for week in range(-lead, weeks):
+            for channel in surroundings:
+                self._post(channel, week, 4 + int(rng.integers(0, 2)) + (after if week >= break_week else 0))
+        for week in range(weeks):
+            self._post(self.channels[0], week, 1, source=surroundings[week % 2])
+        return surroundings
+
+    def test_the_environment_is_the_control_of_an_unscoped_event(self) -> None:
+        # The whole platform moves at the break: the target and its environment alike. The target's own series
+        # shows the jump; set against the environment's, nothing is left of it.
+        self._history(after_italy=6, after_france=6)
+        self._environment(after=6, lead=10)
+        self._event(60, "Platform-wide")
+        graph, *_ = build_graph(environment_depth=1)
+        payload = compute_event_impact(graph, environment_depth=1, window_weeks=26)
+        self.assertEqual(payload["environment"]["channels"], 2)
+        # The weeks are the target's: the environment's ten earlier weeks open no series.
+        self.assertEqual(payload["weeks"][0], START.date().isoformat())
+        self.assertEqual(len(payload["weeks"]), 120)
+        # The network's series count the in-target channels alone (4 channels, 4 to 5 posts and a forward each;
+        # the first of them one more forward, of the environment).
+        self.assertLessEqual(max(payload["series"]["messages"][:60]), 4 * 6 + 1)
+        self.assertGreaterEqual(min(payload["environment"]["series"]["messages"][:60]), 8)
+        event = next(e for e in payload["events"] if e["subject"] == "Platform-wide")
+        self.assertEqual((event["design"], event["comparison"]), ("single", None))
+        own = self._metric(payload, "Platform-wide", "messages")
+        self.assertGreater(own["level"]["coef"], 0.3)
+        self.assertLess(own["level"]["p_placebo"], 0.05)
+        self.assertEqual(event["control"]["comparison"], "environment")
+        controlled = next(m for m in event["control"]["metrics"] if m["key"] == "messages")
+        self.assertIn("observed_comparison", controlled)
+        self.assertLess(abs(controlled["level"]["coef"]), 0.15)
+        self.assertGreater(controlled["level"]["p_placebo"], 0.05)
+        self.assertIsNotNone(controlled["level"]["q"])  # one family with the series' own tests
+        rows = event_impact.effect_rows(payload)
+        self.assertTrue(all(len(r) == len(event_impact.EFFECT_COLUMNS) for r in rows))
+        compared = event_impact.EFFECT_COLUMNS.index("Compared with")
+        self.assertEqual({r[compared] for r in rows}, {"", "the environment"})
+        header, series = event_impact.series_rows(payload, environment=True)
+        self.assertEqual((header[0], len(series)), ("Week", 120))
+
+    def test_a_change_of_the_target_alone_stands_against_the_environment(self) -> None:
+        self._history(after_italy=6, after_france=6)
+        self._environment(after=0)
+        self._event(60, "Crackdown")
+        graph, *_ = build_graph(environment_depth=1)
+        payload = compute_event_impact(graph, environment_depth=1, window_weeks=26)
+        event = next(e for e in payload["events"] if e["subject"] == "Crackdown")
+        controlled = next(m for m in event["control"]["metrics"] if m["key"] == "messages")
+        self.assertGreater(controlled["level"]["coef"], 0.3)
+        self.assertLess(controlled["level"]["p_placebo"], 0.05)
+
+    def test_the_environment_joins_no_scoped_comparison(self) -> None:
+        # The Italian channels and the French ones move together; the environment does not. Were it part of the
+        # comparison, the shift of the whole target would read as Italy's own.
+        self._history(after_italy=6, after_france=6)
+        self._environment(after=0)
+        self._event(60, "Italian ban", labels=[self.italy])
+        graph, *_ = build_graph(environment_depth=1)
+        payload = compute_event_impact(graph, environment_depth=1, window_weeks=26)
+        event = next(e for e in payload["events"] if e["subject"] == "Italian ban")
+        self.assertEqual((event["design"], event["comparison"]), ("comparative", "rest"))
+        self.assertNotIn("control", event)
+        messages = self._metric(payload, "Italian ban", "messages")
+        self.assertLess(abs(messages["level"]["coef"]), 0.15)
+        compared = event_impact.EFFECT_COLUMNS.index("Compared with")
+        self.assertEqual({r[compared] for r in event_impact.effect_rows(payload)}, {"the other in-target channels"})
+
+    def test_without_an_environment_there_is_no_control(self) -> None:
+        self._history(after_italy=6, after_france=6)
+        self._event(60, "Crackdown")
+        graph, *_ = build_graph()
+        payload = compute_event_impact(graph, window_weeks=26)
+        self.assertNotIn("environment", payload)
+        self.assertNotIn("control", payload["events"][0])
+        self.assertEqual(event_impact.series_rows(payload, environment=True)[1], [])
 
     def test_timeline_events_carry_the_period_key(self) -> None:
         from network.periods import build_periods

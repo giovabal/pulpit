@@ -1,0 +1,68 @@
+{% extends "network/_table_base.html" %}
+
+{% block content %}
+<details class="export-method">
+  <summary>How to read this page</summary>
+  <p>The <em>environment</em> channels are those the in-target channels cite without being in target themselves. They
+  were found from one side only, a citation by a monitored channel, and that side favours the large general sources
+  everybody cites. This page reads the other side too, what each of them cites, and ranks them as candidates for the
+  target. It decides nothing: the list is for you to look through.</p>
+  <p><em>Share to target</em> is the part of a channel's own citations that goes to in-target channels, and <em>at
+  least</em> the same share with the number of citations behind it counted: one citation, of an in-target channel, is a
+  share of 100% and at least 21%. <em>Seed PageRank</em> is where a walk along the ties ends up when it keeps
+  restarting from the in-target channels. <em>Mutual</em>, <em>Cited by</em> and <em>Cites</em> count the in-target
+  channels tied to it both ways, citing it, and cited by it.</p>
+  <p>Which score to trust is measured on this network: some in-target channels are hidden among the environment, and
+  each score is read on how many of them it ranks first. The candidates are ordered by the score that found most. The
+  figures do not say how many of the first candidates belong in the target: that depends on how many members the
+  environment holds, which is what is not known. A channel that cites the target without being cited by it was never
+  crawled, and is not here.</p>
+</details>
+<div id="bd-preamble" class="mb-2"></div>
+<nav id="export-toc" class="export-toc" aria-label="On this page"></nav>
+
+<h2 id="scores">How well each score finds in-target channels</h2>
+<p class="text-muted small" id="bd-check-note">Loading…</p>
+<div class="table-responsive" id="bd-check-wrap" hidden>
+  <table class="table table-hover table-sm sortable" id="bd-check" aria-label="How well each score finds hidden in-target channels">
+    <caption class="sr-only">One row per score: the share of hidden in-target channels it ranks first, how often a hidden channel outranks an environment channel, and the usual values of the two kinds of channel. Sort by clicking a column heading.</caption>
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<h2 id="candidates">Candidates</h2>
+<div class="d-flex flex-wrap gap-3 align-items-end mb-2">
+  <div id="bd-depth-wrap" hidden>
+    <label for="bd-depth" class="form-label mb-0 small">Environment depth</label>
+    <select id="bd-depth" class="form-select form-select-sm">
+      <option value="all" selected>Every depth</option>
+    </select>
+  </div>
+  <div>
+    <label for="bd-min-made" class="form-label mb-0 small">Min. citations made</label>
+    <input type="number" id="bd-min-made" class="form-control form-control-sm" min="0" step="1" value="0">
+  </div>
+  <div>
+    <label for="bd-rows" class="form-label mb-0 small">Rows</label>
+    <select id="bd-rows" class="form-select form-select-sm">
+      <option value="200" selected>First 200</option>
+      <option value="1000">First 1,000</option>
+      <option value="all">All</option>
+    </select>
+  </div>
+  <div class="flex-grow-1">
+    <label for="bd-search" class="form-label mb-0 small">Channel</label>
+    <input type="search" id="bd-search" class="form-control form-control-sm" placeholder="Filter by channel…">
+  </div>
+</div>
+<p class="text-muted small" id="bd-count">Loading…</p>
+<div class="table-responsive export-wide">
+  <table class="table table-hover table-sm sortable" id="bd-channels" aria-label="Environment channels as candidates for the target">
+    <caption class="sr-only">One row per environment channel: its rank, its share of citations going to the target, its seed PageRank and its ties with in-target channels. Sort by clicking a column heading.</caption>
+    <thead></thead>
+    <tbody></tbody>
+  </table>
+</div>
+<script type="module" src="js/boundary.js"></script>
+{% endblock %}

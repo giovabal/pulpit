@@ -389,21 +389,34 @@ def events(old: Path, new: Path, lines: list[str]) -> None:
     if len(a["events"]) != len(b["events"]):
         lines.append(f"events: {len(a['events'])} -> {len(b['events'])}")
     before = {event["id"]: event for event in a["events"]}
-    for event in b["events"]:
-        was = before.get(event["id"])
-        if was is None:
-            continue
-        metrics = {metric["key"]: metric for metric in was["metrics"]}
-        for metric in event["metrics"]:
+
+    def effects(event: Any, was: list[Any], now: list[Any], against: str = "") -> None:
+        metrics = {metric["key"]: metric for metric in was}
+        for metric in now:
             prior = metrics.get(metric["key"]) or {}
             for effect in ("level", "slope"):
                 x, y = prior.get(effect) or {}, metric.get(effect) or {}
                 if not same(x.get("p_placebo"), y.get("p_placebo")) or not same(x.get("q"), y.get("q")):
                     cut = " (window cut by an edge of the data)" if metric.get("truncated") else ""
                     lines.append(
-                        f"{event['subject'][:50]}, {metric['label']}, {effect}: placebo p {shown(x.get('p_placebo'))} -> "
-                        f"{shown(y.get('p_placebo'))}, q {shown(x.get('q'))} -> {shown(y.get('q'))}{cut}"
+                        f"{event['subject'][:50]}, {metric['label']}{against}, {effect}: placebo p "
+                        f"{shown(x.get('p_placebo'))} -> {shown(y.get('p_placebo'))}, q {shown(x.get('q'))} -> "
+                        f"{shown(y.get('q'))}{cut}"
                     )
+
+    for event in b["events"]:
+        was = before.get(event["id"])
+        if was is None:
+            continue
+        effects(event, was["metrics"], event["metrics"])
+        # An event without a scope is tested a second time against the environment, in an analysis that has one.
+        control_a, control_b = was.get("control"), event.get("control")
+        if control_a and control_b:
+            effects(event, control_a["metrics"], control_b["metrics"], ", against the environment")
+        elif bool(control_a) != bool(control_b):
+            lines.append(
+                f"{event['subject'][:50]}: tested against the environment in the {'new' if control_b else 'old'} one only"
+            )
 
 
 def vacancies(old: Path, new: Path, lines: list[str]) -> None:

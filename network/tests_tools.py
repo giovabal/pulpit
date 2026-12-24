@@ -186,6 +186,32 @@ class CompareExportsTests(SimpleTestCase):
             )
             self.assertEqual(lines["Robustness"], [])  # neither export has the file: nothing to say
 
+    def test_the_tests_against_the_environment_are_compared(self) -> None:
+        def export(root: Path, placebo: float, control: float | None) -> Path:
+            (root / "data").mkdir(parents=True)
+            (root / "summary.json").write_text(json.dumps({"pulpit_version": "1", "nodes": 3, "edges": 2}))
+
+            def metric(p: float) -> dict:
+                effect = {"p_placebo": p, "q": p}
+                return {"key": "messages", "label": "Messages posted", "level": effect, "slope": effect}
+
+            event = {"id": 7, "subject": "Ban", "metrics": [metric(placebo)]}
+            if control is not None:
+                event["control"] = {"comparison": "environment", "metrics": [metric(control)]}
+            (root / "data" / "event_impact.json").write_text(json.dumps({"events": [event]}))
+            return root
+
+        with tempfile.TemporaryDirectory() as folder:
+            alone = export(Path(folder, "alone"), 0.01, None)
+            around = export(Path(folder, "around"), 0.01, 0.6)
+            later = export(Path(folder, "later"), 0.01, 0.2)
+            lines = dict(compare_exports.compare(alone, around).sections)["Event impact"]
+            self.assertEqual(lines, ["Ban: tested against the environment in the new one only"])
+            lines = dict(compare_exports.compare(around, later).sections)["Event impact"]
+            self.assertEqual(len(lines), 2)  # the level and the slope of the second test; the first did not move
+            self.assertTrue(all("Messages posted, against the environment" in line for line in lines))
+            self.assertEqual(dict(compare_exports.compare(around, around).sections)["Event impact"], [])
+
     def test_an_assortativity_without_a_p_value_is_compared(self) -> None:
         # Every labelled tie inside one label: no assortativity, and no p-value to set against the threshold.
         def group(value: float | None, p: float | None) -> dict:

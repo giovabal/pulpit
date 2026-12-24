@@ -20,6 +20,7 @@ from django.utils import timezone
 from network import (
     activity_layer,
     audience_layer,
+    boundary,
     calibration,
     community,
     community_stats,
@@ -1435,6 +1436,9 @@ class Command(BaseCommand):
                 "messages build edges and feed every message-based measure, community detection and the "
                 "coordination maps — and every exported node carries an 'environment_depth' (0 in target, "
                 "k for an environment channel k hops out, 1 for a dead leaf) that the map can colour by. "
+                "With it the export ranks the environment channels as candidates for the target (data/boundary.json; "
+                "boundary.html with --html, boundary.xlsx with --xlsx, boundary.csv with --csv; docs/boundary.md), "
+                "and --event-impact takes them as the comparison series of the events without a scope. "
                 "0 or unset = in-target channels only (the default)."
             ),
         )
@@ -1661,8 +1665,10 @@ class Command(BaseCommand):
             help=(
                 "Test each recorded event (Manage → Events) for a change in the network's weekly activity: "
                 "segmented regression of level and slope at the event's week (a comparative design, affected "
-                "labels against the rest, when the event is scoped to labels), Newey–West standard errors and an "
-                "in-time placebo p-value. Writes data/event_impact.json; event_impact.html with --html, "
+                "labels against the other in-target channels, when the event is scoped to labels; with "
+                "--environment-depth, a second test of every other event against the environment's series), "
+                "Newey–West standard errors and an in-time placebo p-value. Writes data/event_impact.json; "
+                "event_impact.html with --html, "
                 "event_impact.xlsx with --xlsx, event_impact.csv with --csv. See docs/event-impact.md."
             ),
         )
@@ -4266,6 +4272,49 @@ class Command(BaseCommand):
                     "\n--vacancy-lost-channels does nothing without --vacancy-measures: no vacancy analysis."
                 )
             )
+
+        # The boundary of the target has no switch of its own: it is read whenever the network holds
+        # environment channels (an environment level, and a crawl that reached some).
+        boundary_ids, boundary_environment = boundary.observed_channels(graph) if opts.environment_depth else ([], 0)
+        if boundary_environment:
+            self.stdout.write("\nBoundary … ", ending="")
+            self.stdout.flush()
+            boundary_payload = boundary.compute_boundary(
+                graph,
+                graph_data,
+                made=boundary.citations_made(
+                    boundary_ids,
+                    start_date=opts.start_date,
+                    end_date=opts.end_date,
+                    environment_depth=opts.environment_depth,
+                    include_mentions=opts.include_mentions,
+                ),
+            )
+            if boundary_payload is not None:
+                check = boundary_payload["check"]
+                found = (check.get("scores") or {}).get(boundary_payload["order_by"])
+                self.stdout.write(
+                    f"{boundary_payload['environment']} environment channels ranked by "
+                    f"{boundary.SCORE_LABELS[boundary_payload['order_by']].lower()}"
+                    + (
+                        f" (it finds {found['found']:.0%} of the in-target channels hidden among them)"
+                        if found
+                        else " (too few in-target channels to check the scores)"
+                    )
+                )
+                exporter.write_boundary_json(boundary_payload, root_target)
+                if opts.do_html:
+                    tables.write_boundary_html(
+                        output_filename=os.path.join(root_target, "boundary.html"),
+                        seo=opts.seo,
+                        project_title=project_title,
+                    )
+                if opts.do_xlsx:
+                    tables.write_boundary_xlsx(
+                        boundary_payload, os.path.join(root_target, "boundary.xlsx"), project_title=project_title
+                    )
+                if opts.do_csv:
+                    exporter.write_boundary_csv(boundary_payload, root_target)
 
         if opts.do_event_impact:
             self.stdout.write("\nEvent impact … ", ending="")

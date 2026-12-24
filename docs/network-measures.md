@@ -470,10 +470,39 @@ Crawled Telegram data understates citation. Forwards whose sender hides its iden
 
 ### Every score is boundary-relative
 
-All measures are computed inside the analyst-defined in-target universe, plus its dead-leaf fringe. A channel's rank therefore answers "how important within *this* milieu, in *this* window" — never "how important on Telegram". Redrawing the boundary (label periods, date window, in-target flags) legitimately changes every score: the boundary is part of the research design, not a nuisance parameter (Laumann, Marsden & Prensky 1983).
+All measures are computed inside the analyst-defined in-target universe, plus its dead-leaf fringe and, with an environment level, its environment. A channel's rank therefore answers "how important within *this* milieu, in *this* window" — never "how important on Telegram". Redrawing the boundary (label periods, date window, in-target flags) legitimately changes every score: the boundary is part of the research design, not a nuisance parameter (Laumann, Marsden & Prensky 1983).
+
+**Checking how much the boundary matters.** Where the boundary is drawn can change the statistics of a network a great deal (Kossinets 2006), and the harm is worst when the channels left out are central ones (Smith, Moody & Morgan 2017). The channels an analysis leaves out and its own channels cite are exactly the ones Pulpit can go and fetch: the **environment** (see [Workflow](workflow.md)). That gives a check any project can run. Make the analysis twice with the same options, without the environment and with it, and compare the two exports:
+
+```sh
+python manage.py structural_analysis --name alone  …                          # the in-target channels
+python manage.py structural_analysis --name around … --environment-depth 1    # and the channels they cite
+python compare_exports.py exports/alone exports/around
+```
+
+Over the channels the two exports share, the in-target ones, the comparison gives the rank correlation of every measure and the Adjusted Rand Index of every partition. A measure whose order holds does not depend on the channels the boundary left out, as far as the crawl reached. One whose order moves describes the boundary as much as the channels.
+
+On a real corpus of 395 in-target channels, the environment one citation hop out brought in 2,175 channels more and thirteen times the ties. The in-target channels kept their order under most measures:
+
+| Measure | Rank correlation, without and with the environment | Of the ten highest, kept |
+| :-- | --: | --: |
+| PageRank | 0.97 | 8 |
+| Out-degree centrality | 0.96 | 5 |
+| In-degree centrality | 0.94 | 7 |
+| Burt's constraint | 0.92 | 9 |
+| Reciprocity | 0.92 | 9 |
+| Local clustering | 0.81 | 6 |
+| HITS authority | 0.55 | 0 |
+| HITS hub | 0.28 | 0 |
+
+HITS did not hold, and the reason is the one given [under its caveats](#hits-authority-score): its scores settle on the most tightly knit group of the graph, and with the environment in the graph that group was no longer the target's. The communities moved too. The in-target channels' partition under directed Leiden agreed at an Adjusted Rand Index of 0.39 between the two networks, where two detections on the same network agreed at 0.96. So on this corpus the prestige and the local structure of a channel could be reported as they stood, while its HITS scores and its community were those of the network *as bounded*, and had to be said so.
+
+The check has one blind side. The environment is made of the channels the target cites. A channel that cites the target without being cited by it is never fetched, so the incoming side of the boundary stays unobserved, and the prestige scores stay the floor described above.
 
 **References:**
+- Kossinets, G. (2006) "Effects of missing data in social networks." *Social Networks* 28(3):247–268. [doi:10.1016/j.socnet.2005.07.002](https://doi.org/10.1016/j.socnet.2005.07.002) — boundary specification among the mechanisms of missing data, and what it does to network-level statistics.
 - Laumann, E.O., Marsden, P.V. & Prensky, D. (1983) "The boundary specification problem in network analysis." In Burt, R.S. & Minor, M.J. (eds) *Applied Network Analysis: A Methodological Introduction*. Sage.
+- Smith, J.A., Moody, J. & Morgan, J.H. (2017) "Network sampling coverage II: The effect of non-random missing data on network measurement." *Social Networks* 48:78–99. [doi:10.1016/j.socnet.2016.04.005](https://doi.org/10.1016/j.socnet.2016.04.005) — the bias is worse when the missing nodes are the central ones.
 
 *The figures this page quotes from simulations and from a real corpus can be measured again: each has a script, listed in [validation/README.md](../validation/README.md) with the section it backs.*
 

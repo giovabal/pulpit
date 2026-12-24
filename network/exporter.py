@@ -1210,6 +1210,24 @@ def write_event_impact_csv(payload: dict, output_dir: str) -> None:
         writer.writerows(effect_rows(payload))
 
 
+def write_boundary_json(payload: dict, graph_dir: str) -> None:
+    """Write data/boundary.json from the :func:`network.boundary.compute_boundary` payload."""
+    data_dir = os.path.join(graph_dir, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "boundary.json"), "w") as f:
+        f.write(json.dumps(_sanitize_nan_inf(payload), allow_nan=False))
+
+
+def write_boundary_csv(payload: dict, output_dir: str) -> None:
+    """Write boundary.csv: one row per environment channel with its scores as a candidate for the target."""
+    from network.boundary import CHANNEL_COLUMNS, channel_rows
+
+    with open(os.path.join(output_dir, "boundary.csv"), "w", newline="", encoding="utf-8") as f:
+        writer = csv_writer(f)
+        writer.writerow(csv_header(CHANNEL_COLUMNS))
+        writer.writerows(channel_rows(payload))
+
+
 def write_mrqap_json(payload: dict, graph_dir: str) -> None:
     """Write data/mrqap.json from the :func:`network.mrqap.compute_mrqap` payload."""
     data_dir = os.path.join(graph_dir, "data")

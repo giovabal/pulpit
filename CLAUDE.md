@@ -89,7 +89,8 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `network/coordination.py` — the co-forwarding coordination layer (`--coordination-2d` / `-3d`, `data_coordination/`). `[coordination]`
 - `network/dominance.py` — `--dominance`: pair dependence, David's score, SpringRank, hierarchy tests. `[dominance]`
 - `network/mrqap.py`, `network/dyads.py` — `--mrqap` dyadic regression; the `--dyadic-export` bundle (`dyads/`). `[dyadic]`
-- `network/event_impact.py` — `--event-impact`: interrupted time series around each recorded event. `[event-impact]`
+- `network/event_impact.py` — `--event-impact`: interrupted time series around each recorded event; with an environment level, the environment as the control series. `[event-impact]`
+- `network/boundary.py` — with `--environment-depth`: the environment channels ranked as candidates for the target, and the check of the scores. `[boundary]`
 - `network/links.py`, `network/link_layer.py` — outbound links: capture, site normalisation, the `Domain` index, the `--links` layer. `[links]`
 - `network/activity_layer.py`, `network/audience_layer.py` — the home charts and the Audience sections in an export (`--activity`, `--audience`, both on by default). `[activity]` `[audience]`
 - `network/vacancy_analysis.py`, `network/stylometry.py` — the vacancy scorers shared by the channel card and the export. `[vacancy]`

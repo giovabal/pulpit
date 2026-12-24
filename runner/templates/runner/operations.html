@@ -461,7 +461,7 @@
                 <div class="ops-param">
                   <label for="environment_depth">Environment level
                     <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                       title="0 = in-target channels only; nothing changes. 1 or more = the environment previously crawled by Crawl Channels' Environment pass enters the analysis: the out-of-target channels within this many citation hops of the monitored ones take part in full (edges, measures, communities, coordination, dominance), and every node gets an Environment depth (0 in target) the map can colour by. {% if environment_deepest %}Deepest level crawled so far: {{ environment_deepest }}.{% else %}No environment has been crawled yet.{% endif %}"></i>
+                       title="0 = in-target channels only; nothing changes. 1 or more = the environment previously crawled by Crawl Channels' Environment pass enters the analysis: the out-of-target channels within this many citation hops of the monitored ones take part in full (edges, measures, communities, coordination, dominance), and every node gets an Environment depth (0 in target) the map can colour by. The analysis then also writes the Boundary page, which ranks those channels as candidates for the target (docs/boundary.md), and Event impact takes them as the comparison series of the events without a scope. {% if environment_deepest %}Deepest level crawled so far: {{ environment_deepest }}.{% else %}No environment has been crawled yet.{% endif %}"></i>
                   </label>
                   <input type="number" name="environment_depth" id="environment_depth" value="{{ ad.SA_ENVIRONMENT_DEPTH }}" min="0" max="{{ environment_deepest }}" step="1" data-width="sm">
                 </div>
@@ -563,7 +563,7 @@
                 </label>
                 <label class="ops-flag"><input type="checkbox" name="event_impact" {% if ad.SA_EVENT_IMPACT %}checked{% endif %}>Event impact
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                     title="For each event recorded in Manage → Events: did the network's weekly activity change at that date — its level or its trend — beyond what the weeks before predict (interrupted time series, an affected-vs-rest comparison when the event is scoped to labels, autocorrelation-robust and placebo p-values). Writes events.html with HTML tables, event_impact.xlsx / .csv. See docs/event-impact.md."></i>
+                     title="For each event recorded in Manage → Events: did the network's weekly activity change at that date — its level or its trend — beyond what the weeks before predict (interrupted time series, an affected-vs-rest comparison when the event is scoped to labels, a second test against the environment's series when the analysis has an Environment level, autocorrelation-robust and placebo p-values). Writes events.html with HTML tables, event_impact.xlsx / .csv. See docs/event-impact.md."></i>
                   <i class="bi bi-sliders ops-tip ops-flag-param" data-bs-toggle="tooltip" data-bs-placement="top"
                      title="Tunable: Event window (Linked parameters)"></i>
                 </label>

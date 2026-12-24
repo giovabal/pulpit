@@ -1272,13 +1272,39 @@ def write_event_impact_html(output_filename: str, seo: bool = False, project_tit
 
 
 def write_event_impact_xlsx(payload: dict, output_filename: str, project_title: str = "") -> None:
-    """``Effects`` (one row per event × metric) and ``Weekly series`` (the network's weekly metrics) sheets."""
-    from network.event_impact import EFFECT_COLUMNS, effect_rows, series_rows
+    """``Effects`` (one row per event × metric × design) and ``Weekly series`` (the network's weekly metrics) sheets,
+    and ``Environment series`` when the analysis has an environment level."""
+    from network.event_impact import EFFECT_COLUMNS, ENVIRONMENT_SERIES_SHEET, effect_rows, series_rows
 
     wb = _new_workbook(project_title)
     _table_sheet(wb, "Effects", list(EFFECT_COLUMNS), [("", effect_rows(payload))])
     header, rows = series_rows(payload)
     _table_sheet(wb, "Weekly series", header, [("", rows)])
+    header, rows = series_rows(payload, environment=True)
+    if rows:
+        _table_sheet(wb, ENVIRONMENT_SERIES_SHEET, header, [("", rows)])
+    wb.save(output_filename)
+
+
+def write_boundary_html(output_filename: str, seo: bool = False, project_title: str = "") -> None:
+    _write_page(
+        "network/boundary.html",
+        output_filename,
+        seo=seo,
+        project_title=project_title,
+    )
+
+
+def write_boundary_xlsx(payload: dict, output_filename: str, project_title: str = "") -> None:
+    """``Candidates`` (one row per environment channel) and, when the check ran, ``Scores`` (one row per score:
+    how well it found hidden in-target channels) sheets."""
+    from network.boundary import CHANNEL_COLUMNS, CHECK_COLUMNS, channel_rows, check_rows
+
+    wb = _new_workbook(project_title)
+    _table_sheet(wb, "Candidates", list(CHANNEL_COLUMNS), [("", channel_rows(payload))])
+    rows = check_rows(payload)
+    if rows:
+        _table_sheet(wb, "Scores", list(CHECK_COLUMNS), [("", rows)])
     wb.save(output_filename)
 
 

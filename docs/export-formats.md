@@ -32,6 +32,7 @@ exports/
     dominance.html / .xlsx          ← dominance analysis (with --dominance)
     dominance_channels.csv, dominance_pairs.csv
     event_impact.html / .xlsx / .csv  ← event impact (with --event-impact)
+    boundary.html / .xlsx / .csv    ← the environment channels as candidates for the target (with --environment-depth)
     links.html / .xlsx              ← outbound links (with --links)
     links_channel_sites.csv, links_colinking.csv
     activity.html / .xlsx           ← the home page's monthly charts and totals (on unless --no-activity)
@@ -58,7 +59,8 @@ exports/
       channels.json, channel_position.json, channel_position_3d.json, communities.json, meta.json,
       network_metrics.json, timeline.json (with --timeline-step), and each analysis' own file:
       structural_equivalence.json, behavioural_equivalence.json, robustness.json, dominance.json, mrqap.json,
-      event_impact.json, links.json, activity.json, audience.json, interesting_messages.json, vacancy_analysis.json
+      event_impact.json, boundary.json, links.json, activity.json, audience.json, interesting_messages.json,
+      vacancy_analysis.json
       near_copies.csv, image_copies.csv  ← copy audit lists (with --near-copy-edges / --image-copy-edges)
     data_<period>/          ← the same for one period of a timeline: data_2024/, data_2024Q1/, data_2024-03/
     data_2/                 ← the compared analysis' data and its summary.json (compare_analysis)
@@ -482,7 +484,13 @@ Written with `--timeline-step`. `{"step", "window_months", "overlapping", "perio
 
 ## event_impact.html / event_impact.xlsx / .csv — event impact
 
-Written with `--event-impact` (`data/event_impact.json` always; the page with `--html`). For every event recorded inside the data: the weekly series of each metric around it, the fitted segments and the counterfactual continuation of the pre-event trend, and an effects table — level change (and its % for count metrics), slope change, HAC p, placebo p and BH q, plus notes (window cut by the data edge, few placebo dates, other events inside the window). A network-wide chart shows any metric's whole weekly series with the events marked. The XLSX has an `Effects` sheet (one row per event × metric, the CSV's layout) and a `Weekly series` sheet. See [Event impact](event-impact.md).
+Written with `--event-impact` (`data/event_impact.json` always; the page with `--html`). For every event recorded inside the data: the weekly series of each metric around it, the fitted segments and the counterfactual continuation of the pre-event trend, and an effects table — level change (and its % for count metrics), slope change, HAC p, placebo p and BH q, plus notes (window cut by the data edge, few placebo dates, other events inside the window). A network-wide chart shows any metric's whole weekly series with the events marked. The XLSX has an `Effects` sheet (one row per event × metric × design, the CSV's layout) and a `Weekly series` sheet. With an environment level (`--environment-depth`) the series are those of the in-target channels, each event without a scope has a second table, the same series set against the environment's (rows of their own in the sheet and the CSV, `Compared with`: *the environment*), and the workbook has an `Environment series` sheet. See [Event impact](event-impact.md).
+
+## boundary.html / boundary.xlsx / .csv — the boundary of the target
+
+Written by every analysis with an environment level (`--environment-depth` 1 or more) whose network holds environment channels: `data/boundary.json` always, the page with `--html`, the workbook with `--xlsx`, the CSV with `--csv`. **The HTML requires an HTTP server** — it loads `data/boundary.json`.
+
+The page ranks the environment channels, those the in-target channels cite without being in target, as candidates for the target. It opens with a check of the scores: some in-target channels are hidden among the environment, and each score is read on how many of them it ranks first. Then the **Candidates** table — one row per environment channel with its share of citations going to the target and the lower bound of that share, its seed PageRank, the in-target channels tied to it (mutual, citing it, cited by it) and the counts behind them — ordered by the score that found most, with filters by citations made, depth and name. The XLSX has a `Candidates` sheet (the CSV's layout) and a `Scores` sheet (the check). The page covers the whole range; a timeline adds no copy per period. See [Boundary](boundary.md).
 
 ## links.html / links.xlsx / links_channel_sites.csv — outbound links
 

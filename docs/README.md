@@ -45,6 +45,7 @@ Analyses you switch on when you have a question for them.
 | [Image copies](image-copies.md) | Who re-posts whose pictures without forwarding them? |
 | [Outbound links](outbound-links.md) | Where do the channels send their readers: donation pages, shops, other platforms? |
 | [Event impact](event-impact.md) | Did the network change when an event happened? |
+| [Boundary](boundary.md) | Which channels around the target behave like its members? |
 | [Dyadic models](dyadic-models.md) | Why does one channel cite another? |
 | [Calibration](calibration.md) | Before you report a number: do the values fixed in Pulpit's code hold on your own network? |
 

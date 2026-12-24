@@ -9,9 +9,17 @@ of the network around the event's date:
   Bernal, Cummins & Gasparrini 2017): β2 is the **level change** at the event, β3 the **slope change**;
 * a **scoped** event (e.g. Nation: Germany) — a *comparative* interrupted time series (Linden 2015):
   the series of the channels holding one of the event's labels at each message's date (*affected*)
-  stacked with the series of the other observed channels (*comparison*), with the group and its
+  stacked with the series of the other in-target channels (*comparison*), with the group and its
   interactions added; the effects are the group × post terms, so a movement-wide shift that hits both
   groups alike cancels out.
+
+**The environment is the control, never the subject.** With ``--environment-depth`` the graph also holds
+the out-of-target channels the target cites. They join no tested series and no scoped event's comparison:
+the series of the network are those of the in-target channels. For an unscoped event they are what it
+otherwise lacks, a comparison series: beside its own segmented regression the event gets a second,
+comparative one — the target against the environment (``control`` in its entry) — which a shift that
+moved the whole platform that week leaves at zero. Both are reported (Lopez Bernal, Cummins &
+Gasparrini 2018: the uncontrolled and the controlled series planned together, read together).
 
 Weeks run Monday to Sunday in ``TIME_ZONE`` local days, the convention of every ``__date`` filter in the
 pipeline. Count metrics are modelled on log(1 + count) — a level change is then about a proportional
@@ -26,7 +34,7 @@ Hainmueller 2015; Bernal et al. 2018): the same model refitted with the break at
 week — the same window as the event's inside the data (an event near an edge of the data is fitted on a
 short side, and so are its placebos) and more than half a window from any recorded event — and the
 share of placebo effects at least as large as the observed one. Benjamini–Hochberg q-values control the
-false-discovery rate across events × metrics, per effect.
+false-discovery rate across events × metrics — the tests against the environment included —, per effect.
 
 Everything is read inside the export's scope: the observed channels of the full-range graph, the
 in-target period gate (``channel_cutoff_q``), the date window, and the citation events ``build_graph``
@@ -81,9 +89,17 @@ PLACEBO_RULE = (
     "cut short where the event's is — and is more than half a window from every recorded event"
 )
 MEMBERSHIP_RULE = (
-    "a channel is affected by a scoped event when it holds one of the event's labels — or a child of a container "
-    "label — at the message's date; the comparison group is every other observed channel"
+    "a channel is affected by a scoped event when it is in target and holds one of the event's labels — or a child "
+    "of a container label — at the message's date; the comparison group is every other in-target channel"
 )
+CONTROL_RULE = (
+    "with an environment level, an unscoped event is also fitted as a comparative series, the in-target channels "
+    "against the environment channels; a count metric needs the environment to have posted in at least as many "
+    "weeks on each side of the event as a fit needs, a share metric its weeks above the share floor"
+)
+#: ``comparison`` of an event's entry or of its ``control`` block: what the affected series is set against.
+COMPARISON_REST = "rest"
+COMPARISON_ENVIRONMENT = "environment"
 
 _SOURCE = "network/event_impact.py"
 
@@ -133,7 +149,18 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="event_impact",
         affects="The two groups of a scoped event's comparative interrupted time series.",
         source=f"{_SOURCE}: MEMBERSHIP_RULE",
-        note="Comparative ITS: Linden (2015).",
+        note="Comparative ITS: Linden (2015). Until 0.32 the environment channels of an analysis with an "
+        "environment level counted in the comparison group.",
+    ),
+    FixedParameter(
+        name="Event impact: the environment as control",
+        value=CONTROL_RULE,
+        scope="event_impact",
+        affects="The second test of an unscoped event, and which series the first is read on: with an environment "
+        "level the network's series are those of the in-target channels alone.",
+        source=f"{_SOURCE}: CONTROL_RULE",
+        note="Controlled interrupted time series, reported beside the uncontrolled one: Lopez Bernal, Cummins & "
+        "Gasparrini (2018). Until 0.32 the environment channels were part of the tested series.",
     ),
     FixedParameter(
         name="Event impact: standard errors",
@@ -209,6 +236,12 @@ class _Records:
         dead = dead_leaf_ids(graph)
         self.observed = sorted(int(n) for n in graph if n not in dead)
         observed_set = set(self.observed)
+        #: The environment channels among them (``--environment-depth``): the control, never the subject.
+        self.environment = frozenset(
+            int(n)
+            for n in graph
+            if n not in dead and ((graph.nodes[n].get("data") or {}).get("environment_depth") or 0) >= 1
+        )
         # Messages: (channel, local day, week, is forward, forward source in scope).
         #: (channel, day, week, has a forward header, the source: True = another observed channel, False =
         #: outside the scope, None = the channel itself — a re-post of its own, imported from nowhere).
@@ -255,7 +288,9 @@ class _Records:
             if channel_id not in first_seen or day < first_seen[channel_id]:
                 first_seen[channel_id] = day
         self.first_week = {c: d - datetime.timedelta(days=d.weekday()) for c, d in first_seen.items()}
-        all_weeks = [m[2] for m in self.messages]
+        # The weeks are those of the in-target channels: an environment channel posting years before the first
+        # of them would open the series with weeks of zeros, each one a placebo date where nothing can change.
+        all_weeks = [m[2] for m in self.messages if m[0] not in self.environment]
         if all_weeks:
             lo, hi = min(all_weeks), max(all_weeks)
             n = (hi - lo).days // 7 + 1
@@ -334,7 +369,9 @@ def _series(records: _Records, groups: list[tuple[int, str, LabelMembership]], k
     for channel_id, day, week, is_forward, in_scope in records.messages:
         if keep is not None and not keep(channel_id, day):
             continue
-        i = idx[week]
+        i = idx.get(week)
+        if i is None:  # an environment channel's message outside the weeks of the target
+            continue
         messages[i] += 1
         active[i].add(channel_id)
         if is_forward:
@@ -345,7 +382,7 @@ def _series(records: _Records, groups: list[tuple[int, str, LabelMembership]], k
                 imported[i] += 1
     seen_new: set[int] = set()
     for channel_id, day, week, _f, _s in records.messages:
-        if channel_id in seen_new or records.first_week.get(channel_id) != week:
+        if channel_id in seen_new or records.first_week.get(channel_id) != week or week not in idx:
             continue
         if keep is not None and not keep(channel_id, day):
             continue
@@ -444,6 +481,7 @@ def _fit_at(
     series: dict[str, np.ndarray],
     kind: str,
     shape: tuple[int, int] | None = None,
+    active_comparison: bool = False,
 ) -> dict[str, Any] | None:
     """Fit the (comparative) ITS with the break at week index ``center``; ``None`` when data are insufficient.
 
@@ -452,6 +490,10 @@ def _fit_at(
     ``MIN_WEEKS_PER_SIDE`` non-missing weeks. ``shape`` = the weeks taken ``(before, after)`` the break in
     place of ``window`` on each side: a placebo is fitted on the shape of the event it is compared with
     (:func:`_placebo_weeks`), and ``None`` is returned where that shape does not fit in the data.
+
+    ``active_comparison`` asks more of a comparison series of counts: ``MIN_WEEKS_PER_SIDE`` weeks above zero
+    on each side. A count is never missing, so an environment that posted nothing would otherwise pass for
+    a control, and the comparative effect would be the affected series' own change under another name.
     """
     comparative = "affected" in series
     names = ("affected", "comparison") if comparative else ("network",)
@@ -471,6 +513,10 @@ def _fit_at(
         ok = np.isfinite(y)
         counts["pre"].append(int(np.count_nonzero(ok & (t < 0))))
         counts["post"].append(int(np.count_nonzero(ok & (t >= 0))))
+        if active_comparison and gi == 1 and kind == "count":
+            posted = ok & (values[lo:hi] > 0)
+            if min(np.count_nonzero(posted & (t < 0)), np.count_nonzero(posted & (t >= 0))) < MIN_WEEKS_PER_SIDE:
+                return None
         t_all.append(t[ok])
         y_all.append(y[ok])
         g_all.append(np.full(int(ok.sum()), 1.0 if gi == 0 else 0.0))
@@ -584,8 +630,17 @@ def compute_event_impact(
     if not records.weeks:
         payload["series"] = {}
         return payload
-    network = _series(records, groups)
+    environment = records.environment
+    # The network's series are the target's: with an environment level, those of the in-target channels.
+    network = _series(records, groups, keep=(lambda c, _d: c not in environment) if environment else None)
     payload["series"] = {key: [_round(v, 6) for v in network[key]] for key, _l, _k in metrics}
+    surroundings: dict[str, np.ndarray] | None = None
+    if environment:
+        surroundings = _series(records, groups, keep=lambda c, _d: c in environment)
+        payload["environment"] = {
+            "channels": len(environment),
+            "series": {key: [_round(v, 6) for v in surroundings[key]] for key, _l, _k in metrics},
+        }
 
     first_week, last_week = records.weeks[0], records.weeks[-1]
     events = [e for e in load_events() if first_week <= e["date"] <= last_week + datetime.timedelta(days=6)]
@@ -596,13 +651,66 @@ def compute_event_impact(
     all_event_centers = [c for c in event_weeks.values() if c is not None]
     candidates: dict[tuple[int, int], list[int]] = {}  # the placebo weeks of each window shape
 
+    def effects(
+        center: int | None, series: dict[str, np.ndarray], key: str, label: str, kind: str, active: bool = False
+    ) -> dict[str, Any]:
+        """One metric of one event under one design: the fit, its placebos and the lines of its chart."""
+        comparative = "affected" in series
+        fit = _fit_at(center, window, series, kind, active_comparison=active) if center is not None else None
+        result: dict[str, Any] = {"key": key, "label": label, "kind": kind}
+        if fit is None:
+            result["insufficient"] = True
+            return result
+        placebo_level: list[float] = []
+        placebo_slope: list[float] = []
+        shape = (center - fit["lo"], fit["hi"] - center)
+        if shape not in candidates:
+            candidates[shape] = _placebo_weeks(shape, len(records.weeks), all_event_centers, exclusion)
+        for c in candidates[shape]:
+            if c == center:
+                continue
+            placebo = _fit_at(c, window, series, kind, shape, active_comparison=active)
+            if placebo is not None:
+                placebo_level.append(placebo["level"][0])
+                placebo_slope.append(placebo["slope"][0])
+        result.update(
+            {
+                "insufficient": False,
+                "n_pre": fit["n_pre"],
+                "n_post": fit["n_post"],
+                "truncated": fit["hi"] - fit["lo"] < 2 * window,
+                "weeks": [w.isoformat() for w in records.weeks[fit["lo"] : fit["hi"]]],
+                "placebos": len(placebo_level),
+                "placebo_coarse": len(placebo_level) < MIN_PLACEBOS,
+            }
+        )
+        for effect, placebos in (("level", placebo_level), ("slope", placebo_slope)):
+            coef, se = fit[effect]
+            result[effect] = {
+                "coef": _round(coef),
+                "se": _round(se),
+                "p_hac": _round(_hac_p(coef, se), 4),
+                "p_placebo": _round(_placebo_p(coef, placebos), 4),
+                "q": None,
+            }
+            if kind == "count" and effect == "level":
+                result[effect]["pct"] = _round((math.exp(coef) - 1) * 100, 2)
+        lo, hi = fit["lo"], fit["hi"]
+        if comparative:
+            result["observed_affected"] = [_round(v) for v in _transform(series["affected"][lo:hi], kind)]
+            result["observed_comparison"] = [_round(v) for v in _transform(series["comparison"][lo:hi], kind)]
+        else:
+            result["observed"] = [_round(v) for v in _transform(series["network"][lo:hi], kind)]
+        result.update(_lines(fit, center, comparative))
+        return result
+
     for event in events:
         center = event_weeks[event["id"]]
         scoped = bool(event["labels"])
         if scoped:
             test = _scope_test(event, records.observed)
-            affected = _series(records, groups, keep=test)
-            comparison = _series(records, groups, keep=lambda c, d, test=test: not test(c, d))
+            affected = _series(records, groups, keep=lambda c, d, test=test: c not in environment and test(c, d))
+            comparison = _series(records, groups, keep=lambda c, d, test=test: c not in environment and not test(c, d))
         confounded = [
             other["subject"]
             for other in events
@@ -620,67 +728,34 @@ def compute_event_impact(
             "color": event["color"],
             "labels": [f"{label['group']}: {label['name']}" for label in event["labels"]],
             "design": "comparative" if scoped else "single",
+            "comparison": COMPARISON_REST if scoped else None,
             "confounded_by": confounded,
             "metrics": [],
         }
         for key, label, kind in metrics:
             series = {"affected": affected[key], "comparison": comparison[key]} if scoped else {"network": network[key]}
-            fit = _fit_at(center, window, series, kind) if center is not None else None
-            result: dict[str, Any] = {"key": key, "label": label, "kind": kind}
-            if fit is None:
-                result["insufficient"] = True
-                entry["metrics"].append(result)
-                continue
-            placebo_level: list[float] = []
-            placebo_slope: list[float] = []
-            shape = (center - fit["lo"], fit["hi"] - center)
-            if shape not in candidates:
-                candidates[shape] = _placebo_weeks(shape, len(records.weeks), all_event_centers, exclusion)
-            for c in candidates[shape]:
-                if c == center:
-                    continue
-                placebo = _fit_at(c, window, series, kind, shape)
-                if placebo is not None:
-                    placebo_level.append(placebo["level"][0])
-                    placebo_slope.append(placebo["slope"][0])
-            result.update(
-                {
-                    "insufficient": False,
-                    "n_pre": fit["n_pre"],
-                    "n_post": fit["n_post"],
-                    "truncated": fit["hi"] - fit["lo"] < 2 * window,
-                    "weeks": [w.isoformat() for w in records.weeks[fit["lo"] : fit["hi"]]],
-                    "placebos": len(placebo_level),
-                    "placebo_coarse": len(placebo_level) < MIN_PLACEBOS,
-                }
-            )
-            for effect, placebos in (("level", placebo_level), ("slope", placebo_slope)):
-                coef, se = fit[effect]
-                result[effect] = {
-                    "coef": _round(coef),
-                    "se": _round(se),
-                    "p_hac": _round(_hac_p(coef, se), 4),
-                    "p_placebo": _round(_placebo_p(coef, placebos), 4),
-                    "q": None,
-                }
-                if kind == "count" and effect == "level":
-                    result[effect]["pct"] = _round((math.exp(coef) - 1) * 100, 2)
-            lo, hi = fit["lo"], fit["hi"]
-            if scoped:
-                result["observed_affected"] = [_round(v) for v in _transform(affected[key][lo:hi], kind)]
-                result["observed_comparison"] = [_round(v) for v in _transform(comparison[key][lo:hi], kind)]
-            else:
-                result["observed"] = [_round(v) for v in _transform(network[key][lo:hi], kind)]
-            result.update(_lines(fit, center, scoped))
-            entry["metrics"].append(result)
+            entry["metrics"].append(effects(center, series, key, label, kind))
+        if surroundings is not None and not scoped:
+            # The event has no comparison of its own: the environment is one. Read beside the series' own fit.
+            entry["control"] = {
+                "comparison": COMPARISON_ENVIRONMENT,
+                "metrics": [
+                    effects(center, {"affected": network[key], "comparison": surroundings[key]}, key, label, kind, True)
+                    for key, label, kind in metrics
+                    # A metric the environment has no week of (a cross-label share: its channels hold no label)
+                    # is left out: there is nothing to set the series against.
+                    if np.isfinite(surroundings[key]).any()
+                ],
+            }
         payload["events"].append(entry)
 
-    # Benjamini–Hochberg across events × metrics, per effect, on the placebo p-values.
+    # Benjamini–Hochberg across events × metrics, per effect, on the placebo p-values: every test the page
+    # shows is one of the family, those against the environment too.
     for effect in ("level", "slope"):
         cells = [
             m[effect]
             for e in payload["events"]
-            for m in e["metrics"]
+            for m in (*e["metrics"], *(e.get("control") or {}).get("metrics", ()))
             if not m.get("insufficient") and m[effect]["p_placebo"] is not None
         ]
         for cell, q in zip(cells, bh_adjust([c["p_placebo"] for c in cells]), strict=True):
@@ -697,6 +772,7 @@ EFFECT_COLUMNS: tuple[str, ...] = (
     "Type",
     "Scope",
     "Design",
+    "Compared with",
     "Metric",
     "Unit",
     "Weeks before",
@@ -717,47 +793,66 @@ EFFECT_COLUMNS: tuple[str, ...] = (
 )
 
 
+#: The workbook's sheet of the environment's weekly series (``event_impact.xlsx``).
+ENVIRONMENT_SERIES_SHEET = "Environment series"
+#: The ``Compared with`` cell of a comparative row, by the entry's ``comparison``.
+COMPARISON_LABELS: dict[str, str] = {
+    COMPARISON_REST: "the other in-target channels",
+    COMPARISON_ENVIRONMENT: "the environment",
+}
+
+
 def effect_rows(payload: dict[str, Any]) -> list[list[Any]]:
-    """One :data:`EFFECT_COLUMNS` row per event × metric (insufficient metrics with empty effects)."""
+    """One :data:`EFFECT_COLUMNS` row per event × metric × design (insufficient metrics with empty effects): an
+    unscoped event's own series, then — with an environment — the same series against the environment's."""
     rows = []
     for event in payload.get("events") or []:
-        for metric in event["metrics"]:
-            level = metric.get("level") or {}
-            slope = metric.get("slope") or {}
-            rows.append(
-                [
-                    event["date"],
-                    event["subject"],
-                    event["type"],
-                    "; ".join(event["labels"]) or "whole network",
-                    event["design"],
-                    metric["label"],
-                    "log(1 + count)" if metric["kind"] == "count" else "share",
-                    metric.get("n_pre"),
-                    metric.get("n_post"),
-                    level.get("coef"),
-                    level.get("pct"),
-                    level.get("se"),
-                    level.get("p_hac"),
-                    level.get("p_placebo"),
-                    level.get("q"),
-                    slope.get("coef"),
-                    slope.get("se"),
-                    slope.get("p_hac"),
-                    slope.get("p_placebo"),
-                    slope.get("q"),
-                    metric.get("placebos"),
-                    "; ".join(event["confounded_by"]),
-                ]
-            )
+        control = event.get("control") or {}
+        for design, comparison, metrics in (
+            (event["design"], event.get("comparison"), event["metrics"]),
+            ("comparative", control.get("comparison"), control.get("metrics") or ()),
+        ):
+            for metric in metrics:
+                level = metric.get("level") or {}
+                slope = metric.get("slope") or {}
+                rows.append(
+                    [
+                        event["date"],
+                        event["subject"],
+                        event["type"],
+                        "; ".join(event["labels"]) or "whole network",
+                        design,
+                        COMPARISON_LABELS.get(comparison or "", ""),
+                        metric["label"],
+                        "log(1 + count)" if metric["kind"] == "count" else "share",
+                        metric.get("n_pre"),
+                        metric.get("n_post"),
+                        level.get("coef"),
+                        level.get("pct"),
+                        level.get("se"),
+                        level.get("p_hac"),
+                        level.get("p_placebo"),
+                        level.get("q"),
+                        slope.get("coef"),
+                        slope.get("se"),
+                        slope.get("p_hac"),
+                        slope.get("p_placebo"),
+                        slope.get("q"),
+                        metric.get("placebos"),
+                        "; ".join(event["confounded_by"]),
+                    ]
+                )
     return rows
 
 
-def series_rows(payload: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
-    """The network's weekly series: a ``week`` column then one column per metric."""
+def series_rows(payload: dict[str, Any], environment: bool = False) -> tuple[list[str], list[list[Any]]]:
+    """The network's weekly series: a ``week`` column then one column per metric. With ``environment``, those of
+    the environment channels over the same weeks (no row when the analysis has no environment level)."""
     metrics = payload.get("metrics") or []
     header = ["Week", *(m["label"] for m in metrics)]
-    series = payload.get("series") or {}
+    series = (payload.get("environment") or {}).get("series") if environment else payload.get("series") or {}
+    if series is None:
+        return header, []
     rows = [
         [week, *((series.get(m["key"]) or [None] * len(payload["weeks"]))[i] for m in metrics)]
         for i, week in enumerate(payload.get("weeks") or [])

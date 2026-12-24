@@ -243,6 +243,27 @@ CARDS: tuple[Card, ...] = (
         ),
     ),
     Card(
+        key="boundary",
+        group="channels",
+        title="Boundary",
+        icon="bounding-box",
+        question="Which channels around the target behave like its members?",
+        summary=(
+            "The channels the target cites without holding them, ranked by how far their own citations go back to "
+            "it, with a check of how well each ranking finds the channels already in target."
+        ),
+        description=(
+            "Telegram channels cited by the studied network and not part of it, ranked as candidates for it by "
+            "their own citations."
+        ),
+        doc="boundary.md",
+        pages=(Page("boundary.html", "Boundary"),),
+        downloads=(
+            Download("boundary.xlsx", "Boundary"),
+            Download("boundary.csv", "Candidates for the target"),
+        ),
+    ),
+    Card(
         key="event_impact",
         group="time",
         title="Event impact",
