@@ -3,8 +3,8 @@
 scores of the in-target channels move when it is brought in, and how well each score of the boundary page
 finds in-target channels among it.
 
-Backs docs/network-measures.md § Every score is boundary-relative (*Checking how much the boundary matters*)
-and docs/boundary.md § What the check found on a real corpus.
+Backs docs/network-measures.md § Every score is boundary-relative (*Checking how much the boundary matters*),
+docs/boundary.md § What the check found on a real corpus, and the figures docs/environment.md takes from both.
 
 The script builds the network twice with the options of an export, without the environment and with it
 (``--depth`` citation hops, the environment the crawl stored), and prints:

@@ -2,7 +2,7 @@
 
 *Which channels around the target behave like its members?*
 
-A project studies the channels you labelled in target. Around them are the channels they cite without being in target themselves: the **environment**, which Crawl Channels collects when its *Environment* switch is on (see [Workflow](workflow.md)). Some of those channels are large sources everybody cites. Others are members you have not found yet. The Boundary page tells the two apart as far as the citations can, and lists the environment channels with the likeliest members first.
+A project studies the channels you labelled in target. Around them are the channels they cite without being in target themselves: the **environment**, which Crawl Channels collects when its *Environment* switch is on (see [The environment](environment.md)). Some of those channels are large sources everybody cites. Others are members you have not found yet. The Boundary page tells the two apart as far as the citations can, and lists the environment channels with the likeliest members first.
 
 It decides nothing and labels nothing. It is a list to read from the top: open the first channels, look at what they post, and label in target those that belong (Manage → Channels, *Environment* filter).
 

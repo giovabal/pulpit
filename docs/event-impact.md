@@ -35,7 +35,7 @@ with t in weeks from the event's week. **β₂** is the level change at the even
 
 ### With an environment level: the control series
 
-An event without labels has no comparison series of its own: its test is the weakest of the two designs, since whatever else happened that week reads as the event's effect. An analysis with an environment level (`--environment-depth`, the out-of-target channels the target cites, see [Workflow](workflow.md)) has one to offer. The environment channels then join no tested series, and no scoped event's comparison either: the series of the network are those of the in-target channels, as they are without an environment level. And each unscoped event is fitted twice:
+An event without labels has no comparison series of its own: its test is the weakest of the two designs, since whatever else happened that week reads as the event's effect. An analysis with an environment level (`--environment-depth`, the out-of-target channels the target cites, see [The environment](environment.md)) has one to offer. The environment channels then join no tested series, and no scoped event's comparison either: the series of the network are those of the in-target channels, as they are without an environment level. And each unscoped event is fitted twice:
 
 - **on its own series**, the segmented regression above;
 - **against the environment**, the comparative model above with the in-target channels as the affected series and the environment channels as the comparison. A shift that moved the whole platform that week — an outage, a change in Telegram's rules, a news cycle everybody followed — moves both and cancels out.
