@@ -1,11 +1,13 @@
 import datetime
 import math
+import posixpath
 import re
 from functools import cached_property
 from typing import Any
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.contrib.auth import views as auth_views
 from django.core.cache import cache
 from django.db.models import (
     BigIntegerField,
@@ -30,6 +32,7 @@ from django.db.models.functions import Coalesce, RowNumber
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views import View
 from django.views.generic import ListView, TemplateView
 from django.views.static import serve as _static_serve
@@ -56,7 +59,7 @@ from network.vacancy_analysis import (
 )
 from stats.series import PANELS
 from stats.split import SPLIT_MAX_LABELS, SPLIT_MIN_CHANNELS
-from webapp import audience, emoji_usage
+from webapp import audience, emoji_usage, login_throttle
 from webapp.audience import tables as audience_tables
 from webapp.history import channel_history
 from webapp.home_split import compute_home_split
@@ -962,12 +965,47 @@ class CustomEmojiUsageCSVView(View):
         )
 
 
+class LoginView(auth_views.LoginView):
+    """The site's login page; a login refused by the throttle says so (the form's own error would read as a
+    wrong password, whatever is typed)."""
+
+    template_name = "webapp/login.html"
+
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if login_throttle.is_blocked(request, request.POST.get("username")):
+            # An unbound form: nothing is authenticated, and the password typed is not echoed back.
+            form = self.get_form_class()(request)
+            context = self.get_context_data(form=form, login_blocked=login_throttle.BLOCKED_MESSAGE)
+            return self.render_to_response(context, status=429)
+        return super().post(request, *args, **kwargs)
+
+
 def serve_export(request: HttpRequest, name: str, path: str = "") -> HttpResponse:
     """Serve static files from BASE_DIR/exports/{name}/ (development only)."""
     doc_root = export_folder(name)
     if doc_root is None:
         raise Http404
     return _static_serve(request, path or "index.html", document_root=str(doc_root))
+
+
+def _opens_in_browser(content_type: str) -> bool:
+    """Whether a stored file of this type is shown in place: a picture, a video, a sound or a PDF."""
+    if content_type == "application/pdf":
+        return True
+    return content_type.startswith(("image/", "video/", "audio/")) and not content_type.endswith("+xml")
+
+
+def serve_media(request: HttpRequest, path: str) -> HttpResponse:
+    """Serve a stored media file (development only); what is not a picture, a video, a sound or a PDF downloads.
+
+    The files come from Telegram, named by whoever posted them: one a browser would open as a page
+    (HTML, SVG, any XML) would run its script as this site, next to /operations/ and /admin/.
+    """
+    response = _static_serve(request, path, document_root=settings.MEDIA_ROOT)
+    content_type = response.get("Content-Type", "").split(";")[0].strip().lower()
+    if response.status_code == 200 and not _opens_in_browser(content_type):
+        response["Content-Disposition"] = content_disposition_header(True, posixpath.basename(path))
+    return response
 
 
 class MessageSearchView(ListView):

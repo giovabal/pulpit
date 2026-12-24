@@ -3,7 +3,7 @@
 import { escHtml } from './utils.js';
 
 export function numCell(v, text, style) {
-    return "<td class=\"number\" data-sort-value=\"" + (isNil(v) ? "" : v) + "\"" + (style ? " style=\"" + style + "\"" : "") + ">" +
+    return "<td class=\"number\" data-sort-value=\"" + (isNil(v) ? "" : escHtml(v)) + "\"" + (style ? " style=\"" + style + "\"" : "") + ">" +
         (isNil(text) ? MISSING : text) + "</td>";
 }
 

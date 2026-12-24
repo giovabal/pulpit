@@ -768,10 +768,22 @@ class TableSheetTests(SimpleTestCase):
 
 
 class CompareCopyTests(SimpleTestCase):
+    """The compared folder may be someone else's export: its data is copied, its pages are written again."""
+
+    # What a hostile export would hold: a page with a script of its own, and values to be read out of it.
     PAGE = (
-        "<html><head><title>Demo | Channels</title></head><body><!-- pulpit:sitenav --><!-- /pulpit:sitenav -->"
+        "<html><head><title>Theirs | Channels</title>"
+        '<script>window.STRATEGY_LABELS = {"labelgroup3": "Area </script><script>alert(1)</script>"};</script>'
+        "</head><body><!-- pulpit:sitenav --><!-- /pulpit:sitenav -->"
         '<h1 class="export-title">Channels</h1><a href="network_table.html">n</a>'
+        "<script>alert('theirs')</script><img src=x onerror=alert(2)>"
+        '<script src="https://elsewhere.example/x.js"></script>'
         '<script type="module" src="js/channel_table.js"></script></body></html>'
+    )
+    MAP_SETTINGS = (
+        '<script>window.VERTICAL_LAYOUT = true; window.EXTRA_LAYOUTS = ["fa2", "circular", "\\"><img src=x>"]; '
+        'window.EXTRA_LAYOUTS_3D = []; window.STRATEGY_LABELS = {"labelgroup3": "Area"}; '
+        'window.APP_VERSION = "0.1";</script><script>alert(\'theirs\')</script><script src="js/graph.js"></script>'
     )
 
     def setUp(self) -> None:
@@ -784,26 +796,127 @@ class CompareCopyTests(SimpleTestCase):
         with open(os.path.join(self.source, "channel_table.html"), "w", encoding="utf-8") as f:
             f.write(self.PAGE)
         with open(os.path.join(self.source, "summary.json"), "w", encoding="utf-8") as f:
-            f.write('{"nodes": 7, "edges": 9, "options": {}}')
+            f.write(
+                '{"nodes": 7, "edges": 9, "options": {}, "created_at": "2024-05-06T10:00:00", '
+                '"pulpit_version": "0.1</script><script>alert(3)</script>"}'
+            )
+
+    def _copy(self) -> set[str]:
+        return tables.copy_compare_project(self.source, self.target, project_title="Demo")
+
+    def _page(self, name: str = "channel_table_2.html") -> str:
+        with open(os.path.join(self.target, name), encoding="utf-8") as f:
+            return f.read()
 
     def test_copies_say_which_analysis_they_show(self) -> None:
-        tables.copy_compare_project(self.source, self.target)
-        with open(os.path.join(self.target, "channel_table_2.html"), encoding="utf-8") as f:
-            page = f.read()
+        self._copy()
+        page = self._page()
         self.assertIn("<title>Demo | Channels (compared analysis)</title>", page)
         self.assertIn('<h1 class="export-title">Channels (compared analysis)</h1>', page)
-        self.assertIn('href="network_table_2.html"', page)
         self.assertIn('window.DATA_DIR = "data_2/"', page)
+        # The compared analysis' own figures and date, read from its summary.json.
+        self.assertIn("Network data for 7 Telegram channels", page)
+        self.assertIn("Generated 2024-05-06", page)
+
+    def test_a_compared_page_is_written_again_and_none_of_its_script_is_kept(self) -> None:
+        self._copy()
+        page = self._page()
+        for theirs in ("alert('theirs')", "onerror", "elsewhere.example", "alert(3)</script>", "Theirs"):
+            self.assertNotIn(theirs, page)
+        # It is this version's page: the frame, the scripts and the markers the site pass fills.
+        self.assertIn('<script src="js/page.js"></script>', page)
+        self.assertIn("<!-- pulpit:sitenav -->", page)
+        # The version it states is the compared analysis', as text.
+        self.assertIn("v0.1&lt;/script&gt;", page)
+
+    def test_the_label_groups_names_are_read_as_data(self) -> None:
+        self._copy()
+        page = self._page()
+        self.assertIn(
+            'window.STRATEGY_LABELS = {"labelgroup3": "Area \\u003c/script>\\u003cscript>alert(1)\\u003c/script>"};',
+            page,
+        )
+        # One inline script for the labels, as in any page of this version: the name closed none.
+        self.assertEqual(page.count("<script>window.STRATEGY_LABELS"), 1)
+        self.assertNotIn("<script>alert(1)", page)
+
+    def test_a_compared_map_takes_its_flags_and_layouts_and_nothing_else(self) -> None:
+        with open(os.path.join(self.source, "graph.html"), "w", encoding="utf-8") as f:
+            f.write("<html><head><title>Theirs</title></head><body>" + self.MAP_SETTINGS + "</body></html>")
+        map_src = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, map_src)
+        with open(os.path.join(map_src, "graph.html"), "w", encoding="utf-8") as f:
+            f.write(
+                '<html><head><title>Network map</title></head><body><h1 id="map-title">Network map</h1>'
+                '<p>__NODE_COUNT__ channels, __EDGE_COUNT__ ties</p><a href="channel_table.html">table</a>'
+                '<script src="js/a11y.js"></script></body></html>'
+            )
+        with mock.patch("network.tables._map_src", return_value=map_src):
+            self._copy()
+        page = self._page("graph_2.html")
+        self.assertIn("window.VERTICAL_LAYOUT = true;", page)
+        self.assertIn('window.EXTRA_LAYOUTS = ["fa2", "circular"];', page)  # the third is no layout name
+        self.assertIn('window.STRATEGY_LABELS = {"labelgroup3": "Area"};', page)
+        self.assertIn("<p>7 channels, 9 ties</p>", page)
+        self.assertIn('window.DATA_DIR = "data_2/"', page)
+        self.assertIn('href="channel_table_2.html"', page)  # its links point at the other compared copies
+        self.assertNotIn("alert('theirs')", page)
+        self.assertNotIn("<img", page)
+
+    def test_only_data_files_are_copied_from_the_data_folder(self) -> None:
+        data = os.path.join(self.source, "data")
+        os.makedirs(os.path.join(data, "nested"))
+        for name in ("channels.json", "near_copies.csv", "page.html", "run.js", os.path.join("nested", "x.json")):
+            with open(os.path.join(data, name), "w", encoding="utf-8") as f:
+                f.write("{}")
+        self._copy()
+        copied = sorted(
+            os.path.relpath(os.path.join(folder, name), os.path.join(self.target, "data_2")).replace(os.sep, "/")
+            for folder, _dirs, names in os.walk(os.path.join(self.target, "data_2"))
+            for name in names
+        )
+        self.assertEqual(copied, ["channels.json", "near_copies.csv", "nested/x.json", "summary.json"])
+
+    def test_a_link_is_refused_and_the_target_left_as_it_was(self) -> None:
+        secret = os.path.join(self.tmp, "secret.txt")
+        with open(secret, "w", encoding="utf-8") as f:
+            f.write("not an export's file")
+        stale = os.path.join(self.target, "consensus_matrix_2.html")
+        with open(stale, "w", encoding="utf-8") as f:
+            f.write("the earlier comparison")
+        places = (
+            os.path.join(self.source, "data", "leak.json"),
+            os.path.join(self.source, "channel_table.xlsx"),
+            os.path.join(self.source, "PARAMETERS.md"),
+            os.path.join(self.source, "network_table.html"),
+        )
+        for link in places:
+            os.symlink(secret, link)
+            with self.assertRaisesMessage(tables.ComparedExportError, "is a link"):
+                self._copy()
+            os.remove(link)
+            self.assertEqual(sorted(os.listdir(self.target)), ["consensus_matrix_2.html"], link)
+        # The data folder itself, or a folder inside it, as a link.
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(self.source, "data", "more"))
+        with self.assertRaisesMessage(tables.ComparedExportError, "is a link"):
+            self._copy()
+        shutil.rmtree(os.path.join(self.source, "data"))
+        os.symlink(elsewhere, os.path.join(self.source, "data"))
+        with self.assertRaisesMessage(tables.ComparedExportError, "is a link"):
+            self._copy()
+        self.assertEqual(sorted(os.listdir(self.target)), ["consensus_matrix_2.html"])
 
     def test_a_copy_of_an_earlier_comparison_does_not_survive(self) -> None:
         stale = os.path.join(self.target, "consensus_matrix_2.html")
         with open(stale, "w") as f:
             f.write("old")
-        tables.copy_compare_project(self.source, self.target)
+        self._copy()
         self.assertFalse(os.path.exists(stale))
 
     def test_the_compared_analysis_keeps_its_own_facts(self) -> None:
-        tables.copy_compare_project(self.source, self.target)
+        self._copy()
         with open(os.path.join(self.target, "summary.json"), "w", encoding="utf-8") as f:
             f.write('{"nodes": 100, "edges": 200, "options": {}}')
         compared = site.compared_inventory(site.inventory(self.target))
@@ -893,6 +1006,28 @@ class CompareCommandTests(TestCase):
         self.assertIn(publication.INDEX_ROBOTS, self._read("channel_table_2.html"))
         self._compare("a", "b", "--no-seo")
         self.assertIn(publication.PRIVATE_ROBOTS, self._read("channel_table_2.html"))
+
+    def test_a_link_in_the_compared_export_stops_the_command(self) -> None:
+        os.symlink(
+            os.path.join(self.exports, "a", "summary.json"), os.path.join(self.exports, "b", "data", "leak.json")
+        )
+        with self.assertRaisesMessage(CommandError, "The compared export cannot be used"):
+            self._compare("a", "b")
+        self.assertFalse(os.path.exists(os.path.join(self.exports, "a", "data_2")))
+
+    def test_the_compared_pages_are_this_installations_own(self) -> None:
+        # A script planted in the compared export's page is not in the copy; its data is.
+        planted = os.path.join(self.exports, "b", "channel_table.html")
+        with open(planted, encoding="utf-8") as f:
+            content = f.read()
+        with open(planted, "w", encoding="utf-8") as f:
+            f.write(content.replace("</body>", "<script>alert('planted')</script></body>"))
+        self._compare("a", "b")
+        page = self._read("channel_table_2.html")
+        self.assertNotIn("planted", page)
+        self.assertIn('window.DATA_DIR = "data_2/"', page)
+        self.assertIn("(compared analysis)</title>", page)
+        self.assertTrue(os.path.isfile(os.path.join(self.exports, "a", "data_2", "channels.json")))
 
     def test_a_compared_record_does_not_outlive_its_comparison(self) -> None:
         self._compare("a", "b")

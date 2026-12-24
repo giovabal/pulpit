@@ -701,7 +701,7 @@ function build_layout_selector() {
     if (!layouts.length) return;
     var sel = el('layout-select');
     sel.innerHTML = layouts.map(function(l) {
-        return '<option value="' + l + '">' + layout_long_label(l) + '</option>';
+        return '<option value="' + escHtml(l) + '">' + escHtml(layout_long_label(l)) + '</option>';
     }).join('');
     el('layout-select-group').style.display = '';
 }
@@ -975,14 +975,14 @@ function get_group_html(id) {
         var colorMap = community_color_maps[strategy] || {};
         var color = (lbl && colorMap[lbl]) ? colorMap[lbl] : '#ccc';
         var name = strategy.charAt(0).toUpperCase() + strategy.slice(1);
-        parts.push('<i class="bi bi-circle-fill" style="color:' + color + '"></i> <b>' + escHtml(name) + ':</b> ' + escHtml(lbl));
+        parts.push('<i class="bi bi-circle-fill" style="color:' + escHtml(color) + '"></i> <b>' + escHtml(name) + ':</b> ' + escHtml(lbl));
     }
     // Environment depth rides along when the export offers that colouring (0 = in target).
     if (community_strategy_data && community_strategy_data[ENV_DEPTH_KEY] &&
         node.environment_depth !== null && node.environment_depth !== undefined) {
         var dLabel = envDepthLabel(node.environment_depth);
         var dMap = community_color_maps[ENV_DEPTH_KEY] || {};
-        parts.push('<i class="bi bi-circle-fill" style="color:' + (dMap[dLabel] || '#ccc') + '"></i> <b>' +
+        parts.push('<i class="bi bi-circle-fill" style="color:' + escHtml(dMap[dLabel] || '#ccc') + '"></i> <b>' +
             escHtml(strategy_label(ENV_DEPTH_KEY)) + ':</b> ' + escHtml(dLabel));
     }
     return parts.join('<br>');
@@ -1094,7 +1094,8 @@ function build_strategy_selector(communities) {
     var strategies = Object.keys(communities);
     if (strategies.length <= 1) { el('community-strategy-group').style.display = 'none'; return; }
     el('community-strategy-select').innerHTML = strategies.map(function(s) {
-        return '<option value="' + s + '">' + strategy_label(s) + '</option>';
+        // A label group's strategy is labelled with the group's name: escaped like every other name.
+        return '<option value="' + escHtml(s) + '">' + escHtml(strategy_label(s)) + '</option>';
     }).join('');
     el('community-strategy-group').style.display = '';
 }
@@ -1104,7 +1105,7 @@ function build_legend(strategyData) {
         group_items = ['<option value="" selected>All nodes</option>'];
     legendGroups(strategyData).forEach(function(group) {
         var color = escHtml(group.color);
-        legend_items.push('<li style="padding-bottom:.75em"><i class="bi bi-circle-fill" style="color:' + color + '"></i> ' + escHtml(group.text) + ', ' + group.count + ' channels</li>');
+        legend_items.push('<li style="padding-bottom:.75em"><i class="bi bi-circle-fill" style="color:' + color + '"></i> ' + escHtml(group.text) + ', ' + escHtml(group.count) + ' channels</li>');
         group_items.push('<option value="' + escHtml(group.value) + '">' + escHtml(group.text) + '</option>');
     });
     el('legend').innerHTML = legend_items.join('');
@@ -1160,7 +1161,7 @@ function get_data() {
         if (active_strategy) build_legend(community_strategy_data[active_strategy]);
 
         el('size-select').innerHTML = ch_data.measures.map(function(m) {
-            return '<option value="' + m[0] + '">' + escHtml(measure_label(m[0], m[1])) + '</option>';
+            return '<option value="' + escHtml(m[0]) + '">' + escHtml(measure_label(m[0], m[1])) + '</option>';
         }).join('');
 
         el('loading_message').innerHTML = 'Building 3D graph…';
@@ -1172,7 +1173,8 @@ function get_data() {
         reset_camera();
         update_info_bar();
     }).catch(function(err) {
-        el('loading_message').innerHTML = 'Error: ' + err.message;
+        // textContent: a parser's message quotes the start of the file it could not read.
+        el('loading_message').textContent = 'Error: ' + err.message;
         console.error(err);
     });
 }
@@ -1219,7 +1221,7 @@ function _apply_accessory_3d(ch_data, comm_data) {
     }
 
     el('size-select').innerHTML = ch_data.measures.map(function(m) {
-        return '<option value="' + m[0] + '">' + escHtml(measure_label(m[0], m[1])) + '</option>';
+        return '<option value="' + escHtml(m[0]) + '">' + escHtml(measure_label(m[0], m[1])) + '</option>';
     }).join('');
     var found = false;
     if (prev_size) {

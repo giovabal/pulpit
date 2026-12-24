@@ -254,7 +254,7 @@ Manage the events and event type entries used for chart annotations (event types
 
 ### Users — `/manage/users/`
 
-Create and manage user accounts. The email address is used as the username. Set `is_staff = True` to grant access to the Operations panel and backoffice. Staff accounts can be created on the command line with `python manage.py createsuperuser`.
+Create and manage user accounts. The email address is used as the username. Set `is_staff = True` to grant access to the Operations panel and backoffice. A password must pass the same rules as in the admin and `createsuperuser`: at least eight characters, not a common one, not all digits, not too close to the email. Staff accounts can be created on the command line with `python manage.py createsuperuser`.
 
 ### Vacancies — `/manage/vacancies/`
 
@@ -291,7 +291,7 @@ The interface respects the `WEB_ACCESS` setting in `.env`:
 
 | Mode | Effect |
 | :--- | :----- |
-| `ALL` | No login required anywhere |
+| `ALL` | No login required anywhere; only the computer Pulpit runs on is answered |
 | `OPEN` | Public pages remain open; `/operations/` and `/manage/` require staff |
 | `PROTECTED` | All pages require login; `/operations/` and `/manage/` additionally require staff |
 

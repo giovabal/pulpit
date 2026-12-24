@@ -16,10 +16,10 @@ from network.community_stats import (
     SIGNIFICANCE_COLUMNS,
     network_summary_rows,
 )
-from network.exporter import channel_table, community_value
+from network.exporter import MAP_PAGE_NAMES, _map_src, _patch_html_file, channel_table, community_value
 from network.parameters import PARAMETERS_FILENAME
 from network.publication import robots_content
-from network.utils import CommunityTableData, GraphData, int_id
+from network.utils import CommunityTableData, GraphData, inline_json, int_id
 
 import openpyxl
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -60,12 +60,14 @@ def _new_sheet(wb: Any, title: str, suffix: str = "") -> Any:
     return wb.create_sheet(title=name)
 
 
-def _pulpit_ctx() -> dict:
+def _pulpit_ctx(strategy_labels: dict[str, str] | None = None) -> dict:
     # Display names for the manual LABELGROUP<id> partitions, injected into every table page as
     # window.STRATEGY_LABELS so labels.js → strategy_label() shows the analyst's group name ("Area")
-    # instead of a title-cased key ("Labelgroup1"). Escape "</" so a group name containing "</script>"
-    # can't break out of the inline <script> (mirrors network.exporter._patch_html_file).
-    strategy_labels_json = json.dumps(labelgroup_display_labels()).replace("</", "<\\/")
+    # instead of a title-cased key ("Labelgroup1"). inline_json keeps a group name containing "</script>"
+    # inside the inline <script> (mirrors network.exporter._patch_html_file).
+    # *strategy_labels*: the names to show in place of this installation's (a compared analysis' own).
+    labels = labelgroup_display_labels() if strategy_labels is None else strategy_labels
+    strategy_labels_json = inline_json(labels)
     return {
         "repository_url": getattr(settings, "REPOSITORY_URL", ""),
         "app_version": getattr(settings, "APP_VERSION", ""),
@@ -81,6 +83,7 @@ def page_context(
     description: str = "",
     generated: str = "",
     app_version: str = "",
+    strategy_labels: dict[str, str] | None = None,
 ) -> dict:
     """The context every export page's frame (``_table_base.html``) reads, from the page catalogue.
 
@@ -88,6 +91,8 @@ def page_context(
     The browser-tab title reads ``"<project> | <page>"``, the page's own heading the page title alone.
     *generated* / *app_version*: the export's own date and version, for the pages the site pass renders again
     later (``compare_analysis``); a page written during the run takes today's and the running version's.
+    *strategy_labels*: the label groups' names of the analysis the page shows, when it is not this
+    installation's (a compared analysis); by default they are read from the database.
     """
     found = pages.lookup(page_file)
     page_title = title or pages.page_title(page_file)
@@ -104,7 +109,7 @@ def page_context(
         "project_title": project_title,
         "generated": generated or datetime.date.today().isoformat(),
         "page": {"file": page_file, "title": page_title, "question": question, "doc_url": doc_url},
-        **_pulpit_ctx(),
+        **_pulpit_ctx(strategy_labels),
         "app_version": version,
     }
 
@@ -133,22 +138,25 @@ def _write_page(
         f.write(content)
 
 
+def _channel_table_description(channels: int) -> str:
+    return (
+        f"Network data for {channels} Telegram channels, "
+        "including activity metrics, inbound and outbound tie strength, and community assignments."
+    )
+
+
 def write_table_html(
     graph_data: GraphData,
     output_filename: str,
     seo: bool = False,
     project_title: str = "",
 ) -> None:
-    n = len(graph_data["nodes"])
     _write_page(
         "network/channel_table.html",
         output_filename,
         seo=seo,
         project_title=project_title,
-        description=(
-            f"Network data for {n} Telegram channels, "
-            "including activity metrics, inbound and outbound tie strength, and community assignments."
-        ),
+        description=_channel_table_description(len(graph_data["nodes"])),
     )
 
 
@@ -519,7 +527,7 @@ _H1_RE = re.compile(r'(<h1 class="export-title">)(.*?)(</h1>)', re.S)
 
 
 def _patch_compare_html(content: str) -> str:
-    """Patch a page copied from the compared analysis: its links point at the other copies, it reads its data
+    """Patch a page written for the compared analysis: its links point at the other copies, it reads its data
     from ``data_2/``, and its browser title and heading say which analysis it shows."""
     for old, new in _HTML_LINK_RENAMES:
         content = content.replace(old, new)
@@ -543,13 +551,177 @@ def _patch_compare_html(content: str) -> str:
     return content
 
 
-def copy_compare_project(compare_dir: str, graph_dir: str) -> set[str]:
-    """Copy the compared analysis' pages, workbooks and data from *compare_dir* into *graph_dir* as ``*_2``.
+class ComparedExportError(ValueError):
+    """The folder given as the compared analysis holds what an export never does (a link)."""
+
+
+# The compared folder may be an export received from someone else, so nothing of it is trusted:
+# - only plain files are read, and a link is refused: following one would copy whatever it points at (any
+#   file this account can read) into a folder that is served;
+# - of its data folder, only the kinds of file an export's data folder holds are copied;
+# - its pages are never copied: each is written again from this version's own templates, since a page copied
+#   in would run its script as a page of this export (and, on the development server, of the web interface).
+#   What a page states that no data file records (the label groups' names, the map's layouts) is read out of
+#   it as JSON values, never as markup or script.
+_COMPARED_DATA_SUFFIXES = (".json", ".csv")
+_MAP_PAGES = frozenset(MAP_PAGE_NAMES) & frozenset(_COMPARED_FILES)
+_LAYOUT_NAME_RE = re.compile(r"[a-z0-9_]{1,40}")
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _is_plain_file(path: str) -> bool:
+    """Whether *path* is a regular file of the compared export; a link raises :class:`ComparedExportError`."""
+    if os.path.islink(path):
+        raise ComparedExportError(f"{path} is a link, and an export holds none: it is not followed.")
+    return os.path.isfile(path)
+
+
+def _compared_data_files(folder: str) -> list[str]:
+    """The data files under *folder* (``.json`` / ``.csv``, at any depth), as paths relative to it."""
+    found: list[str] = []
+    for entry in sorted(os.scandir(folder), key=lambda e: e.name):
+        if entry.is_symlink():
+            raise ComparedExportError(f"{entry.path} is a link, and an export holds none: it is not followed.")
+        if entry.is_dir(follow_symlinks=False):
+            found.extend(os.path.join(entry.name, name) for name in _compared_data_files(entry.path))
+        elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(_COMPARED_DATA_SUFFIXES):
+            found.append(entry.name)
+    return found
+
+
+def _copy_plain_file(src: str, dst: str) -> None:
+    """Copy a regular file's content and modification time, never through a link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(src, flags)
+    except OSError as e:
+        raise ComparedExportError(f"{src} cannot be read as a plain file: {e.strerror or e}") from e
+    with os.fdopen(fd, "rb") as source:
+        times = os.fstat(source.fileno())
+        with open(dst, "wb") as target:
+            shutil.copyfileobj(source, target)
+    os.utime(dst, (times.st_atime, times.st_mtime))
+
+
+def _read_plain_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _inline_setting(content: str, name: str) -> Any:
+    """The JSON value a page's inline settings give ``window.<name>``, read as data; ``None`` without one."""
+    match = re.search(rf"window\.{re.escape(name)}\s*=\s*", content)
+    if match is None:
+        return None
+    try:
+        value, _end = json.JSONDecoder().raw_decode(content, match.end())
+    except ValueError:
+        return None
+    return value
+
+
+def _compared_strategy_labels(content: str) -> dict[str, str]:
+    """The label groups' names a compared page shows its ``labelgroup<id>`` partitions under."""
+    value = _inline_setting(content, "STRATEGY_LABELS")
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): name for key, name in value.items() if isinstance(name, str)}
+
+
+def _compared_layouts(content: str, name: str) -> list[str]:
+    value = _inline_setting(content, name)
+    if not isinstance(value, list):
+        return []
+    return [layout for layout in value if isinstance(layout, str) and _LAYOUT_NAME_RE.fullmatch(layout)]
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _write_compared_page(name: str, src: str, dst: str, summary: dict, *, project_title: str, seo: bool) -> None:
+    """Write the compared analysis' page *name* as *dst*, from this version's template and that analysis' values.
+
+    *src* is the page the compared export holds: it says that the analysis has this page, and gives the few
+    values no data file records. None of its markup or script is kept.
+    """
+    theirs = _read_plain_text(src)
+    strategy_labels = _compared_strategy_labels(theirs)
+    version = summary.get("pulpit_version")
+    version = version if isinstance(version, str) else ""
+    nodes, edges = _count(summary.get("nodes")), _count(summary.get("edges"))
+    if name in _MAP_PAGES:
+        shutil.copyfile(os.path.join(_map_src(), name), dst)
+        _patch_html_file(
+            dst,
+            seo,
+            project_title,
+            vertical_layout=_inline_setting(theirs, "VERTICAL_LAYOUT") is True,
+            extra_layouts=_compared_layouts(theirs, "EXTRA_LAYOUTS"),
+            extra_layouts_3d=_compared_layouts(theirs, "EXTRA_LAYOUTS_3D"),
+            node_count=nodes,
+            edge_count=edges,
+            strategy_labels=strategy_labels,
+            page_name=MAP_PAGE_NAMES[name],
+            app_version=version,
+        )
+        with open(dst, encoding="utf-8") as f:
+            content = f.read()
+    else:
+        created = summary.get("created_at")
+        day = created[:10] if isinstance(created, str) and _DAY_RE.fullmatch(created[:10]) else ""
+        description = ""
+        if name == "channel_table.html" and nodes:
+            description = _channel_table_description(nodes)
+        context = {
+            **page_context(
+                name,
+                project_title,
+                description=description,
+                generated=day,
+                app_version=version,
+                strategy_labels=strategy_labels,
+            ),
+            # Provisional: publication.publish() sets every page's policy tags once the export is complete.
+            "robots_meta": robots_content(seo),
+        }
+        content = render_to_string(f"network/{name}", context)
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(_patch_compare_html(content))
+
+
+def copy_compare_project(compare_dir: str, graph_dir: str, *, project_title: str = "", seo: bool = False) -> set[str]:
+    """Bring the compared analysis at *compare_dir* into *graph_dir* as ``*_2``: its data and workbooks are
+    copied, its pages written again from this version's templates (see the note above ``_COMPARED_DATA_SUFFIXES``).
 
     Copies left by an earlier comparison are removed first, so a page the new compared analysis does not have
     is never offered as its own. The analysis' ``summary.json`` travels into ``data_2/`` with its data: the
-    site pass reads it for what a compared workbook's About sheet states. Returns the names written.
+    site pass reads it for what a compared workbook's About sheet states. Returns the names written. Raises
+    :class:`ComparedExportError`, before anything is written, when the compared folder holds a link.
     """
+    # Everything that will be read is looked at first: a refusal leaves the target as it was.
+    src_data = os.path.join(compare_dir, "data")
+    if os.path.islink(src_data):
+        raise ComparedExportError(f"{src_data} is a link, and an export holds none: it is not followed.")
+    data_files = _compared_data_files(src_data) if os.path.isdir(src_data) else []
+    src_summary = os.path.join(compare_dir, "summary.json")
+    has_summary = _is_plain_file(src_summary)
+    present = [
+        (src_name, dst_name)
+        for src_name, dst_name in (*_COMPARE_RENAMES.items(), *_COMPARED_RECORDS.items())
+        if _is_plain_file(os.path.join(compare_dir, src_name))
+    ]
+    summary: dict = {}
+    if has_summary:
+        try:
+            loaded = json.loads(_read_plain_text(src_summary))
+        except ValueError:
+            loaded = None
+        summary = loaded if isinstance(loaded, dict) else {}
+
     copied: set[str] = set()
     for dst_name in (*_COMPARE_RENAMES.values(), *_COMPARED_RECORDS.values()):
         stale = os.path.join(graph_dir, dst_name)
@@ -557,36 +729,27 @@ def copy_compare_project(compare_dir: str, graph_dir: str) -> set[str]:
             os.remove(stale)
 
     # data/ → data_2/
-    src_data = os.path.join(compare_dir, "data")
     dst_data = os.path.join(graph_dir, "data_2")
     if os.path.exists(dst_data):
         shutil.rmtree(dst_data)
     if os.path.isdir(src_data):
-        shutil.copytree(src_data, dst_data)
+        os.makedirs(dst_data)
+        for relative in data_files:
+            target = os.path.join(dst_data, relative)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            _copy_plain_file(os.path.join(src_data, relative), target)
         copied.add("data_2")
-        src_summary = os.path.join(compare_dir, "summary.json")
-        if os.path.isfile(src_summary):
-            shutil.copy2(src_summary, os.path.join(dst_data, "summary.json"))
+        if has_summary:
+            _copy_plain_file(src_summary, os.path.join(dst_data, "summary.json"))
 
-    for src_name, dst_name in _COMPARE_RENAMES.items():
+    for src_name, dst_name in present:
         src = os.path.join(compare_dir, src_name)
-        if not os.path.isfile(src):
-            continue
         dst = os.path.join(graph_dir, dst_name)
         if src_name.endswith(".html"):
-            with open(src, encoding="utf-8") as f:
-                content = f.read()
-            with open(dst, "w", encoding="utf-8") as f:
-                f.write(_patch_compare_html(content))
+            _write_compared_page(src_name, src, dst, summary, project_title=project_title, seo=seo)
         else:
-            shutil.copy2(src, dst)
+            _copy_plain_file(src, dst)
         copied.add(dst_name)
-
-    for src_name, dst_name in _COMPARED_RECORDS.items():
-        src = os.path.join(compare_dir, src_name)
-        if os.path.isfile(src):
-            shutil.copy2(src, os.path.join(graph_dir, dst_name))
-            copied.add(dst_name)
 
     return copied
 

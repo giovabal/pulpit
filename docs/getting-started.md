@@ -125,7 +125,7 @@ If you plan to run Pulpit on a server that other people can reach over a network
 
 | Value | Effect |
 | :---- | :----- |
-| `ALL` (default) | No login required. Fine for personal use on your own machine. |
+| `ALL` (default) | No login required. For personal use on your own machine: Pulpit then answers that machine only, and refuses requests from any other. |
 | `OPEN` | The channel browser and graphs are public; the Operations panel and Manage section require an account. |
 | `PROTECTED` | Everything requires a login. The Operations panel and Manage section additionally require an administrator account. |
 

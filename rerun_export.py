@@ -56,7 +56,11 @@ def arguments(options: dict[str, Any], parser: argparse.ArgumentParser) -> tuple
             if value:
                 argv.append(action.option_strings[0])
         elif value is not None and value != "":
-            argv += [action.option_strings[0], str(value)]
+            flag, text = action.option_strings[0], str(value)
+            # A value starting with "-" is written as one argument, --flag=value: standing alone it would be
+            # read as an option, and Django honours --settings and --pythonpath wherever they stand, so the
+            # summary.json of an export received from someone else could name the code the command runs.
+            argv += [f"{flag}={text}"] if text.startswith("-") else [flag, text]
     return argv, unrecorded
 
 

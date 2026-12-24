@@ -21,7 +21,7 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path, re_path
 
-from webapp.views import serve_export
+from webapp.views import LoginView, serve_export, serve_media
 
 if settings.WEB_ACCESS == "ALL":
 
@@ -32,7 +32,7 @@ if settings.WEB_ACCESS == "ALL":
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("login/", auth_views.LoginView.as_view(template_name="webapp/login.html"), name="login"),
+    path("login/", LoginView.as_view(), name="login"),
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),
     path("stats/", include("stats.urls")),
     path("events/", include("events.urls")),
@@ -47,4 +47,4 @@ urlpatterns = [
     path("operations/", include("runner.urls")),
     path("manage/", include("backoffice.urls", namespace="backoffice")),
     path("", include("webapp.urls")),
-] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+] + static(settings.MEDIA_URL, view=serve_media)

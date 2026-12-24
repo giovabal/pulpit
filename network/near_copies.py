@@ -93,8 +93,43 @@ TOKEN_PATTERN = r"\w+"
 SIMILARITY_DECIMALS = 4
 
 _URL_RE = re.compile(URL_PATTERN, re.IGNORECASE)
-_HANDLE_RE = re.compile(HANDLE_PATTERN)
 _TOKEN_RE = re.compile(TOKEN_PATTERN, re.UNICODE)
+
+# HANDLE_PATTERN says what is removed; it is never run as written. Its e-mail half backtracks over every
+# "@" and every "." of a word, from every position: on one long word of "@" the time grows with the cube
+# of its length (ten seconds for a 4,096-character message), and a channel can post such a message.
+# `replace_handles` gives the same result in one pass.
+_AT_WORD_RE = re.compile(r"(?<!\S)[^\s@]*+@\S*")  # each run of non-space characters holding an "@"
+_AT_HANDLE_RE = re.compile(r"@\w+")  # the pattern's first half
+
+
+def _replace_in_word(word: str, replacement: str) -> str:
+    # Where the e-mail half can still match: before the last "@" that has a "." later in the word, with a
+    # character between the two and a character after the ".". From such a position it takes the rest of
+    # the word, unless the handle half matches there first (the pattern tries it first).
+    last_dot = word.rfind(".", 0, len(word) - 1)
+    last_at = word.rfind("@", 0, last_dot - 1) if last_dot > 0 else -1
+    parts: list[str] = []
+    position = 0
+    while position < last_at:
+        handle = _AT_HANDLE_RE.match(word, position)
+        parts.append(replacement)
+        if handle is None:
+            return "".join(parts)
+        position = handle.end()
+    parts.append(_AT_HANDLE_RE.sub(lambda _match: replacement, word[position:]))
+    return "".join(parts)
+
+
+def replace_handles(text: str, replacement: str) -> str:
+    """*text* with every match of :data:`HANDLE_PATTERN` replaced by *replacement* (taken literally).
+
+    The result is that of ``re.sub(HANDLE_PATTERN, replacement, text)``, in time linear in the text.
+    """
+    if "@" not in text:
+        return text
+    return _AT_WORD_RE.sub(lambda word: _replace_in_word(word.group(), replacement), text)
+
 
 _SOURCE = "network/near_copies.py"
 
@@ -214,7 +249,7 @@ def normalise_tokens(text: str) -> list[str]:
     """Lower-cased NFKC word tokens with URLs, ``t.me`` links, handles and e-mails removed."""
     normalised = unicodedata.normalize(UNICODE_NORMALISATION_FORM, text).lower()
     normalised = _URL_RE.sub(" ", normalised)
-    normalised = _HANDLE_RE.sub(" ", normalised)
+    normalised = replace_handles(normalised, " ")
     return _TOKEN_RE.findall(normalised)
 
 

@@ -1,12 +1,36 @@
+import ipaddress
+
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpResponseForbidden
+
+# Headers a reverse proxy or a tunnel adds: the request then comes from somewhere else, whatever the
+# address of the last hop.
+_PROXY_HEADERS = ("HTTP_X_FORWARDED_FOR", "HTTP_FORWARDED", "HTTP_X_REAL_IP")
+
+_NOT_THIS_COMPUTER = (
+    "WEB_ACCESS=ALL asks for no login, so Pulpit answers only the computer it runs on.\n"
+    "To reach it from another machine, set WEB_ACCESS to OPEN or PROTECTED in configuration/.env,\n"
+    "create an account with `python manage.py createsuperuser`, and restart the server.\n"
+)
+
+
+def is_this_computer(request) -> bool:
+    """Whether the request was made on the machine Pulpit runs on: a loopback address, through no proxy."""
+    if any(request.META.get(header) for header in _PROXY_HEADERS):
+        return False
+    try:
+        address = ipaddress.ip_address(request.META.get("REMOTE_ADDR", ""))
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
 
 
 class WebAccessMiddleware:
     """
     Enforce the WEB_ACCESS policy set in settings.
 
-    ALL (default) — no restrictions; admin bypass remains active.
+    ALL (default) — no login, and the admin bypass; only for requests made on this computer
+                    (`is_this_computer`), since everyone who reaches the port is an administrator.
     OPEN          — /operations/ requires is_staff; everything else is public.
     PROTECTED     — /operations/ requires is_staff; all other paths require login.
 
@@ -24,6 +48,8 @@ class WebAccessMiddleware:
 
     def __call__(self, request):
         if self.mode == "ALL":
+            if not is_this_computer(request):
+                return HttpResponseForbidden(_NOT_THIS_COMPUTER, content_type="text/plain; charset=utf-8")
             return self.get_response(request)
 
         path = request.path_info

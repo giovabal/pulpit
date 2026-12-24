@@ -16,7 +16,13 @@ import os
 
 from django.db import models
 
-from webapp.models.base import BaseModel, OverwriteStorage, _telegram_picture_upload_to_function
+from webapp.models.base import (
+    STICKER_EXTENSIONS,
+    BaseModel,
+    OverwriteStorage,
+    _telegram_picture_upload_to_function,
+    stored_extension,
+)
 from webapp.models.telegram_models import Message
 
 #: The three formats Telegram serves custom emoji in, by MIME type → stored file extension.
@@ -85,7 +91,7 @@ class CustomEmoji(BaseModel):
 
     def get_media_path(self, filename: str) -> str:
         # Keyed on the document id, like every message medium: one file however many posts use it.
-        extension = CUSTOM_EMOJI_EXTENSIONS.get(self.mime_type) or filename.rsplit(".", 1)[-1]
+        extension = CUSTOM_EMOJI_EXTENSIONS.get(self.mime_type) or stored_extension(filename, STICKER_EXTENSIONS)
         return os.path.join("stickers", "emoji", f"{self.telegram_id}.{extension}")
 
     @property

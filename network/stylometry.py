@@ -27,7 +27,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Hashable, Iterable, Mapping
 
-from network.near_copies import HANDLE_PATTERN, UNICODE_NORMALISATION_FORM, URL_PATTERN
+from network.near_copies import UNICODE_NORMALISATION_FORM, URL_PATTERN, replace_handles
 from network.parameters import FixedParameter
 
 import numpy as np
@@ -50,7 +50,6 @@ MASK = "*"
 DIGIT_MASK = "#"
 
 _URL_RE = re.compile(URL_PATTERN, re.IGNORECASE)
-_HANDLE_RE = re.compile(HANDLE_PATTERN)
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
 _SOURCE = "network/stylometry.py"
@@ -101,7 +100,7 @@ def normalise(text: str) -> str:
     :data:`HANDLE_MARK` — the same patterns the near-copy detection strips."""
     text = unicodedata.normalize(UNICODE_NORMALISATION_FORM, text)
     text = _URL_RE.sub(URL_MARK, text)
-    return _HANDLE_RE.sub(HANDLE_MARK, text)
+    return replace_handles(text, HANDLE_MARK)
 
 
 def word_count(text: str) -> int:

@@ -8,6 +8,7 @@ from webapp_engine.config import (
     load_crawl_settings,
     load_structural_settings,
 )
+from webapp_engine.config.secret_key import is_placeholder as _secret_key_is_placeholder
 
 from decouple import Config, Csv, RepositoryEnv, UndefinedValueError
 
@@ -184,7 +185,9 @@ INSTALLED_APPS = [
 ]
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"],
+    # Not DRF's own SessionAuthentication: that one skips the CSRF check for anonymous requests, which is
+    # every request under WEB_ACCESS=ALL.
+    "DEFAULT_AUTHENTICATION_CLASSES": ["backoffice.api.authentication.CsrfCheckedSessionAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["backoffice.api.permissions.BackofficePermission"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
     "PAGE_SIZE": 100,
@@ -295,6 +298,13 @@ else:
 
 # Password validation
 # https://docs.djangoproject.com/en/4.2/ref/settings/#auth-password-validators
+
+# The throttle stands first: it refuses a login for an account name that failed too often from the same
+# address, before the password is checked (webapp/login_throttle.py). It authenticates nobody itself.
+AUTHENTICATION_BACKENDS = [
+    "webapp.login_throttle.LoginThrottleBackend",
+    "django.contrib.auth.backends.ModelBackend",
+]
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -419,6 +429,15 @@ if WEB_ACCESS not in _VALID_WEB_ACCESS:
         stacklevel=2,
     )
     WEB_ACCESS = "PROTECTED"
+
+# env.example's SECRET_KEY is the same in every copy of Pulpit. setup.sh / setup.bat replace it in a new
+# installation; one made before they did keeps it, which matters once accounts guard the pages.
+if _secret_key_is_placeholder(SECRET_KEY) and WEB_ACCESS != "ALL":
+    warnings.warn(
+        "SECRET_KEY is still the placeholder of configuration/env.example, which everyone knows. "
+        "Give this installation its own: python webapp_engine/config/secret_key.py configuration/.env",
+        stacklevel=2,
+    )
 
 # ── Network and analysis options (configuration/.operations-structural) ──────
 

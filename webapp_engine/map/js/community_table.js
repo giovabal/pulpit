@@ -1,5 +1,5 @@
 import { build_year_nav } from './year_nav.js';
-import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed, loadRecovered, periodDataDir, readTimeline, scopeLine } from './utils.js';
+import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed, loadRecovered, periodDataDir, readTimeline, scopeLine, webUrl } from './utils.js';
 import { strategy_label as _strat_label, canonical_strategy_key } from './labels.js';
 import { build_community_alluvial, build_strategy_intersection_sankey } from './community_alluvial.js';
 import { render_partition_comparison } from './partition_comparison.js';
@@ -382,9 +382,9 @@ function _buildSingleChannels(singleRows) {
         var ch = (row.channels || [])[0] || {};
         var tr = document.createElement("tr");
         var nameTd = document.createElement("td");
-        if (ch.url) {
+        if (webUrl(ch.url)) {
             var link = document.createElement("a");
-            link.href = ch.url;
+            link.href = webUrl(ch.url);
             link.target = "_blank";
             link.rel = "noopener noreferrer";
             link.textContent = ch.label || "";
@@ -761,9 +761,9 @@ function _render(d) {
             var chipsFrag = document.createDocumentFragment();
             row.channels.forEach(function(ch) {
                 var chip;
-                if (ch.url) {
+                if (webUrl(ch.url)) {
                     chip = document.createElement("a");
-                    chip.href = ch.url;
+                    chip.href = webUrl(ch.url);
                     chip.target = "_blank";
                     chip.rel = "noopener noreferrer";
                 } else {

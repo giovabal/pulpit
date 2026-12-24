@@ -137,9 +137,10 @@
             ctrls.innerHTML =
                 '<button type="button" class="ops-selchip-btn" data-move="up" aria-label="Move up" title="Move up"><i class="bi bi-arrow-up" aria-hidden="true"></i></button>' +
                 '<button type="button" class="ops-selchip-btn" data-move="down" aria-label="Move down" title="Move down"><i class="bi bi-arrow-down" aria-hidden="true"></i></button>' +
-                '<button type="button" class="ops-selchip-btn ops-selchip-remove" data-remove="1" aria-label="Remove ' +
-                meta.label +
-                '" title="Remove"><i class="bi bi-x-lg" aria-hidden="true"></i></button>';
+                '<button type="button" class="ops-selchip-btn ops-selchip-remove" data-remove="1" title="Remove"><i class="bi bi-x-lg" aria-hidden="true"></i></button>';
+            // A label group's chip is labelled with the group's name, which anyone may type: it is set
+            // as an attribute's value, never written into the markup.
+            ctrls.querySelector(".ops-selchip-remove").setAttribute("aria-label", "Remove " + meta.label);
             chip.appendChild(ctrls);
 
             var hidden = document.createElement("input");

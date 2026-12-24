@@ -4,6 +4,12 @@ export function escHtml(s) {
         .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+// A link read whole from a data file is followed only when it is a web address. The data of a compared
+// analysis may come from someone else: "javascript:" and every other scheme are left out.
+export function webUrl(url) {
+    return (typeof url === 'string' && /^https?:\/\//i.test(url)) ? url : '';
+}
+
 // An algorithmic community is stored as "<n>-<method key>" ("3-leiden_directed"): pages show its number. A label
 // group's community is the label's own name and is shown as it is.
 export function communityName(label) {

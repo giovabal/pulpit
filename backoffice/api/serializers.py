@@ -1,4 +1,6 @@
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 
 from events.models import Event, EventType
@@ -472,6 +474,15 @@ class EventSerializer(serializers.ModelSerializer):
         ]
 
 
+def _check_password(password: str, user) -> None:
+    """Hold a password typed in Manage → Users to the rules of ``AUTH_PASSWORD_VALIDATORS``, as the admin
+    and ``createsuperuser`` do: ``set_password`` alone accepts anything, a single character included."""
+    try:
+        validate_password(password, user)
+    except DjangoValidationError as e:
+        raise serializers.ValidationError({"password": list(e.messages)}) from e
+
+
 class UserSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, style={"input_type": "password"})
 
@@ -492,6 +503,7 @@ class UserSerializer(serializers.ModelSerializer):
         validated_data["email"] = email
         validated_data["username"] = email
         user = User(**validated_data)
+        _check_password(password, user)
         user.set_password(password)
         user.save()
         return user
@@ -509,6 +521,7 @@ class UserSerializer(serializers.ModelSerializer):
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if password:
+            _check_password(password, instance)
             instance.set_password(password)
         instance.save()
         return instance

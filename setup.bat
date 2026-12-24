@@ -27,6 +27,8 @@ if not exist "configuration\.env" (
         copy configuration\env.example configuration\.env >nul
         echo.
         echo Created configuration\.env from configuration\env.example.
+        rem The example's SECRET_KEY is the same in every copy of Pulpit: give this installation its own.
+        python webapp_engine\config\secret_key.py configuration\.env
         echo Edit configuration\.env and fill in TELEGRAM_API_ID, TELEGRAM_API_HASH, and TELEGRAM_PHONE_NUMBER before running the server.
     ) else (
         echo Warning: configuration\env.example not found -- create configuration\.env manually before running the server.

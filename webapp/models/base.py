@@ -1,4 +1,6 @@
+import mimetypes
 import os
+import re
 from typing import Any, ClassVar, Self
 
 from django.core.files import File
@@ -8,6 +10,58 @@ from django.db import models
 from webapp.utils import is_color_dark
 
 from colorfield.fields import ColorField
+
+# The extension a file from Telegram is stored under. A document is named by whoever posted it, and a web
+# server picks the content type from the extension: a "video" named x.html would be served as a page of
+# this site, running its script next to /operations/ and /admin/. So a kind with known formats keeps only
+# those (pictures, videos, audios, stickers), and a file of any kind (MessageOtherMedia) keeps its
+# extension unless a server would serve it as a page, a style sheet or a script; anything else is stored
+# as NEUTRAL_EXTENSION, which every server sends as a download. The MIME type Telegram declared is kept in
+# the row's own `mime_type`, so nothing is lost.
+NEUTRAL_EXTENSION = "bin"
+PICTURE_EXTENSIONS = frozenset({"jpg", "jpeg", "png", "gif", "webp"})
+VIDEO_EXTENSIONS = frozenset({"mp4", "m4v", "mov", "webm", "mkv", "avi", "3gp", "mpg", "mpeg", "ogv", "wmv", "flv"})
+AUDIO_EXTENSIONS = frozenset(
+    {"mp3", "m4a", "m4b", "aac", "oga", "ogg", "opus", "flac", "wav", "wma", "amr", "aif", "aiff", "mid", "midi"}
+)
+STICKER_EXTENSIONS = frozenset({"webp", "tgs", "webm", "png", "jpg", "jpeg", "gif"})
+# Extensions a browser opens as a document that can run script (HTML, and every XML dialect), loads as
+# code, or a web server runs: the common ones are named, since the server's table is not ours, and the
+# type `mimetypes` guesses catches the others it knows (`_is_active_type`).
+ACTIVE_EXTENSIONS = frozenset(
+    {
+        *("html", "htm", "shtml", "xhtml", "xht", "mht", "mhtml", "hta", "htc"),
+        *("svg", "svgz", "xml", "xsl", "xslt", "xsd", "rss", "atom", "rdf", "mml", "mathml", "xul", "xbl"),
+        *("xaml", "kml", "gpx", "smi", "smil", "xspf", "opf", "wsdl"),
+        *("js", "mjs", "cjs", "css", "swf", "wasm"),
+        *("php", "phtml", "phar", "jsp", "jspx", "asp", "aspx", "cgi"),
+    }
+)
+_ACTIVE_TYPES = frozenset(
+    {"text/html", "text/xml", "application/xml", "text/css", "text/javascript", "application/javascript"}
+)
+_EXTENSION_RE = re.compile(r"[a-z0-9]{1,10}")
+
+
+def _is_active_type(extension: str) -> bool:
+    content_type = (mimetypes.guess_type(f"x.{extension}")[0] or "").lower()
+    return content_type in _ACTIVE_TYPES or content_type.endswith(("+xml", "javascript", "ecmascript"))
+
+
+def stored_extension(filename: str, allowed: frozenset[str] | None = None) -> str:
+    """The extension to store a downloaded file under: its own when harmless, else ``NEUTRAL_EXTENSION``.
+
+    ``allowed`` is the closed list of a media kind; without it the file may be of any type, and only the
+    extensions a web server would serve as active content are replaced.
+    """
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if not _EXTENSION_RE.fullmatch(extension):
+        return NEUTRAL_EXTENSION
+    if allowed is not None:
+        return extension if extension in allowed else NEUTRAL_EXTENSION
+    if extension in ACTIVE_EXTENSIONS or _is_active_type(extension):
+        return NEUTRAL_EXTENSION
+    return extension
 
 
 class OverwriteStorage(FileSystemStorage):

@@ -7,7 +7,7 @@ import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from crawler.degrees import refresh_degrees
 from network.community import (
@@ -9146,6 +9146,54 @@ _NC_TEXT = (
 
 def _nc_day(days: int, hours: int = 0) -> datetime.datetime:
     return _NC_T0 + datetime.timedelta(days=days, hours=hours)
+
+
+class ReplaceHandlesTests(SimpleTestCase):
+    """HANDLE_PATTERN says what is removed; replace_handles removes it, without the pattern's backtracking."""
+
+    def _agree(self, text: str) -> None:
+        import re
+
+        from network.near_copies import HANDLE_PATTERN, replace_handles
+
+        for mark in (" ", "@", "\\1"):
+            self.assertEqual(
+                replace_handles(text, mark), re.sub(HANDLE_PATTERN, lambda _m, mark=mark: mark, text), repr(text)
+            )
+
+    def test_it_gives_what_the_pattern_gives_on_every_short_text(self) -> None:
+        import itertools
+
+        for length in range(7):
+            for characters in itertools.product("@.a- ", repeat=length):
+                self._agree("".join(characters))
+
+    def test_it_gives_what_the_pattern_gives_on_random_texts(self) -> None:
+        import random
+
+        rng = random.Random(7)
+        alphabet = "@@..aZ9_é-/:+ \t\n\u00a0\u3000#"
+        for _ in range(20000):
+            self._agree("".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40))))
+
+    def test_ordinary_text(self) -> None:
+        from network.near_copies import replace_handles
+
+        self.assertEqual(replace_handles("write to me@proton.me or @Some_Channel!", "·"), "write to · or ·!")
+        self.assertEqual(replace_handles("no handle here", "·"), "no handle here")
+
+    def test_a_message_of_at_signs_takes_no_time(self) -> None:
+        # The pattern as written needs some ten seconds for each of these: time growing with the cube of the
+        # length, on a text any channel can post.
+        import time
+
+        from network.near_copies import replace_handles
+
+        started = time.perf_counter()
+        for text in ("@" * 4096, "@." * 2048, "a@b.c" + "@" * 4091, ("@" * 50 + " ") * 80):
+            replace_handles(text, " ")
+            normalise_tokens(text)
+        self.assertLess(time.perf_counter() - started, 1.0)
 
 
 class NearCopyDetectionTests(TestCase):

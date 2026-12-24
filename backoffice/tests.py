@@ -89,6 +89,75 @@ class BackofficePermissionTests(TestCase):
 
 
 # ---------------------------------------------------------------------------
+# backoffice/api/authentication.py — the CSRF check of every write
+# ---------------------------------------------------------------------------
+
+
+@override_settings(WEB_ACCESS="ALL")
+class ApiCsrfTests(TestCase):
+    """Nobody signs in under WEB_ACCESS=ALL, and DRF's own session authentication checks the CSRF token of
+    signed-in users only: without the check here, any page open in the same browser could write to the API."""
+
+    def setUp(self):
+        from django.test import Client
+
+        self.browser = Client(enforce_csrf_checks=True)
+
+    def test_a_write_without_token_is_refused(self):
+        for url, body in (
+            ("/manage/api/search-terms/", {"word": "x"}),
+            ("/manage/api/label-groups/", {"name": "g", "is_partition": "true"}),
+            ("/manage/api/users/", {"email": "a@example.com", "password": "harbour-lantern-42"}),
+            ("/manage/api/maintenance/tmp/clear/", None),
+        ):
+            # What a form on another site sends: no token, and the browser's Origin header.
+            resp = self.browser.post(url, body, HTTP_ORIGIN="https://elsewhere.example")
+            self.assertEqual(resp.status_code, 403, url)
+            self.assertIn("CSRF", resp.json()["detail"])
+        self.assertFalse(SearchTerm.objects.exists())
+        self.assertFalse(LabelGroup.objects.filter(name="g").exists())
+        self.assertFalse(User.objects.exists())
+
+    def test_a_token_does_not_help_a_request_from_another_site(self):
+        self.browser.get(reverse("backoffice:search-terms"))
+        token = self.browser.cookies["csrftoken"].value
+        resp = self.browser.post(
+            "/manage/api/search-terms/",
+            json.dumps({"word": "x"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+            HTTP_ORIGIN="https://elsewhere.example",
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_every_manage_page_hands_out_the_token_its_script_sends_back(self):
+        # No page renders a {% csrf_token %} under ALL (there is no logout form): the context processor
+        # asks for the cookie, or crud.js would send an empty X-CSRFToken and every save would fail.
+        for name in ("channels", "labels", "tags", "search-terms", "events", "users", "maintenance"):
+            browser = type(self.browser)(enforce_csrf_checks=True)
+            page = browser.get(reverse(f"backoffice:{name}"))
+            self.assertEqual(page.status_code, 200, name)
+            self.assertIn("csrftoken", browser.cookies, name)
+        token = browser.cookies["csrftoken"].value
+        resp = browser.post(
+            "/manage/api/search-terms/",
+            json.dumps({"word": "x"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(resp.status_code, 201)
+
+    def test_the_pages_with_the_tag_editor_hand_it_out_too(self):
+        # post_tags.js writes to the same API from the message lists.
+        page = self.browser.get(reverse("home"))
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("csrftoken", self.browser.cookies)
+
+    def test_reading_needs_no_token(self):
+        self.assertEqual(self.browser.get("/manage/api/search-terms/").status_code, 200)
+
+
+# ---------------------------------------------------------------------------
 # backoffice/views.py — StaffRequiredMixin
 # ---------------------------------------------------------------------------
 
@@ -859,16 +928,16 @@ class UserViewSetTests(_ApiTestCase):
         self.assertIn("alice@example.com", usernames)
 
     def test_create_sets_username_from_email(self):
-        resp = self.jpost(_api("users/"), {"email": "bob@example.com", "password": "secret123"})
+        resp = self.jpost(_api("users/"), {"email": "bob@example.com", "password": "harbour-lantern-42"})
         self.assertEqual(resp.status_code, 201)
         user = User.objects.get(email="bob@example.com")
         self.assertEqual(user.username, "bob@example.com")
 
     def test_create_hashes_password(self):
-        self.jpost(_api("users/"), {"email": "carol@example.com", "password": "plain"})
+        self.jpost(_api("users/"), {"email": "carol@example.com", "password": "harbour-lantern-42"})
         user = User.objects.get(email="carol@example.com")
-        self.assertNotEqual(user.password, "plain")
-        self.assertTrue(user.check_password("plain"))
+        self.assertNotEqual(user.password, "harbour-lantern-42")
+        self.assertTrue(user.check_password("harbour-lantern-42"))
 
     def test_create_requires_password(self):
         resp = self.jpost(_api("users/"), {"email": "nopass@example.com"})
@@ -884,9 +953,9 @@ class UserViewSetTests(_ApiTestCase):
 
     def test_update_password_rehashes(self):
         user = User.objects.create_user("u@example.com", email="u@example.com", password="old")
-        self.jpatch(_api(f"users/{user.pk}/"), {"email": "u@example.com", "password": "new"})
+        self.jpatch(_api(f"users/{user.pk}/"), {"email": "u@example.com", "password": "harbour-lantern-42"})
         user.refresh_from_db()
-        self.assertTrue(user.check_password("new"))
+        self.assertTrue(user.check_password("harbour-lantern-42"))
         self.assertFalse(user.check_password("old"))
 
     def test_delete_user(self):
@@ -895,8 +964,26 @@ class UserViewSetTests(_ApiTestCase):
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(User.objects.filter(pk=user.pk).exists())
 
+    def test_a_weak_password_is_refused_on_create(self):
+        # set_password alone takes anything: the rules of AUTH_PASSWORD_VALIDATORS are applied first.
+        for weak in ("1", "password", "12345678", "weak@example.com"):
+            resp = self.jpost(_api("users/"), {"email": "weak@example.com", "password": weak, "is_staff": True})
+            self.assertEqual(resp.status_code, 400, weak)
+            self.assertIn("password", resp.json())
+        self.assertFalse(User.objects.filter(email="weak@example.com").exists())
+
+    def test_a_weak_password_is_refused_on_update(self):
+        user = User.objects.create_user("u2@example.com", email="u2@example.com", password="harbour-lantern-42")
+        resp = self.jpatch(_api(f"users/{user.pk}/"), {"password": "1"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("too short", " ".join(resp.json()["password"]))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("harbour-lantern-42"))
+
     def test_is_staff_flag_respected(self):
-        resp = self.jpost(_api("users/"), {"email": "staff@example.com", "password": "x", "is_staff": True})
+        resp = self.jpost(
+            _api("users/"), {"email": "staff@example.com", "password": "harbour-lantern-42", "is_staff": True}
+        )
         self.assertEqual(resp.status_code, 201)
         self.assertTrue(User.objects.get(email="staff@example.com").is_staff)
 

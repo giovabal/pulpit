@@ -1,7 +1,7 @@
 import { build_year_nav } from './year_nav.js';
 import { mini_hist } from './charts.js';
 import { canonical_strategy_key, strategy_label } from './labels.js';
-import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed, loadRecovered, periodDataDir, readTimeline, scopeLine } from './utils.js';
+import { communityName, fetchJson, fetchJsonOrNull, isCompareDataDir, loadFailed, loadRecovered, periodDataDir, readTimeline, scopeLine, webUrl } from './utils.js';
 
 // ── Column definitions ─────────────────────────────────────────────────────────
 var BASE_KEYS = ["fans", "messages_count", "in_deg", "out_deg"];
@@ -370,9 +370,9 @@ function _render(d) {
             nameTd.style.cssText = "white-space:nowrap";
             var nameWrap = document.createElement("span");
             nameWrap.className = "channel-name-wrap";
-            if (node.url) {
+            if (webUrl(node.url)) {
                 var a = document.createElement("a");
-                a.href = node.url;
+                a.href = webUrl(node.url);
                 a.target = "_blank";
                 a.rel = "noopener noreferrer";
                 a.textContent = node.label || node.id;
@@ -388,9 +388,9 @@ function _render(d) {
             nameWrap.appendChild(btn);
             nameTd.appendChild(nameWrap);
         } else {
-            if (node.url) {
+            if (webUrl(node.url)) {
                 var a2 = document.createElement("a");
-                a2.href = node.url;
+                a2.href = webUrl(node.url);
                 a2.target = "_blank";
                 a2.rel = "noopener noreferrer";
                 a2.textContent = node.label || node.id;

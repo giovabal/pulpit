@@ -1,5 +1,6 @@
 import csv
 import datetime
+import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -343,6 +344,16 @@ class CsvWriter:
     def writerows(self, rows: "Iterable[Iterable[Any]]") -> None:
         for row in rows:
             self.writerow(row)
+
+
+def inline_json(value: Any) -> str:
+    """*value* as JSON that can stand inside an inline ``<script>`` of an export page.
+
+    Every ``<`` is written as ``\\u003c``: a name holding ``</script>`` cannot close the script, and one
+    holding ``<!--<script`` cannot make the parser swallow the rest of the page. The value read back by the
+    browser is the same.
+    """
+    return json.dumps(value).replace("<", "\\u003c")
 
 
 def csv_writer(handle: Any, **kwargs: Any) -> CsvWriter:

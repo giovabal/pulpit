@@ -15,7 +15,7 @@
 // panel beneath the diagram (assembled by _buildFigure; cards enriched from channels.json when given).
 
 import { showTip, moveTip, hideTip } from './_zoom_pan.js';
-import { communityName } from './utils.js';
+import { communityName, webUrl } from './utils.js';
 
 var NS = "http://www.w3.org/2000/svg";
 
@@ -465,10 +465,11 @@ function _metaSep() {
 
 // One channel card. `ch` = {pk,label,url}; `node` = the richer channels.json node (or null/undefined).
 function _channelCard(ch, node, fallbackHex) {
-    var card = document.createElement(ch.url ? "a" : "div");
+    var url = webUrl(ch.url);
+    var card = document.createElement(url ? "a" : "div");
     card.className = "channel-row-link";
-    if (ch.url) {
-        card.href = ch.url;
+    if (url) {
+        card.href = url;
         card.target = "_blank";
         card.rel = "noopener noreferrer";
     }

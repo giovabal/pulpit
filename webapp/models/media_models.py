@@ -5,11 +5,16 @@ from django.core.files import File
 from django.db import models
 
 from webapp.models.base import (
+    AUDIO_EXTENSIONS,
+    PICTURE_EXTENSIONS,
+    STICKER_EXTENSIONS,
+    VIDEO_EXTENSIONS,
     BaseModel,
     OverwriteStorage,
     TelegramBaseModel,
     TelegramBasePictureModel,
     _telegram_picture_upload_to_function,
+    stored_extension,
 )
 from webapp.models.telegram_models import Channel, Message
 
@@ -26,7 +31,8 @@ class ProfilePicture(TelegramBasePictureModel):
     )
 
     def get_media_path(self, filename: str) -> str:
-        extension = filename.split(".")[-1]
+        # A still, a video avatar, or the still frame of one (`thumbnail`).
+        extension = stored_extension(filename, PICTURE_EXTENSIONS | VIDEO_EXTENSIONS)
         channel_dir = self.channel.username or str(self.channel.telegram_id)
         # The photo's own telegram_id keys the filename: a channel has *many*
         # historical profile photos, and a channel-only key would make every row
@@ -104,7 +110,7 @@ class MessagePicture(TelegramBasePictureModel):
         # Message: a single file is shared by every MessagePicture row that
         # references the same photo (originals + forwards), so disk usage
         # doesn't multiply with each forwarded recovery.
-        extension = filename.split(".")[-1]
+        extension = stored_extension(filename, PICTURE_EXTENSIONS)
         return os.path.join("photos", f"{self.telegram_id}.{extension}")
 
 
@@ -131,7 +137,7 @@ class MessageVideo(TelegramBaseModel):
         return args
 
     def get_media_path(self, filename: str) -> str:
-        extension = filename.split(".")[-1]
+        extension = stored_extension(filename, VIDEO_EXTENSIONS)
         return os.path.join("videos", f"{self.telegram_id}.{extension}")
 
     @classmethod
@@ -170,7 +176,7 @@ class MessageAudio(TelegramBaseModel):
         return args
 
     def get_media_path(self, filename: str) -> str:
-        extension = filename.split(".")[-1]
+        extension = stored_extension(filename, AUDIO_EXTENSIONS)
         return os.path.join("audios", f"{self.telegram_id}.{extension}")
 
     @classmethod
@@ -211,7 +217,7 @@ class MessageSticker(TelegramBaseModel):
         return args
 
     def get_media_path(self, filename: str) -> str:
-        extension = filename.split(".")[-1]
+        extension = stored_extension(filename, STICKER_EXTENSIONS)
         return os.path.join("stickers", f"{self.telegram_id}.{extension}")
 
     @classmethod
@@ -251,7 +257,8 @@ class MessageOtherMedia(TelegramBaseModel):
         return args
 
     def get_media_path(self, filename: str) -> str:
-        extension = filename.split(".")[-1]
+        # A file of any type: no closed list, only the extensions a server would serve as a page.
+        extension = stored_extension(filename)
         return os.path.join("others", f"{self.telegram_id}.{extension}")
 
     @classmethod

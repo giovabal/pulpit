@@ -114,6 +114,7 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `backoffice/api/views.py`, `backoffice/api/maintenance.py`, `backoffice/api/palettes.py` — the DRF viewsets behind each section, database maintenance, colorcet palettes. `[backoffice]`
 - `backoffice/api/serializers.py` — Serializers for all backoffice viewsets.
 - `backoffice/api/permissions.py` (`BackofficePermission`) — Allows all requests when `WEB_ACCESS=ALL`; requires `is_staff` otherwise.
+- `backoffice/api/authentication.py` — the CSRF check on every write to the API, signed in or not. `[backoffice]`
 
 **Web app** (`webapp/`, `stats/`, `events/`, `webapp_engine/`)
 
@@ -122,8 +123,9 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `webapp/commenters.py` — commenter accounts, their automatic flags and reviews; every audience figure goes through `audience_replies`. `[commenters]`
 - `webapp/audience/` — the Audience page: participation, breadth, overlap, retention, channel commenters; aggregates only. `[audience]`
 - `stats/series.py`, `stats/split.py` — the home charts' figures (`PANELS`) and their *Split by*. `[stats]`
-- `webapp_engine/middleware.py` (`WebAccessMiddleware`) — Enforces `WEB_ACCESS` policy: `ALL` (no-op), `OPEN` (staff required for `/operations/` and `/manage/`), `PROTECTED` (login required everywhere; staff required for `/operations/` and `/manage/`). Django admin's own auth handles `/admin/` in non-`ALL` modes.
+- `webapp_engine/middleware.py` (`WebAccessMiddleware`) — Enforces `WEB_ACCESS` policy: `ALL` (no login, so only requests made on this computer are answered: `is_this_computer`), `OPEN` (staff required for `/operations/` and `/manage/`), `PROTECTED` (login required everywhere; staff required for `/operations/` and `/manage/`). Django admin's own auth handles `/admin/` in non-`ALL` modes.
 - `webapp/context_processors.py` — Exposes `WEB_ACCESS` to all templates.
+- `webapp/login_throttle.py` — five wrong passwords for an account from one address pause its logins there for 15 minutes; a backend first in `AUTHENTICATION_BACKENDS`, so the admin's login is covered too.
 - `webapp_engine/exports.py` — `export_folder(name)`: the export a URL names, looked up among the folders `exports/` lists, never joined onto a path (serving an export, its summary and its deletion).
 - `events/models.py` — `EventType` (name, description, hex color; default red) and `Event` (date, subject, FK to `EventType`). Both registered in Django admin.
 - `events/views.py` (`EventsDataView`) — `GET /events/data/events/` returns all events as a JSON array `[{date, subject, action, color}, …]`.

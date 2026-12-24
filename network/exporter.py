@@ -30,7 +30,7 @@ from network.data_dictionary import column_key
 from network.measures._registry import role_companions
 from network.pages import SCOPE_FILE, page_description, page_title
 from network.publication import set_robots_meta
-from network.utils import GraphData, csv_writer
+from network.utils import GraphData, csv_writer, inline_json
 from webapp.models import Channel
 from webapp.utils.colors import parse_color, rgb_avg
 
@@ -183,11 +183,14 @@ def _patch_html_file(
     data_dir: "str | None" = None,
     page_name: str = "",
     about_title: "str | None" = None,
+    app_version: "str | None" = None,
 ) -> None:
     """Patch the robots meta tag, title, and layout flags in a static HTML file in-place.
 
     The ``<title>`` reads ``"<project_title> | <page_name>"`` (either alone when the other is empty), so
     no two pages of an export share one; the About dialog shows *about_title*, by default *project_title*.
+    *app_version* is the version the page states, by default the running one (``compare_analysis`` writes a
+    compared map with the version that analysis was made with).
     """
     if not os.path.exists(path):
         return
@@ -216,24 +219,26 @@ def _patch_html_file(
             r'(<h1 id="map-title">)[^<]*(</h1>)', lambda m: f"{m.group(1)}{escaped_name}{m.group(2)}", content
         )
     repo_url = getattr(settings, "REPOSITORY_URL", "")
-    app_version = getattr(settings, "APP_VERSION", "")
+    if app_version is None:
+        app_version = getattr(settings, "APP_VERSION", "")
     if repo_url:
         content = content.replace("https://github.com/giovabal/pulpit", repo_url)
     # Accessibility: replace placeholders in the screen-reader-only network summary.
     content = content.replace("__NODE_COUNT__", f"{node_count:,}")
     content = content.replace("__EDGE_COUNT__", f"{edge_count:,}")
     vl_value = "true" if vertical_layout else "false"
-    layouts_json = json.dumps(extra_layouts or [])
-    layouts_3d_json = json.dumps(extra_layouts_3d or [])
-    version_js = json.dumps(app_version)
+    # Every value goes through inline_json: a name holding "</script>" can't break out of this inline
+    # script (a compared map's values are read from an export that may come from someone else).
+    layouts_json = inline_json(extra_layouts or [])
+    layouts_3d_json = inline_json(extra_layouts_3d or [])
+    version_js = inline_json(app_version)
     # Display names for the manual LABELGROUP<id> partitions, keyed by their lowercase community key
     # (labelgroup<id>). The static viewer (js/labels.js) folds these into STRATEGY_LABELS so the
-    # colour-by selector and legend show the group's real name instead of a title-cased key. Escape
-    # "</" so a group name containing "</script>" can't break out of this inline script.
-    strategy_labels_json = json.dumps(strategy_labels or {}).replace("</", "<\\/")
+    # colour-by selector and legend show the group's real name instead of a title-cased key.
+    strategy_labels_json = inline_json(strategy_labels or {})
     # A non-default data_dir turns the page into a viewer for a sibling data
     # directory (e.g. data_coordination/) — same JS, different payload.
-    data_dir_js = f"window.DATA_DIR = {json.dumps(data_dir)}; " if data_dir else ""
+    data_dir_js = f"window.DATA_DIR = {inline_json(data_dir)}; " if data_dir else ""
     injection = (
         f"<script>{data_dir_js}window.VERTICAL_LAYOUT = {vl_value}; "
         f"window.EXTRA_LAYOUTS = {layouts_json}; "

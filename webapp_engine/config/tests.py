@@ -387,3 +387,48 @@ class LabelGroupStrategyMigrationTests(TestCase):
             ns = load_structural_settings(hermetic=False)
             self.assertEqual(ns.communities.strategies, ["LEIDEN_DIRECTED"])
             self.assertEqual(ns.communities.label_groups, ["LABELGROUP1"])
+
+
+class SecretKeyTests(TestCase):
+    """A new installation gets a SECRET_KEY of its own: env.example's is the same in every copy of Pulpit."""
+
+    def _example(self) -> str:
+        return (Path(__file__).resolve().parents[2] / "configuration" / "env.example").read_text(encoding="utf-8")
+
+    def test_the_placeholder_is_replaced_and_nothing_else(self) -> None:
+        from webapp_engine.config import secret_key
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "settings-copy")
+            path.write_text(self._example(), encoding="utf-8")
+            self.assertTrue(secret_key.set_secret_key(path))
+            written = path.read_text(encoding="utf-8")
+        before = [line for line in self._example().splitlines() if not line.startswith("SECRET_KEY")]
+        after = [line for line in written.splitlines() if not line.startswith("SECRET_KEY")]
+        self.assertEqual(after, before)
+        (key,) = [line.split("=", 1)[1] for line in written.splitlines() if line.startswith("SECRET_KEY")]
+        self.assertFalse(secret_key.is_placeholder(key))
+        self.assertGreaterEqual(len(key), 50)
+        self.assertRegex(key, r"^[A-Za-z0-9_-]+$")  # nothing a dotenv reader or a shell could misread
+
+    def test_two_installations_get_two_keys(self) -> None:
+        from webapp_engine.config import secret_key
+
+        self.assertNotEqual(secret_key.new_key(), secret_key.new_key())
+
+    def test_a_key_of_its_own_is_left_alone(self) -> None:
+        from webapp_engine.config import secret_key
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "settings-copy")
+            path.write_text("DEBUG=True\nSECRET_KEY=already-mine\n", encoding="utf-8")
+            self.assertFalse(secret_key.set_secret_key(path))
+            self.assertEqual(path.read_text(encoding="utf-8"), "DEBUG=True\nSECRET_KEY=already-mine\n")
+
+    def test_the_example_still_ships_the_placeholder_the_scripts_replace(self) -> None:
+        from webapp_engine.config import secret_key
+
+        self.assertIn(f"SECRET_KEY={secret_key.PLACEHOLDER}\n", self._example())
+        root = Path(__file__).resolve().parents[2]
+        for script in ("setup.sh", "setup.bat"):
+            self.assertIn("secret_key.py", (root / script).read_text(encoding="utf-8"), script)

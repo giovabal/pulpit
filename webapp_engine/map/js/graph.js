@@ -415,7 +415,7 @@ function node_sort(x, y) {
 function get_anchor(node) {
     var color = node.originalColor || '#ccc';
     var label = active_strategy ? groupLabelOf(node, active_strategy) : '';
-    return '<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + color + '" title="' + escHtml(label) + '"></i>' +
+    return '<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + escHtml(color) + '" title="' + escHtml(label) + '"></i>' +
         ' <a href="#" class="node-link" data-node-id="' + escHtml(node.id) + '">' + escHtml(node.label || node.id) + '</a>';
 }
 
@@ -427,7 +427,7 @@ function get_group(node) {
         var colorMap = community_color_maps[strategy] || {};
         var color = (label && colorMap[label]) ? colorMap[label] : '#ccc';
         var displayName = strategy_label(strategy);
-        parts.push('<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + color + '"></i>' +
+        parts.push('<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + escHtml(color) + '"></i>' +
             ' <b>' + escHtml(displayName) + ':</b> ' + escHtml(label));
     }
     // Environment depth rides along when the export offers that colouring (0 = in target).
@@ -435,7 +435,7 @@ function get_group(node) {
         node.environment_depth !== null && node.environment_depth !== undefined) {
         var dLabel = envDepthLabel(node.environment_depth);
         var dMap = community_color_maps[ENV_DEPTH_KEY] || {};
-        parts.push('<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + (dMap[dLabel] || '#ccc') + '"></i>' +
+        parts.push('<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + escHtml(dMap[dLabel] || '#ccc') + '"></i>' +
             ' <b>' + escHtml(strategy_label(ENV_DEPTH_KEY)) + ':</b> ' + escHtml(dLabel));
     }
     return parts.join('<br>');
@@ -685,7 +685,8 @@ function build_strategy_selector(communities) {
     var strategies = Object.keys(communities);
     if (strategies.length <= 1) { el('community-strategy-group').style.display = 'none'; return; }
     var items = strategies.map(function(s) {
-        return '<option value="' + s + '">' + strategy_label(s) + '</option>';
+        // A label group's strategy is labelled with the group's name: escaped like every other name.
+        return '<option value="' + escHtml(s) + '">' + escHtml(strategy_label(s)) + '</option>';
     });
     el('community-strategy-select').innerHTML = items.join('');
     el('community-strategy-group').style.display = '';
@@ -698,7 +699,7 @@ function build_legend(strategyData) {
         var color = escHtml(group.color);
         legend_items.push(
             '<li style="padding-bottom: .75em;">' +
-            '<i class="bi bi-circle-fill" style="color: ' + color + ';"></i> ' + escHtml(group.text) + ', ' + group.count + ' channels' +
+            '<i class="bi bi-circle-fill" style="color: ' + color + ';"></i> ' + escHtml(group.text) + ', ' + escHtml(group.count) + ' channels' +
             '</li>'
         );
         group_select_items.push('<option value="' + escHtml(group.value) + '">' + escHtml(group.text) + '</option>');
@@ -863,7 +864,7 @@ function _apply_accessory(ch_data, comm_data, prev_strategy, prev_size) {
     }
 
     var size_items = ch_data.measures.map(function(m) {
-        return '<option value="' + m[0] + '">' + escHtml(measure_label(m[0], m[1])) + '</option>';
+        return '<option value="' + escHtml(m[0]) + '">' + escHtml(measure_label(m[0], m[1])) + '</option>';
     });
     el('size-select').innerHTML = size_items.join('');
     if (prev_size) {
@@ -874,7 +875,7 @@ function _apply_accessory(ch_data, comm_data, prev_strategy, prev_size) {
     }
 
     var tpc = el('total_pages_count');
-    if (tpc) tpc.innerHTML = ch_data.total_pages_count;
+    if (tpc) tpc.textContent = ch_data.total_pages_count;
 
     accessory_loaded = true;
     maybe_apply_initial_colors();
@@ -1521,7 +1522,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (layout_group && layout_sel) {
             layout_group.style.display = '';
             var _opts = extra_layouts.map(function(algo) {
-                return '<option value="' + algo + '">' + layout_long_label(algo) + '</option>';
+                return '<option value="' + escHtml(algo) + '">' + escHtml(layout_long_label(algo)) + '</option>';
             });
             layout_sel.innerHTML = _opts.join('');
             layout_sel.addEventListener('change', function() {

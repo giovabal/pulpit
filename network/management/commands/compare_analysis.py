@@ -145,7 +145,10 @@ class Command(BaseCommand):
 
         self.stdout.write("- compare analysis files")
         exporter.copy_shared_assets(root_target)
-        tables.copy_compare_project(compare_dir, root_target)
+        try:
+            tables.copy_compare_project(compare_dir, root_target, project_title=project_title, seo=seo)
+        except tables.ComparedExportError as e:
+            raise CommandError(f"The compared export cannot be used: {e}") from e
         self.stdout.write("- comparison table (html)")
         tables.write_network_compare_table_html(
             output_filename=os.path.join(root_target, "network_compare_table.html"),

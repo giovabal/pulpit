@@ -7,7 +7,7 @@ import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from django.core.management.base import OutputWrapper
+from django.core.management.base import CommandError, OutputWrapper
 from django.test import SimpleTestCase, TestCase
 
 import compare_exports
@@ -78,6 +78,32 @@ class RerunExportTests(TestCase):
         self.assertEqual(argv, ["--html", "--no-csv", "--measures", "PAGERANK"])
         self.assertIn("--backbone-single-ties", unrecorded)
         self.assertNotIn("--name", unrecorded)  # never taken from a record, never asked of it
+
+    def test_a_recorded_value_cannot_pass_for_an_option(self) -> None:
+        # Django honours --settings and --pythonpath wherever they stand in the command: a summary.json from
+        # someone else must not be able to name the code that runs.
+        from django.core.management.base import CommandParser
+
+        parser = self._command().create_parser("manage.py", "structural_analysis")
+        argv, _unrecorded = rerun_export.arguments(
+            {"measures": "--settings=evil", "edge_weight_strategy": "--pythonpath=/tmp/evil", "startdate": "-x"},
+            parser,
+        )
+        self.assertIn("--measures=--settings=evil", argv)
+        self.assertIn("--edge-weight-strategy=--pythonpath=/tmp/evil", argv)
+        self.assertFalse([part for part in argv if part.startswith(("--settings", "--pythonpath", "-x"))])
+        # What Django's own first pass over the command line reads from it.
+        first_pass = CommandParser(prog="manage.py", add_help=False, allow_abbrev=False)
+        first_pass.add_argument("--settings")
+        first_pass.add_argument("--pythonpath")
+        first_pass.add_argument("args", nargs="*")
+        read, _rest = first_pass.parse_known_args(["structural_analysis", *argv])
+        self.assertIsNone(read.settings)
+        self.assertIsNone(read.pythonpath)
+        # The value still reaches its own option, as a value: here one the option refuses.
+        self.assertEqual(parser.parse_args(["--measures=--settings=evil"]).measures, "--settings=evil")
+        with self.assertRaisesMessage(CommandError, "--edge-weight-strategy: invalid choice"):
+            parser.parse_args(argv)
 
     def test_the_printed_command_is_quoted_for_a_shell(self) -> None:
         # Hence `eval "$(…)"` in the docs: a bare `$(…)` hands the quotes themselves to the command.
