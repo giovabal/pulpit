@@ -1,0 +1,31 @@
+name: Feature request
+description: A question Pulpit cannot answer yet, a method, an option.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start from the question you want to answer about a network of channels, not from the feature: the same question often has an answer in Pulpit already, under another name. Use made-up names for channels.
+  - type: textarea
+    id: question
+    attributes:
+      label: The question
+      description: What do you want to find out, or to do, that Pulpit does not let you do today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What Pulpit could do
+      description: A measure, an analysis, a page, an option, a file. Say what you would expect to see.
+  - type: textarea
+    id: source
+    attributes:
+      label: Sources
+      description: |
+        For a measure or an analysis: the paper or the book that defines it, and why it suits forwards and mentions between Telegram channels. The measures Pulpit leaves out, and why, are listed in docs/network-measures.md.
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: Another tool, a script of your own, an export opened in Gephi or R. Leave empty if nothing.

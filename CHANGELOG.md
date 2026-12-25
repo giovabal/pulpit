@@ -2,6 +2,9 @@
 ## [0.34] - To be announced
 *A bug hunt in the Python code, an adversarial review of its fixes, and the smaller things the review left.*
 
+### Improvements
+- **Every change is checked, and the project says how to take part.** A CI workflow runs the linters and the test suite on each push and pull request: on Python 3.12, 3.13 and 3.14 with what `requirements.txt` installs, and once through `setup.sh` with graph-tool. Two tests that failed on Python 3.13, or where graph-tool is not installed, now hold everywhere. A [contributing guide](.github/CONTRIBUTING.md), a security policy and issue forms say where a question, a bug and a vulnerability go. The abstract of `CITATION.cff` no longer names two methods Pulpit dropped.
+
 ### Fixes
 - **A crawl survives what used to end it, and says when it could not go on.** A flood wait, a lost connection or one bad file no longer ends *Fix missing media* or *Retry unresolved references*, nor reports a finished channel as skipped; the wait Telegram orders of an account without Premium is treated as the flood wait it is. A connection the Telegram library gave up is made again, and when it cannot be the crawl ends as failed, where it called itself complete. Telegram failing a lookup is no longer read as "no such username".
 - **The crawl stores what it should.** A restriction notice no longer takes back a post's reactions, pin or edit date, and a refresh can mark any number of posts lost. *Fetch replies* reaches every post never asked, which for a channel entering the target with years of stored posts is one request for each ([Workflow](docs/workflow.md)). A newly found linked chat takes its channel's labels also when the primary group is a container. The dates of a refresh are local days.

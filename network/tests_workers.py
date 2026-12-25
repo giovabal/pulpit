@@ -2,6 +2,7 @@
 writes the same files whatever the number of workers."""
 
 import datetime
+import importlib.util
 import io
 import json
 import logging
@@ -23,6 +24,9 @@ from network.management.commands.structural_analysis import Command
 from webapp.models import LabelGroup, Message
 from webapp.test_helpers import make_channel, make_label
 from webapp_engine.test_runner import STARTS_PROCESSES
+
+# graph-tool, which the block models need, is not installable by pip: a test that fits one does without it.
+HAS_GRAPH_TOOL = importlib.util.find_spec("graph_tool") is not None
 
 
 def _swaps_per_edge() -> int:
@@ -167,7 +171,12 @@ class BehindTests(SimpleTestCase):
         unsendable = self.pool.submit_behind(str, lambda: None)  # a lambda cannot be turned into bytes
         with self.assertRaises(Exception) as caught:
             unsendable.result()
-        self.assertIn("pickle", f"{type(caught.exception).__name__} {caught.exception}".lower())
+        # The refusal is pickle's own. Its class and its words change with the Python (3.13 says "Can't get
+        # local object", without the word pickle), so it is read beside what pickle says here of such a task.
+        with self.assertRaises(type(caught.exception)) as refused:
+            pickle.dumps(lambda: None)
+        said, expected = (str(error.exception).partition("<lambda>")[0] for error in (caught, refused))
+        self.assertEqual(said, expected)
         fine = self.pool.submit_behind(str, "a")
         self.assertEqual(self._names(["a"]), ["a"])
         self._finish("a")
@@ -303,9 +312,7 @@ class BlockModelFitsTests(SimpleTestCase):
     detection reports the same partition whether its fits are made in a row or handed out."""
 
     def setUp(self) -> None:
-        import importlib.util
-
-        if importlib.util.find_spec("graph_tool") is None:
+        if not HAS_GRAPH_TOOL:
             self.skipTest("graph-tool not installed")
         import networkx as nx
         import numpy as np
@@ -385,7 +392,8 @@ class SameExportTests(TestCase):
         "--html",
         "--csv",
         "--community-strategies",
-        "LEIDEN,LEIDEN_DIRECTED,SBM(mode=FLAT),SBM_ASSORTATIVE",
+        # Without graph-tool the two runs are compared on everything but the block models.
+        "LEIDEN,LEIDEN_DIRECTED" + (",SBM(mode=FLAT),SBM_ASSORTATIVE" if HAS_GRAPH_TOOL else ""),
         "--measures",
         "PAGERANK",
         "--network-stat-groups",
@@ -440,7 +448,7 @@ class SameExportTests(TestCase):
         self.assertLessEqual(
             {
                 "detect_apart",
-                "sbm_fit",
+                *(["sbm_fit"] if HAS_GRAPH_TOOL else []),
                 "map_positions",
                 "map_positions_3d",
                 "circular_positions",

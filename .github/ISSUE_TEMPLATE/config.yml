@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question about using Pulpit
+    url: https://github.com/giovabal/pulpit/discussions/categories/q-a
+    about: Installing it, running a project, reading a result. Ask here, not in an issue.
+  - name: The documentation
+    url: https://github.com/giovabal/pulpit/blob/main/docs/README.md
+    about: Every page, grouped by what you want to do.
+  - name: Show what you made with Pulpit
+    url: https://github.com/giovabal/pulpit/discussions/categories/show-and-tell
+    about: A study, an investigation, a course.
