@@ -39,6 +39,10 @@ ALPHA = 0.05
 METRICS = ("wcc", "scc", "reach", "strength")
 
 
+#: Options a summary records as the run resolved them since 0.34 only (``rerun_export.RESOLVED_SINCE_034``).
+RESOLVED_SINCE_034 = frozenset({"channel_types", "edge_weight_strategy"})
+
+
 def load(root: Path, name: str, folder: str = "data") -> Any:
     path = root / folder / name
     try:
@@ -135,6 +139,10 @@ def run(old: Path, new: Path, lines: list[str]) -> None:
     options_a, options_b = a.get("options") or {}, b.get("options") or {}
     for key in sorted(set(options_a) | set(options_b)):
         if key != "calibration" and key in options_a and key in options_b and options_a[key] != options_b[key]:
+            if key in RESOLVED_SINCE_034 and None in (options_a[key], options_b[key]):
+                # Null is a flag left out before 0.34, not a value: that run took the configuration of its day,
+                # which its summary does not hold. Nothing can be said, and nothing is.
+                continue
             lines.append(f"option {key}: {options_a[key]!r} -> {options_b[key]!r}")
 
 

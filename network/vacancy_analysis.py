@@ -863,6 +863,13 @@ def _scores_origin(
         albums.carry(vacancy_pk, grouped_id, (vacancy_pk, telegram_id))
         universe.add((vacancy_pk, telegram_id))
 
+    # Its albums, whenever written: a post of an older one enters the universe below as others forwarded it,
+    # one picture at a time or not.
+    for grouped_id, telegram_id in Message.objects.filter(channel=vacancy_pk, grouped_id__isnull=False).values_list(
+        "grouped_id", "telegram_id"
+    ):
+        albums.carry(vacancy_pk, grouped_id, (vacancy_pk, telegram_id))
+
     # … plus its posts as testified by others' forwards: Telegram attributes every
     # forward to the original author, so an in-target forward of the vacancy whose
     # origin provably predates the closure (origin timestamp before it, or the forward
@@ -933,6 +940,14 @@ def _scores_origin(
         ):
             if (post := origin_post(*row)) is not None:
                 population.add(post)
+
+    # What is one album does not depend on the dates above: the channels the universe comes from are read once
+    # more, for every album any channel ever forwarded from them. Without it the vacancy's forward of one picture
+    # and a candidate's of another were one origin or two according to when a third channel carried the album.
+    for row in Message.objects.filter(
+        forwarded_from_id__in={post[0] for post in universe}, grouped_id__isnull=False
+    ).values_list("channel_id", "grouped_id", *_ORIGIN_VALUES):
+        origin_post(*row)
 
     # Every forward is read: the posts of an album become one origin, the same on every side.
     universe = {albums.origin_of(post) for post in universe}

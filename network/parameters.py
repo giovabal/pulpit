@@ -996,7 +996,8 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                     "Lost channels",
                     _yes(opts.include_lost),
                     _code("--include-lost"),
-                    "Whether channels marked lost are kept.",
+                    "Whether channels marked lost are kept. The ban replay keeps the recorded closed channels "
+                    "up to their closure in either case, as it does the private ones.",
                 ),
                 (
                     "Private channels",

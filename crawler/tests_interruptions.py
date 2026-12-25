@@ -49,22 +49,27 @@ def _served(msg_id: int, date: datetime.datetime, text: str = "text", **override
     return types.SimpleNamespace(**(fields | overrides))
 
 
-def _run_crawl(configure: Any, **options: Any) -> tuple[MagicMock, str]:
-    """``crawl_channels`` with a mocked crawler, set up by *configure*: ``(the crawler, the output)``."""
+def _run_crawl(
+    configure: Any, out: io.StringIO | None = None, api: Any = None, **options: Any
+) -> tuple[MagicMock, str]:
+    """``crawl_channels`` with a mocked crawler, set up by *configure*, and a mocked Telegram client, set up by
+    *api* when given: ``(the crawler, the output)``."""
     from django.core.management import call_command
 
-    out = io.StringIO()
+    out = out or io.StringIO()
     crawler = MagicMock()
     configure(crawler)
     with (
         patch(f"{_GET_CMD}.TelegramClient") as client,
-        patch(f"{_GET_CMD}.TelegramAPIClient"),
+        patch(f"{_GET_CMD}.TelegramAPIClient") as api_client,
         patch(f"{_GET_CMD}.ChannelCrawler", return_value=crawler),
         patch(f"{_GET_CMD}.MediaHandler"),
         patch(f"{_GET_CMD}.ReferenceResolver"),
     ):
         client.return_value.start.return_value.__enter__ = MagicMock(return_value=MagicMock())
         client.return_value.start.return_value.__exit__ = MagicMock(return_value=False)
+        if api is not None:
+            api(api_client.return_value)
         call_command("crawl_channels", channel_types="CHANNEL", stdout=out, stderr=io.StringIO(), **options)
     return crawler, out.getvalue()
 
@@ -80,6 +85,7 @@ class FixMissingMediaFailedDownloadTests(TestCase):
             for msg_id in (10, 11, 12):
                 Message.objects.create(channel=channel, telegram_id=msg_id, media_type="photo")
         self.api_client = _make_api_client()
+        self.api_client.reconnect.return_value = False  # a connection that is gone stays gone
         self.api_client.client.get_messages.side_effect = lambda entity, ids: [
             MagicMock(id=msg_id, peer_id=MagicMock()) for msg_id in ids
         ]
@@ -123,6 +129,14 @@ class FixMissingMediaFailedDownloadTests(TestCase):
         with patch(f"{_GET_CMD}.sleep") as slept:
             asked, output = self._run(1, errors.FloodWaitError(request=None, capture=300), 1, 1, 1)
         slept.assert_called_once_with(900)
+        self.assertEqual(asked, 5)  # two of the first channel, the three of the second
+        self.assertIn("4 file(s) saved", output)
+        self.assertIn("2 skipped", output)
+        self.assertNotIn("Stopped downloading", output)
+
+    def test_a_connection_made_again_leaves_the_batch_and_goes_on(self) -> None:
+        self.api_client.reconnect.return_value = True
+        asked, output = self._run(1, ConnectionError("Cannot send requests while disconnected"), 1, 1, 1)
         self.assertEqual(asked, 5)  # two of the first channel, the three of the second
         self.assertIn("4 file(s) saved", output)
         self.assertIn("2 skipped", output)
@@ -191,6 +205,80 @@ class RetryReferencesInterruptedTests(TestCase):
         )
         self.assertEqual(resolver._answers, {})
 
+    def test_a_lost_connection_is_made_again_before_the_next_lookup(self) -> None:
+        # Once Telethon gives a connection up every lookup fails at once: waiting a minute cannot help.
+        api_client = _make_api_client()
+        api_client.client.get_entity.side_effect = ConnectionError("Cannot send requests while disconnected")
+        resolver = ReferenceResolver(api_client)
+        self.assertEqual(resolver._resolve_one("first_one"), (None, True))
+
+        resolver.reference_resolution_paused_until = None  # the pause is over, the connection is not back
+        api_client.reconnect.return_value = False
+        self.assertEqual(resolver._resolve_one("first_one"), (None, True))
+        self.assertEqual(api_client.client.get_entity.call_count, 1)  # no lookup was sent
+        self.assertTrue(resolver.is_paused())
+
+        resolver.reference_resolution_paused_until = None
+        api_client.reconnect.return_value = True
+        api_client.client.get_entity.side_effect = ValueError('No user has "first_one" as username')
+        self.assertEqual(resolver._resolve_one("first_one"), (None, False))
+        self.assertEqual(api_client.client.get_entity.call_count, 2)
+
+    def test_a_connection_lost_for_good_stops_asking_telegram_and_the_run_fails(self) -> None:
+        from django.core.management.base import CommandError
+
+        make_channel(telegram_id=2, label=Label.objects.get(name="Org"))
+        seen: dict[str, MagicMock] = {}
+
+        def api(api_client: MagicMock) -> None:
+            api_client.reconnect.return_value = False
+            seen["api"] = api_client
+
+        def configure(crawler: MagicMock) -> None:
+            def dropped(*args: Any, **kwargs: Any) -> None:
+                seen["api"].client.is_connected.return_value = False  # Telethon gave the connection up
+                raise ConnectionError("Cannot send requests while disconnected")
+
+            crawler.get_channel.side_effect = dropped
+            seen["crawler"] = crawler
+
+        out = io.StringIO()
+        with self.assertRaises(CommandError) as failed:
+            _run_crawl(configure, out=out, api=api, get_new_messages=True, in_degrees=True)
+
+        self.assertIn("could not be made again", str(failed.exception))
+        self.assertEqual(seen["crawler"].get_channel.call_count, 1)  # the second channel is not asked
+        output = out.getvalue()
+        self.assertIn("Stopped asking Telegram", output)
+        self.assertNotIn("Crawl complete.", output)
+        self.assertIn("Refreshing degrees", output)  # what does not need Telegram is still done
+
+    def test_a_connection_made_again_lets_the_crawl_go_on(self) -> None:
+        make_channel(telegram_id=2, label=Label.objects.get(name="Org"))
+        seen: dict[str, MagicMock] = {}
+
+        def api(api_client: MagicMock) -> None:
+            def connect_again() -> bool:
+                api_client.client.is_connected.return_value = True
+                return True
+
+            api_client.reconnect.side_effect = connect_again
+            seen["api"] = api_client
+
+        def configure(crawler: MagicMock) -> None:
+            def dropped_once(*args: Any, **kwargs: Any) -> int:
+                if crawler.get_channel.call_count == 1:
+                    seen["api"].client.is_connected.return_value = False
+                    raise ConnectionError("Cannot send requests while disconnected")
+                return 0
+
+            crawler.get_channel.side_effect = dropped_once
+
+        crawler, output = _run_crawl(configure, api=api, get_new_messages=True)
+        self.assertEqual(crawler.get_channel.call_count, 2)
+        self.assertEqual(seen["api"].reconnect.call_count, 1)
+        self.assertIn("Crawl complete.", output)
+
     def test_a_name_nobody_holds_is_still_final(self) -> None:
         api_client = _make_api_client()
         api_client.client.get_entity.side_effect = ValueError('No user has "first_one" as username')
@@ -208,6 +296,66 @@ class RetryReferencesInterruptedTests(TestCase):
         fix_missing_media.assert_called_once()
         self.assertIn("Stopped retrying message references: odd", output)
         self.assertIn("Crawl complete.", output)
+
+
+@override_settings(IGNORE_FLOODWAIT=True)
+class EveryKindOfFloodWaitTests(TestCase):
+    """A wait Telegram orders is handled as one whatever its kind: the premium one is no ``FloodWaitError``."""
+
+    WAITS = (
+        errors.FloodWaitError(request=None, capture=300),
+        errors.FloodPremiumWaitError(request=None, capture=300),
+    )
+
+    def setUp(self) -> None:
+        self.channel = make_channel(telegram_id=1, label=make_label("Org"))
+
+    def test_the_kinds_are_those_the_library_itself_waits_for(self) -> None:
+        import inspect
+
+        from crawler import waits
+
+        import telethon.client.users
+
+        handled = inspect.getsource(telethon.client.users.UserMethods._call)
+        for kind in waits.FLOOD_WAITS:
+            self.assertIn(f"errors.{kind.__name__}", handled)
+            self.assertEqual(kind(request=None, capture=7).seconds, 7)
+        self.assertFalse(issubclass(errors.FloodPremiumWaitError, errors.FloodWaitError))
+
+    def test_a_channel_s_crawl_is_skipped_as_for_a_flood_wait(self) -> None:
+        for wait in self.WAITS:
+            with self.subTest(type(wait).__name__):
+
+                def configure(crawler: MagicMock, wait: Exception = wait) -> None:
+                    crawler.get_channel.side_effect = wait
+
+                with self.assertNoLogs("crawler.management.commands.crawl_channels", level="ERROR"):
+                    _, output = _run_crawl(configure, get_new_messages=True)
+                self.assertIn("due to flood wait", output)
+                self.assertNotIn("Error crawling channel", output)
+
+    def test_a_step_of_a_channel_is_left_as_for_a_flood_wait(self) -> None:
+        from crawler.management.commands.crawl_channels import per_channel_step
+
+        for wait in self.WAITS:
+            with self.subTest(type(wait).__name__):
+                command = Command(stdout=io.StringIO())
+                printer = ProgressPrinter(command.stdout, total=1)
+                with per_channel_step(command.stdout, command.style, printer, action="fetching replies", channel="C"):
+                    raise wait
+                self.assertIn("Flood wait fetching replies for C", command.stdout.getvalue())
+
+    def test_the_lookups_pause_for_the_seconds_asked(self) -> None:
+        for wait in self.WAITS:
+            with self.subTest(type(wait).__name__):
+                api_client = _make_api_client()
+                api_client.client.get_entity.side_effect = wait
+                resolver = ReferenceResolver(api_client)
+                self.assertEqual(resolver._resolve_one("first_one"), (None, True))
+                self.assertTrue(resolver.is_paused())
+                self.assertFalse(resolver._connection_lost)
+                self.assertEqual(resolver._answers, {})
 
 
 class RefreshMessageStatsTests(TestCase):

@@ -135,12 +135,27 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
   }
 
   // The vacancies not analysed, each with what it lacks.
+  // A channel's name links to Telegram, as everywhere in an export. Read inside the installation that made it
+  // (which says so with a cookie on what it serves), the export sits beside the channel's own page, where its
+  // stored posts are: a closed channel has no other. A second link leads there; a published export has none.
+  var IN_PULPIT = document.cookie.split("; ").indexOf("pulpit_export=1") !== -1;
+  function channelLink(record) {
+    var link = record.url
+      ? '<a href="' + esc(record.url) + '" target="_blank" rel="noopener">' + esc(record.title) + "</a>"
+      : esc(record.title);
+    if (IN_PULPIT && record.pk != null) {
+      link += ' <a class="small text-muted" href="/channel/' + encodeURIComponent(record.pk) +
+        '/" title="This channel in Pulpit, with its stored posts">in Pulpit</a>';
+    }
+    return link;
+  }
+
   function buildShortTable(short, data) {
     var box = document.createElement("details");
     box.className = "mt-4";
     var rows = short.map(function (vac) {
       var reasons = (vac.data && vac.data.reasons) || [];
-      return "<tr><td>" + (vac.url ? '<a href="' + esc(vac.url) + '" target="_blank" rel="noopener">' + esc(vac.title) + "</a>" : esc(vac.title)) + "</td>" +
+      return "<tr><td>" + channelLink(vac) + "</td>" +
         "<td>" + (vac.lost_channel ? "Lost channel" : "Recorded") + "</td>" +
         "<td>" + esc(closureText(vac)) + "</td>" +
         '<td class="number">' + fmtInt(vac.orphaned_count) + "</td>" +
@@ -309,7 +324,7 @@ import { arrMax, arrMin, escHtml as esc, fetchJson, fetchJsonOrNull, loadFailed,
         var succMark = cand.is_successor
           ? ' <span class="badge text-bg-success ms-1">Known successor</span>'
           : "";
-        var titleCell = dot + '<a href="' + esc(cand.url) + '" target="_blank" rel="noopener">' + esc(cand.title) + "</a>" + succMark;
+        var titleCell = dot + channelLink(cand) + succMark;
 
         var scoreCells = measures.map(function (m) {
           var v = cand.scores ? cand.scores[m] : null;

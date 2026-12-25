@@ -67,7 +67,7 @@ from collections import defaultdict
 from typing import Any
 
 from network.parameters import FixedParameter
-from network.robustness.null_model import bh_adjust
+from network.robustness.null_model import P_TIE_FLOOR, P_TIE_TOLERANCE, bh_adjust
 from network.utils import GraphData, citation_count, int_id
 
 import networkx as nx
@@ -112,9 +112,6 @@ LARGE_N_MIN_PERMUTATIONS = 20
 NULL_FLIP_PROBABILITY = 0.5
 # Seed of the orientation-shuffled null (``compute_dominance``'s default; the command does not override it).
 DOMINANCE_SEED = 42
-# Two values of a statistic closer than this (relative) are the same value: the draws sum the same terms in another
-# order, and in a sparse network many of them have the data's own value but for the last decimals.
-P_TIE_TOLERANCE = 1e-9
 
 RELATION_DEPENDENCE = "dependence"
 RELATION_ALLIANCE = "alliance"
@@ -199,14 +196,6 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "are computed on at most this many of the orientation-shuffled null networks; transitivity uses all of "
         "them.",
         source=f"{_SOURCE}: SPRINGRANK_MAX_NULLS",
-    ),
-    FixedParameter(
-        name="Hierarchy tests: tie tolerance",
-        value=P_TIE_TOLERANCE,
-        scope="dominance",
-        affects="A null network whose statistic differs from the data's by less than this share counts as tied with "
-        "it, so as one at least as extreme.",
-        source=f"{_SOURCE}: P_TIE_TOLERANCE",
     ),
     FixedParameter(
         name="Ranking of the channels",
@@ -418,14 +407,16 @@ def _rank_agreement(a: np.ndarray, b: np.ndarray) -> float | None:
 
 
 def _p_value(null: list[float], observed: float, *, upper: bool) -> float | None:
-    """The add-one share of the null draws at least as extreme as ``observed``, a tie being one of them."""
+    """The add-one share of the null draws at least as extreme as ``observed``, a tie being one of them
+    (``null_model.P_TIE_TOLERANCE``: in a sparse network many draws have the data's own value but for the last
+    decimals, the same terms summed in another order)."""
     if not null:
         return None
     hits = sum(
         1
         for x in null
         if (x > observed if upper else x < observed)
-        or math.isclose(x, observed, rel_tol=P_TIE_TOLERANCE, abs_tol=1e-12)
+        or math.isclose(x, observed, rel_tol=P_TIE_TOLERANCE, abs_tol=P_TIE_FLOOR)
     )
     return (hits + 1) / (len(null) + 1)
 

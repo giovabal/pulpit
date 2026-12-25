@@ -79,6 +79,17 @@ class RerunExportTests(TestCase):
         self.assertIn("--backbone-single-ties", unrecorded)
         self.assertNotIn("--name", unrecorded)  # never taken from a record, never asked of it
 
+    def test_an_export_made_before_the_two_options_were_recorded_says_so(self) -> None:
+        # Null was a flag left out: that run took the configuration of its day, which the export does not hold.
+        parser = self._command().create_parser("manage.py", "structural_analysis")
+        argv, unrecorded = rerun_export.arguments(
+            {"measures": "PAGERANK", "channel_types": None, "edge_weight_strategy": None, "startdate": None}, parser
+        )
+        self.assertEqual(argv, ["--measures", "PAGERANK"])
+        self.assertIn("--channel-types", unrecorded)
+        self.assertIn("--edge-weight-strategy", unrecorded)
+        self.assertNotIn("--startdate", unrecorded)  # null there is no start date
+
     def test_a_recorded_value_cannot_pass_for_an_option(self) -> None:
         # Django honours --settings and --pythonpath wherever they stand in the command: a summary.json from
         # someone else must not be able to name the code that runs.
@@ -165,6 +176,21 @@ class CompareExportsTests(SimpleTestCase):
             report = compare_exports.compare(old, new)
             self.assertEqual(report.differences, 0)
             self.assertIn("the same", report.text())
+
+    def test_an_option_one_export_never_recorded_is_no_difference(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            same = {"reciprocity": "0.3100", "validated": 4, "role": "allied", "community": "2"}
+            old = self._export(Path(folder, "old"), **same)
+            new = self._export(Path(folder, "new"), **same)
+            for root, types, weights in ((old, None, None), (new, "CHANNEL", "PARTIAL_REFERENCES")):
+                summary = json.loads((root / "summary.json").read_text())
+                summary["options"] |= {"channel_types": types, "edge_weight_strategy": weights}
+                (root / "summary.json").write_text(json.dumps(summary))
+            self.assertEqual(compare_exports.compare(old, new).differences, 0)
+            # Two recorded values that differ are a difference still.
+            summary["options"]["edge_weight_strategy"] = "TOTAL"
+            (old / "summary.json").write_text(json.dumps(summary | {"options": summary["options"]}))
+            self.assertEqual(compare_exports.compare(old, new).differences, 1)
 
     def test_what_moved_is_listed_where_it_belongs(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

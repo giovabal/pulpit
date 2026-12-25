@@ -152,6 +152,13 @@ _WEIGHT_CLASSES_NOTE = (
     "as weakly as in a real corpus, read about 1.4 sd too modular; with five classes within 0.3."
 )
 
+#: Two values of a statistic closer than this share of the data's are one value. A random graph that is the data's
+#: own, or as good as (a small or sparse network leaves little to rewire), gives the statistic back but for its
+#: last decimals, the sums running in another order: read exactly, such a draw counted on one side only.
+P_TIE_TOLERANCE = 1e-9
+#: … and where the statistic is zero, of which a share is nothing: closer than this.
+P_TIE_FLOOR = 1e-12
+
 #: The values fixed in this module (``PARAMETERS.md``).  The number of null graphs and the null
 #: model are run options (``--robustness-null`` / ``--robustness-null-model``), not listed here. A value that
 #: serves several analyses is declared once per scope with one text, and listed once.
@@ -204,6 +211,19 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
             note=_WEIGHT_CLASSES_NOTE,
         )
         for scope in ("robustness", "community_stats", "network_significance", "homophily")
+    ),
+    *(
+        FixedParameter(
+            name="Random graphs: when a draw ties with the data",
+            value=P_TIE_TOLERANCE,
+            scope=scope,
+            affects="In an empirical p-value a random graph counts as tied with the data, so as at least as extreme "
+            "(on both sides of a two-sided test), when its statistic is within this share of the data's "
+            f"({P_TIE_FLOOR:g} where the statistic is zero): the last decimals of two equal values differ with the "
+            "order of a sum.",
+            source=f"{_SOURCE}: P_TIE_TOLERANCE",
+        )
+        for scope in ("robustness", "network_significance", "community_stats", "homophily", "dominance")
     ),
     FixedParameter(
         name="Random graphs: share of rotations when every tie keeps its status",
@@ -547,6 +567,19 @@ def null_distribution(
         yield rewire_profile_preserving(G, weight="weight", n_swaps=n_swaps, rng=rng, reciprocity=model == "reciprocal")
 
 
+def upper_p(observed: float, null_samples: list[float]) -> float:
+    """One-sided add-one empirical p-value: the share of *null_samples* at least as large as *observed*, the
+    observed value counted as one of them — ``(b + 1) / (K + 1)``.
+
+    A draw within :data:`P_TIE_TOLERANCE` of the observed value is the observed value, and is at least as
+    large: read exactly, a random graph that gave the data's own value back counted or not by the last decimal
+    of a sum. *null_samples* must not be empty.
+    """
+    arr = np.asarray(null_samples, dtype=float)
+    at_least = (arr > observed) | np.isclose(arr, observed, rtol=P_TIE_TOLERANCE, atol=P_TIE_FLOOR)
+    return (float(at_least.sum()) + 1.0) / (arr.size + 1.0)
+
+
 def empirical_p(observed: float, null_samples: list[float]) -> float:
     """Two-sided add-one empirical p-value of *observed* against *null_samples*.
 
@@ -564,15 +597,18 @@ def empirical_p(observed: float, null_samples: list[float]) -> float:
     Unlike :func:`z_score` this makes no normality assumption and stays
     defined when the null distribution has zero variance (all draws equal):
     an observed value sitting inside the degenerate null gets p = 1, one
-    outside it gets the resolution floor.  Returns ``nan`` for an empty
-    sample list.
+    outside it gets the resolution floor.  A draw within
+    :data:`P_TIE_TOLERANCE` of the observed value is the observed value: it
+    counts in both tails.  Returns ``nan`` for an empty sample list.
     """
     if not null_samples:
         return float("nan")
     arr = np.asarray(null_samples, dtype=float)
     k = arr.size
-    p_low = (float((arr <= observed).sum()) + 1.0) / (k + 1.0)
-    p_high = (float((arr >= observed).sum()) + 1.0) / (k + 1.0)
+    # A draw equal to the data but for its last decimals is a tie, on both sides (P_TIE_TOLERANCE).
+    tied = np.isclose(arr, observed, rtol=P_TIE_TOLERANCE, atol=P_TIE_FLOOR)
+    p_low = (float(((arr < observed) | tied).sum()) + 1.0) / (k + 1.0)
+    p_high = (float(((arr > observed) | tied).sum()) + 1.0) / (k + 1.0)
     return min(1.0, 2.0 * min(p_low, p_high))
 
 

@@ -10,6 +10,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from webapp import cache as home_cache
 from webapp.cache import get_home_summary, invalidate_home_summary_cache
 from webapp.models import Channel, ChannelLabel, Message, MessageReaction
 from webapp.test_helpers import attribute, make_channel, make_label
@@ -62,6 +63,52 @@ class HomeSummaryFreshnessTests(TestCase):
             watched.save()
         self.assertEqual(self._cards(), ("1", "1"))
 
+    def test_many_changes_in_one_transaction_drop_the_cache_once(self) -> None:
+        others = [make_channel(telegram_id=n) for n in range(10, 15)]
+        with patch.object(home_cache, "invalidate_home_summary_cache") as dropped:
+            with self.captureOnCommitCallbacks(execute=True):
+                for channel in others:
+                    attribute(channel, self.label)
+            self.assertEqual(dropped.call_count, 1)
+            # The next transaction drops it again.
+            with self.captureOnCommitCallbacks(execute=True):
+                ChannelLabel.objects.all().delete()
+            self.assertEqual(dropped.call_count, 2)
+
+    def test_figures_computed_across_a_change_are_not_kept(self) -> None:
+        # A page that began before a change must not store what it counted, after the change dropped the cache.
+        compute = home_cache.compute_home_summary
+
+        def overtaken() -> list:
+            summary = compute()
+            attribute(self.channel, self.label)
+            invalidate_home_summary_cache()
+            return summary
+
+        with patch.object(home_cache, "compute_home_summary", overtaken):
+            channels, *_ = get_home_summary()[0]
+        self.assertEqual(channels["value"], "0")  # what that page counted …
+        self.assertEqual(self._cards(), ("1", "1"))  # … is not what the next one is served
+
+    def test_a_channel_or_a_message_changed_in_the_admin(self) -> None:
+        from django.contrib import admin
+
+        from webapp.admin import ChannelAdmin, MessageAdmin
+
+        attribute(self.channel, self.label)
+        invalidate_home_summary_cache()
+        self.assertEqual(self._cards(), ("1", "1"))
+        with self.captureOnCommitCallbacks(execute=True):
+            MessageAdmin(Message, admin.site).delete_queryset(None, Message.objects.all())
+        self.assertEqual(self._cards(), ("1", "0"))
+        self.channel.to_inspect = True
+        with self.captureOnCommitCallbacks(execute=True):
+            ChannelAdmin(Channel, admin.site).save_model(None, self.channel, None, True)
+        self.assertIsNone(cache.get(home_cache.HOME_SUMMARY_CACHE_KEY))  # dropped: the next page counts again
+        with self.captureOnCommitCallbacks(execute=True):
+            ChannelAdmin(Channel, admin.site).delete_model(None, self.channel)
+        self.assertEqual(self._cards(), ("0", "0"))
+
     def test_labels_given_in_bulk_which_send_no_signal(self) -> None:
         self._cards()
         self._post(
@@ -113,3 +160,29 @@ class ChannelReactionsTotalTests(TestCase):
         self.assertEqual(Channel.objects.count(), 1)
         self.assertEqual((response.context["total_reactions"], len(response.context["top_reactions"])), ("1,500", 10))
         self.assertContains(response, "1,500 reactions")
+        self.assertContains(response, "+ 5 other emoji")  # the ten shown are not all of the total
+
+
+class ExportServedByTheInstallationTests(TestCase):
+    def test_what_the_installation_serves_of_an_export_says_so(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from django.test import RequestFactory
+
+        from webapp import views
+
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "index.html").write_text("<p>an export</p>")
+            with patch.object(views, "export_folder", return_value=Path(folder)):
+                response = views.serve_export(RequestFactory().get("/exports/study/"), "study")
+        cookie = response.cookies[views.EXPORT_SERVED_COOKIE]
+        self.assertEqual((cookie.value, cookie["path"]), ("1", "/exports/"))
+        self.assertFalse(cookie["httponly"])  # the export's own script reads it
+
+    def test_the_vacancy_page_links_the_installation_only_when_told(self) -> None:
+        from django.template.loader import get_template
+
+        source = get_template("network/vacancy_analysis.html").template.source
+        self.assertIn('indexOf("pulpit_export=1")', source)
+        self.assertIn("IN_PULPIT && record.pk != null", source)

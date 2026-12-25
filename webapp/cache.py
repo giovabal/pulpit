@@ -22,7 +22,10 @@ Home page ecosystem summary (two rows of cards):
     page opened meanwhile caches the figures of a crawl half done),
     ``purge_out_of_target_messages``, ``backfill_mentions``, a label or a label
     period saved or deleted (signals, ``webapp.apps``), a channel edited or
-    labelled in Manage (bulk writes send no signal) and a commenter reviewed.
+    labelled in Manage (bulk writes send no signal), a channel or a message
+    saved or deleted in the admin (``webapp.admin``) and a commenter reviewed.
+    A summary whose computation a change overtook is not stored
+    (:data:`HOME_SUMMARY_GENERATION_KEY`).
   * Aggregates do not honour per-channel in-target attribution periods: the
     period check would need a correlated subquery for every Message row, so home
     totals may diverge from the sum of per-channel detail-page totals when any
@@ -33,6 +36,8 @@ Cache backend: :file:`webapp_engine/settings.py` configures a
 data) and the runserver/gunicorn process (which renders the page) share
 the same cache; an in-memory backend wouldn't survive the process boundary.
 """
+
+import uuid
 
 from django.core.cache import cache
 from django.db import transaction
@@ -50,6 +55,8 @@ from webapp.utils.dates import fmt_date
 # orphans and the FileBasedCache evicts them on its own schedule.
 HOME_SUMMARY_CACHE_KEY = "pulpit:home:summary:v5"
 HOME_SUMMARY_CACHE_TIMEOUT = 3600  # 1 hour
+# Changed at every drop of the cache: a summary computed across a drop is not stored (get_home_summary).
+HOME_SUMMARY_GENERATION_KEY = "webapp:home_summary:generation"
 
 
 def _channels_phrase(prefix: str, count: int, kind: str) -> str:
@@ -265,17 +272,45 @@ def get_home_summary(voice=None) -> list[list[dict]]:
     Voice-scoped summaries are computed fresh on every request: they aggregate a
     subset of the corpus (cheaper than the global pass) and caching one key per
     voice would dodge the single-key invalidation contract below.
+
+    A summary is stored only if nothing dropped the cache while it was computed: a
+    request that began before a change would otherwise store the figures of before it,
+    after the drop, for the whole timeout.
     """
     if voice is not None:
         return compute_home_summary(voice)
-    return cache.get_or_set(HOME_SUMMARY_CACHE_KEY, compute_home_summary, HOME_SUMMARY_CACHE_TIMEOUT)
+    summary = cache.get(HOME_SUMMARY_CACHE_KEY)
+    if summary is None:
+        generation = cache.get(HOME_SUMMARY_GENERATION_KEY)
+        summary = compute_home_summary()
+        if cache.get(HOME_SUMMARY_GENERATION_KEY) == generation:
+            cache.set(HOME_SUMMARY_CACHE_KEY, summary, HOME_SUMMARY_CACHE_TIMEOUT)
+    return summary
 
 
 def invalidate_home_summary_cache() -> None:
     """Drop the cached summary so the next render rebuilds from current data."""
+    cache.set(HOME_SUMMARY_GENERATION_KEY, uuid.uuid4().hex, None)
     cache.delete(HOME_SUMMARY_CACHE_KEY)
+
+
+def drop_home_summary_on_commit() -> None:
+    """Drop the summary once the change being made is committed (at once outside a transaction): once for all
+    the changes of a transaction, not once for each (a label deleted with thousands of periods)."""
+    connection = transaction.get_connection()
+    # What the changes waiting for one commit share: the first of their hooks to run drops the cache for all.
+    pending = getattr(connection, "_home_summary_drop", None)
+    if pending is None or pending["done"]:
+        pending = connection._home_summary_drop = {"done": False}
+
+    def drop() -> None:
+        if not pending["done"]:
+            pending["done"] = True
+            invalidate_home_summary_cache()
+
+    transaction.on_commit(drop)
 
 
 def labels_changed(**_kwargs: object) -> None:
     """Signal receiver: drop the summary once the change to a label or a label period is committed."""
-    transaction.on_commit(invalidate_home_summary_cache)
+    drop_home_summary_on_commit()

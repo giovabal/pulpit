@@ -31,6 +31,9 @@ ROOT = Path(__file__).resolve().parent
 #: Options of the command that are not part of what an analysis computes, never taken from a record.
 NOT_REPEATED = frozenset({"name", "help", "version", "verbosity", "settings", "pythonpath", "traceback"})
 NOT_REPEATED |= {"no_color", "force_color", "skip_checks", "confirm_calibration", "jobs"}
+#: Options a summary records as the run resolved them since 0.34 only: null in an earlier export says that the
+#: flag was left out, and the run took the configuration of its day, which the export does not hold.
+RESOLVED_SINCE_034 = frozenset({"channel_types", "edge_weight_strategy"})
 
 
 def arguments(options: dict[str, Any], parser: argparse.ArgumentParser) -> tuple[list[str], list[str]]:
@@ -47,6 +50,9 @@ def arguments(options: dict[str, Any], parser: argparse.ArgumentParser) -> tuple
             unrecorded.append(action.option_strings[0])
             continue
         value = options[action.dest]
+        if value is None and action.dest in RESOLVED_SINCE_034:
+            unrecorded.append(action.option_strings[0])
+            continue
         if isinstance(action, argparse.BooleanOptionalAction):
             if value is None:
                 continue

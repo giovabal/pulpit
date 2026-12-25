@@ -1158,7 +1158,7 @@ class ChannelCrawler:
                     forwarded_from=resolved,
                     pending_forward_telegram_id=None,
                 )
-            except errors.rpcerrorlist.FloodWaitError:
+            except waits.FLOOD_WAITS:
                 logger.warning("Flood wait during forwarded-channel resolution; %d entries skipped", total - index + 1)
                 if not settings.IGNORE_FLOODWAIT:
                     with waits.flood_wait():
@@ -1490,7 +1490,7 @@ class ChannelCrawler:
                     channel=InputChannel(channel_id=channel.telegram_id, access_hash=channel.access_hash)
                 )
             )
-        except errors.FloodWaitError:
+        except waits.FLOOD_WAITS:
             raise
         except errors.RPCError as e:
             logger.warning("get_recommended_channels failed for channel_id=%s: %s", channel.telegram_id, e)
@@ -1559,7 +1559,7 @@ class ChannelCrawler:
         except errors.rpcerrorlist.ChannelPrivateError:
             logger.warning("Channel %s is private; skipping replies.", channel)
             return 0
-        except errors.FloodWaitError:
+        except waits.FLOOD_WAITS:
             raise
         except Exception as exc:
             logger.warning("Could not resolve channel %s for reply fetching: %s", channel, exc)

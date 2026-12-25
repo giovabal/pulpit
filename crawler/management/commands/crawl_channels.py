@@ -13,7 +13,7 @@ from time import sleep
 from typing import Any
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import OperationalError, connection
 from django.db.models import Count, Exists, Max, Min, OuterRef, Q
 
@@ -210,7 +210,7 @@ def per_channel_step(
     """
     try:
         yield
-    except errors.FloodWaitError as exc:
+    except waits.FLOOD_WAITS as exc:
         printer.newline()
         stdout.write(style.WARNING(f"Flood wait {action} for {channel}: {exc}"))
         if not settings.IGNORE_FLOODWAIT:
@@ -390,11 +390,29 @@ class ProgressPrinter:
         self._line_length = 0
 
 
+class TelegramConnectionLost(Exception):
+    """The connection to Telegram is gone and could not be made again: every request would fail at once."""
+
+
 class Command(BaseCommand):
     args = ""
     help = "crawling Telegram groups"
     # Replaced in handle() by the run's gate; a disabled one for methods called on their own (tests).
     _pause = PauseGate()
+    # The run's Telegram client, while it has one.
+    _api_client: TelegramAPIClient | None = None
+
+    def _checkpoint(self) -> None:
+        """A pause, then the connection: between two channels or two steps of a phase that asks Telegram.
+
+        A client Telethon gave up reconnecting fails every request at once for the rest of the run. Going on
+        would fill the log with one error for each channel left and end as a crawl that completed: the
+        connection is made again here, or the Telegram phases stop (``TelegramConnectionLost``).
+        """
+        self._pause.checkpoint()
+        api_client = self._api_client
+        if api_client is not None and not api_client.client.is_connected() and not api_client.reconnect():
+            raise TelegramConnectionLost("the connection to Telegram was lost and could not be made again")
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         # ── Channels ──────────────────────────────────────────────────────────
@@ -780,7 +798,7 @@ class Command(BaseCommand):
                     )
                 )
                 return None
-            except errors.FloodWaitError as error:
+            except waits.FLOOD_WAITS as error:
                 # FloodWaitError subclasses Exception, so without this it would fall through to the
                 # generic handler below: logged as a misleading traceback and, critically, skipping
                 # the back-off sleep every other flood path honours.
@@ -814,7 +832,7 @@ class Command(BaseCommand):
                 )
                 return None
             return entity
-        except errors.FloodWaitError as error:
+        except waits.FLOOD_WAITS as error:
             printer.newline()
             self.stdout.write(
                 self.style.WARNING(f"Skipping {action} for channel {channel.telegram_id} due to flood wait: {error}")
@@ -875,7 +893,7 @@ class Command(BaseCommand):
         try:
             crawler.api_client.wait()
             telegram_channel = crawler.api_client.client.get_entity(channel.telegram_id)
-        except errors.FloodWaitError as exc:
+        except waits.FLOOD_WAITS as exc:
             printer.newline()
             self.stdout.write(self.style.WARNING(f"Flood wait resolving entity for {channel}: {exc}"))
             if not settings.IGNORE_FLOODWAIT:
@@ -1017,7 +1035,7 @@ class Command(BaseCommand):
                 telegram_channel,
                 status_callback=lambda message, p=prefix: printer.indented(message, p),
             )
-        except errors.FloodWaitError as error:
+        except waits.FLOOD_WAITS as error:
             printer.newline()
             self.stdout.write(
                 self.style.WARNING(f"Skipping retry-lost for channel {channel.telegram_id} due to flood wait: {error}")
@@ -1068,7 +1086,7 @@ class Command(BaseCommand):
                 max_telegram_id=pre_crawl_max_id,
                 status_callback=lambda message, prefix=refresh_prefix: printer.indented(message, prefix),
             )
-        except errors.FloodWaitError as error:
+        except waits.FLOOD_WAITS as error:
             printer.newline()
             self.stdout.write(
                 self.style.WARNING(f"Skipping refresh for channel {channel.telegram_id} due to flood wait: {error}")
@@ -1339,7 +1357,7 @@ class Command(BaseCommand):
             try:
                 api_client.wait()
                 telegram_entity = api_client.client.get_entity(channel.telegram_id)
-            except errors.FloodWaitError as exc:
+            except waits.FLOOD_WAITS as exc:
                 printer.newline()
                 self.stdout.write(self.style.WARNING(f"Flood wait for {channel}: {exc}"))
                 skipped += n
@@ -1355,8 +1373,13 @@ class Command(BaseCommand):
                 skipped += n
                 continue
             except ConnectionError as exc:
-                stopped = f"the connection to Telegram is gone ({exc})"
-                break
+                if not api_client.reconnect():
+                    stopped = f"the connection to Telegram is gone ({exc})"
+                    break
+                printer.newline()
+                self.stdout.write(self.style.WARNING(f"Connection to Telegram lost and made again: {channel} is left"))
+                skipped += n
+                continue
             except Exception as exc:
                 printer.newline()
                 self.stdout.write(self.style.WARNING(f"Could not get entity for {channel}: {exc}"))
@@ -1369,7 +1392,7 @@ class Command(BaseCommand):
                 try:
                     api_client.wait()
                     tg_messages = api_client.client.get_messages(telegram_entity, ids=batch_tids)
-                except errors.FloodWaitError as exc:
+                except waits.FLOOD_WAITS as exc:
                     printer.newline()
                     self.stdout.write(self.style.WARNING(f"Flood wait fetching messages for {channel}: {exc}"))
                     skipped += len(batch_tids)
@@ -1378,8 +1401,11 @@ class Command(BaseCommand):
                             sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                     continue
                 except ConnectionError as exc:
-                    stopped = f"the connection to Telegram is gone ({exc})"
-                    break
+                    if not api_client.reconnect():
+                        stopped = f"the connection to Telegram is gone ({exc})"
+                        break
+                    skipped += len(batch_tids)
+                    continue
                 except Exception as exc:
                     printer.newline()
                     self.stdout.write(self.style.WARNING(f"Error fetching messages for {channel}: {exc}"))
@@ -1429,7 +1455,11 @@ class Command(BaseCommand):
                             sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                         break
                     except ConnectionError as exc:
-                        stopped = f"the connection to Telegram is gone ({exc})"
+                        if not api_client.reconnect():
+                            stopped = f"the connection to Telegram is gone ({exc})"
+                            break
+                        # Made again: the files left in the batch go to the next run, the next batch is asked for.
+                        skipped += len(batch_tids) - position
                         break
                     except Exception as exc:  # noqa: BLE001 - one file must not abort the run
                         printer.newline()
@@ -1504,7 +1534,6 @@ class Command(BaseCommand):
         )
 
     def _resolve_options(self, options: dict[str, Any]) -> CrawlOptions:
-        from django.core.management.base import CommandError
 
         def _parse_date(raw: str | None, flag: str) -> datetime.date | None:
             if raw is None:
@@ -1746,7 +1775,7 @@ class Command(BaseCommand):
             # live channel. Only they are stamped, and only their messages seed the next level.
             reached: list[int] = []
             for index, channel in enumerate(candidates, start=1):
-                self._pause.checkpoint()
+                self._checkpoint()
                 crawl_ok = False
                 with per_channel_step(
                     self.stdout, self.style, printer, action="crawling environment channel", channel=channel
@@ -1956,7 +1985,6 @@ class Command(BaseCommand):
                     self.stdout.write(line)
 
     def _handle(self, *args: Any, **options: Any) -> None:
-        from django.core.management.base import CommandError
 
         # The home-page ecosystem summary is cached for an hour; drop it now so newly crawled
         # data shows up on the next page hit, and once more when the run ends (handle).
@@ -1989,10 +2017,12 @@ class Command(BaseCommand):
         download_temp_dir = self._download_temp_dir
 
         warning_handler: StyledWarningLogHandler | None = None
+        telegram_lost = ""
         try:
             if opts.need_client:
                 with self._connect_telegram() as client:
                     api_client = TelegramAPIClient(client)
+                    self._api_client = api_client
                     media_handler = MediaHandler(
                         api_client,
                         download_temp_dir=download_temp_dir,
@@ -2020,7 +2050,7 @@ class Command(BaseCommand):
                     # ── CHANNELS LOOP ──────────────────────────────────────────
                     if get_channels_info or mine_about_texts or fetch_recommended:
                         if get_channels_info:
-                            for index, channel in enumerate(_iter_channels(channels, self._pause.checkpoint), start=1):
+                            for index, channel in enumerate(_iter_channels(channels, self._checkpoint), start=1):
                                 self._refresh_channel_info_for_channel(channel, crawler, index, printer)
                             printer.newline()
 
@@ -2048,12 +2078,12 @@ class Command(BaseCommand):
                             if n_excluded:
                                 printer.announce(f"\nUpdating metadata for {n_excluded} type-excluded channel(s)")
                                 for i, meta_ch in enumerate(
-                                    _iter_channels(excluded_by_type, self._pause.checkpoint), start=1
+                                    _iter_channels(excluded_by_type, self._checkpoint), start=1
                                 ):
                                     printer.progress(f"Metadata [{i}/{n_excluded}] {meta_ch}")
                                     try:
                                         ch_obj, tg_ch, status = crawler.resolve_channel_or_classify(meta_ch.telegram_id)
-                                    except errors.FloodWaitError as flood_err:
+                                    except waits.FLOOD_WAITS as flood_err:
                                         self.stdout.write("", ending="\n")
                                         self.stdout.write(self.style.WARNING(f"Flood wait for {meta_ch}: {flood_err}"))
                                         if not settings.IGNORE_FLOODWAIT:
@@ -2074,7 +2104,7 @@ class Command(BaseCommand):
                                         continue
                                     try:
                                         crawler.media_handler.download_profile_picture(tg_ch)
-                                    except errors.FloodWaitError as pic_err:
+                                    except waits.FLOOD_WAITS as pic_err:
                                         logger.warning(
                                             "Flood wait downloading the profile picture for %s: %s", meta_ch, pic_err
                                         )
@@ -2112,13 +2142,13 @@ class Command(BaseCommand):
                                     printer.announce(f"\nFetching {n_about} channels referenced in about texts")
                                     fetched_about = 0
                                     for i, ref in enumerate(new_about_refs, start=1):
-                                        self._pause.checkpoint()
+                                        self._checkpoint()
                                         printer.progress(f"About texts [{i}/{n_about}] {ref}")
                                         try:
                                             ch_ref, _ = crawler.get_basic_channel(ref)
                                             if ch_ref:
                                                 fetched_about += 1
-                                        except errors.FloodWaitError as exc:
+                                        except waits.FLOOD_WAITS as exc:
                                             self.stdout.write("", ending="\n")
                                             self.stdout.write(
                                                 self.style.WARNING(f"Flood wait while fetching about references: {exc}")
@@ -2146,13 +2176,13 @@ class Command(BaseCommand):
                             rec_total = 0
                             rec_new = 0
                             for i, ch_rec in enumerate(in_target_channels, start=1):
-                                self._pause.checkpoint()
+                                self._checkpoint()
                                 printer.progress(f"Recommended channels [{i}/{n_rec}] {ch_rec}")
                                 try:
                                     found, new = crawler.get_recommended_channels(ch_rec)
                                     rec_total += found
                                     rec_new += new
-                                except errors.FloodWaitError as exc:
+                                except waits.FLOOD_WAITS as exc:
                                     self.stdout.write("", ending="\n")
                                     self.stdout.write(
                                         self.style.WARNING(f"Flood wait while fetching recommended channels: {exc}")
@@ -2186,7 +2216,7 @@ class Command(BaseCommand):
                             get_new_messages or do_refresh or fix_holes or retry_lost_messages or fetch_replies
                         )
                         if per_channel_ops:
-                            for index, channel in enumerate(_iter_channels(channels, self._pause.checkpoint), start=1):
+                            for index, channel in enumerate(_iter_channels(channels, self._checkpoint), start=1):
                                 pre_crawl_max_id = 0
 
                                 if get_new_messages:
@@ -2197,7 +2227,7 @@ class Command(BaseCommand):
                                             update_info=False,
                                             status_callback=lambda message, idx=index: printer.status(message, idx),
                                         )
-                                    except errors.FloodWaitError as error:
+                                    except waits.FLOOD_WAITS as error:
                                         printer.newline()
                                         self.stdout.write(
                                             self.style.WARNING(
@@ -2299,7 +2329,7 @@ class Command(BaseCommand):
 
                         if retry_references:
                             # Streams the messages from an open cursor: pausable before, not during.
-                            self._pause.checkpoint()
+                            self._checkpoint()
                             if force_retry:
                                 n_missing = Message.objects.exclude(missing_references="").count()
                             else:
@@ -2360,14 +2390,24 @@ class Command(BaseCommand):
                     # ── ENVIRONMENT ────────────────────────────────────────────
                     # After the messages loop, so the citations this run just resolved seed it.
                     if opts.environment:
-                        self._pause.checkpoint()
+                        self._checkpoint()
                         self._crawl_environment(
                             channels, api_client, reference_resolver, download_temp_dir, opts, fix_holes=fix_holes
                         )
 
                     media_handler.clean_leftovers()
+                    # A phase that keeps its own errors (the references, the missing media) ends without a word
+                    # of the connection: the run says so before it calls itself complete.
+                    if not api_client.client.is_connected() and not api_client.reconnect():
+                        raise TelegramConnectionLost("the connection to Telegram was lost and could not be made again")
                 # The TelegramClient context manager has now exited and the connection is closed.
+        except TelegramConnectionLost as lost:
+            telegram_lost = str(lost)
+            self.stdout.write(
+                self.style.ERROR(f"\nStopped asking Telegram: {lost}. What does not need Telegram is still done.")
+            )
         finally:
+            self._api_client = None
             if warning_handler is not None:
                 logging.getLogger().removeHandler(warning_handler)
 
@@ -2395,9 +2435,13 @@ class Command(BaseCommand):
             self._pause.checkpoint()
             self._index_domains()
 
-        self.stdout.write(self.style.SUCCESS("\nCrawl complete."))
+        if not telegram_lost:
+            self.stdout.write(self.style.SUCCESS("\nCrawl complete."))
 
         # Refresh planner statistics now that the crawl has grown the tables, so
         # the next home / search / channel-detail page hit plans against current
         # row counts rather than a stale (or empty) sqlite_stat1.
         self._refresh_query_planner_stats()
+        if telegram_lost:
+            # Not a crawl that completed: the Operations panel and a script read the exit code.
+            raise CommandError(f"The crawl did not finish: {telegram_lost}. Run it again when Telegram can be reached.")

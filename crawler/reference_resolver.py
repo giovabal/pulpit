@@ -7,6 +7,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from crawler import waits
 from crawler.client import TelegramAPIClient
 from webapp.models import Channel, Message
 
@@ -173,6 +174,8 @@ class ReferenceResolver:
         # Final answers of this run, by reference: None = names no channel to record. Without it, a
         # contact handle closing every post of a channel would be looked up once per post.
         self._answers: dict[str, Channel | None] = {}
+        # Telethon gave the connection up: no lookup is sent before it is made again.
+        self._connection_lost = False
 
     def is_paused(self) -> bool:
         return bool(self.reference_resolution_paused_until and timezone.now() < self.reference_resolution_paused_until)
@@ -255,6 +258,11 @@ class ReferenceResolver:
 
         if self.is_paused():
             return None, True
+        if self._connection_lost:
+            if not self.api_client.reconnect():
+                self.reference_resolution_paused_until = timezone.now() + timedelta(seconds=CONNECTION_PAUSE_SECONDS)
+                return None, True
+            self._connection_lost = False
 
         try:
             self.api_client.wait()
@@ -279,7 +287,7 @@ class ReferenceResolver:
             # Permanent: username does not exist or is invalid — no point retrying
             self._answers[reference] = None
             return None, False
-        except errors.rpcerrorlist.FloodWaitError as error:
+        except waits.FLOOD_WAITS as error:
             wait_seconds = self._pause(error)
             logger.warning(
                 "Unable to resolve %sreference '%s' due to flood wait (%ss); skipping for now",
@@ -302,7 +310,8 @@ class ReferenceResolver:
 
     def _no_answer(self, reference: str, error: Exception, log_prefix: str) -> tuple[None, bool]:
         """Telegram did not answer (the connection, its own errors): the reference, and the ones after it, are
-        kept for retry."""
+        kept for retry. After a ``ConnectionError`` the next lookup first connects again, or waits once more."""
+        self._connection_lost = isinstance(error, ConnectionError)
         self.reference_resolution_paused_until = timezone.now() + timedelta(seconds=CONNECTION_PAUSE_SECONDS)
         logger.warning(
             "Unable to resolve %sreference '%s', no answer from Telegram (%s); skipping for now",

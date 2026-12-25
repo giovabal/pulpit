@@ -23,7 +23,7 @@ from network.measures._registry import BEHAVIOURAL_MEASURE_KEYS, CENTRALITY_MEAS
 from network.near_copies import forward_header_q
 from network.network_nulls import NULL_LABELS, network_significance
 from network.parameters import FixedParameter
-from network.robustness.null_model import rewire_profile_preserving, z_score
+from network.robustness.null_model import rewire_profile_preserving, upper_p, z_score
 from network.utils import (
     CommunityTableData,
     GraphData,
@@ -1300,7 +1300,9 @@ def _modularity_significance(
       of random graphs to the next (its standard error is sd / √K);
     - ``modularity_z`` = excess / sd, with ``modularity_z_se`` its standard error, √(1/K + z² / (2(K − 1))):
       the sd is itself estimated from K graphs, so a large z is known to about z / √(2K) only;
-    - ``modularity_p`` the one-sided add-one Monte-Carlo p-value (#null ≥ tested + 1) / (K + 1).
+    - ``modularity_p`` the one-sided add-one Monte-Carlo p-value (#null ≥ tested + 1) / (K + 1), a random
+      graph that reaches the tested value but for its last decimals counting as reaching it
+      (``null_model.upper_p``).
 
     Run only for the modularity-maximising strategies (``MODULARITY_SIGNIFICANCE_STRATEGIES``). The test is
     about the graph, with one optimiser effort on both sides: the reported partition's own modularity, the
@@ -1324,7 +1326,7 @@ def _modularity_significance(
         "modularity_excess": round(tested - mean, 6),
         "modularity_z": round(z, 2) if testable else None,
         "modularity_z_se": round(float(np.sqrt(1 / samples + z * z / (2 * (samples - 1)))), 2) if testable else None,
-        "modularity_p": round((1 + sum(1 for q in null if q >= tested)) / (samples + 1), 4),
+        "modularity_p": round(upper_p(tested, null), 4),
     }
 
 

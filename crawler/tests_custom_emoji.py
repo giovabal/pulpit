@@ -339,10 +339,12 @@ class ResolveCustomEmojiTests(TestCase):
 
     @override_settings(IGNORE_FLOODWAIT=True)
     def test_a_file_that_cannot_be_downloaded_never_raises(self) -> None:
-        for error, resolved in (
-            (errors.FloodWaitError(request=None, capture=300), 1),  # the rest waits too
+        # A flood wait ends the downloads, not what Telegram said of the emoji it had already answered for.
+        for error, downloads in (
+            (errors.FloodWaitError(request=None, capture=300), 1),
             (errors.FloodPremiumWaitError(request=None, capture=300), 1),
             (ConnectionError("dropped"), 2),
+            (errors.SecurityError("an answer that cannot be trusted"), 2),  # no RPCError, no OSError
         ):
             with self.subTest(type(error).__name__):
                 CustomEmoji.objects.update(fetched_at=None)
@@ -350,10 +352,34 @@ class ResolveCustomEmojiTests(TestCase):
                 handler = self._handler(download=True)
                 handler._download_media.side_effect = error
 
-                self.assertEqual(resolve_custom_emoji(self.api_client, handler), (resolved, 0))
+                self.assertEqual(resolve_custom_emoji(self.api_client, handler), (2, 0))
 
-                fire = CustomEmoji.objects.get(telegram_id=77)
-                self.assertEqual((fire.alt, bool(fire.file)), ("🔥", False))  # resolved, its file still due
+                self.assertEqual(handler._download_media.call_count, downloads)
+                for doc_id, alt in ((77, "🔥"), (78, "😀")):
+                    emoji = CustomEmoji.objects.get(telegram_id=doc_id)
+                    self.assertEqual((emoji.alt, bool(emoji.file)), (alt, False))  # resolved, its file still due
+
+    def test_the_same_failure_file_after_file_ends_the_downloads(self) -> None:
+        documents = {doc_id: _document(doc_id) for doc_id in range(100, 112)}
+        self.client = _FakeClient(documents, {900: types.SimpleNamespace(title="Fire pack", short_name="f", count=40)})
+        self.api_client = _api_client(self.client)
+        CustomEmoji.objects.all().delete()
+        for doc_id in documents:
+            CustomEmoji.objects.create(telegram_id=doc_id)
+        handler = self._handler(download=True)
+        handler._download_media.side_effect = OSError(28, "No space left on device")
+
+        self.assertEqual(resolve_custom_emoji(self.api_client, handler), (12, 0))
+        self.assertEqual(handler._download_media.call_count, custom_emoji.MAX_DOWNLOAD_FAILURES_IN_A_ROW)
+        self.assertEqual(CustomEmoji.objects.filter(fetched_at__isnull=False).count(), 12)
+
+    def test_a_database_error_is_left_to_the_command(self) -> None:
+        from django.db import OperationalError
+
+        handler = self._handler(download=True)
+        handler._download_media.side_effect = OperationalError("database is locked")
+        with self.assertRaises(OperationalError):
+            resolve_custom_emoji(self.api_client, handler)
 
 
 class GroupEmojiPackTests(TestCase):

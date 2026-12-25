@@ -58,7 +58,7 @@ from network import community, community_stats, label_mixing, network_nulls
 from network.robustness import null_model
 from network.robustness.attacks import parse_strategy
 from network.robustness.disparity_filter import SINGLE_TIES_DEFAULT, disparity_filter, has_uniform_weights
-from network.robustness.null_model import empirical_p, rewire_profile_preserving, z_score
+from network.robustness.null_model import empirical_p, rewire_profile_preserving, upper_p, z_score
 from network.robustness.runner import strategy_r_indices
 from network.utils import DEAD_LEAVES_KEY, citation_count, dead_leaf_ids
 
@@ -1101,7 +1101,7 @@ def _unit_modularity(kind_key: str, index: int, optimiser: str, classes: int) ->
         result.update(
             {
                 "z": float(z) if np.isfinite(z) else None,
-                "p": (1 + sum(1 for value in null if value >= tested)) / (len(null) + 1),
+                "p": upper_p(tested, null),
                 "excess": float(tested - mean),
             }
         )

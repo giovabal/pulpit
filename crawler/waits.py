@@ -28,6 +28,19 @@ from typing import Any
 
 from runner.resources import duration
 
+from telethon import errors
+
+#: What Telegram answers when it orders a client to wait, each with its ``seconds``: the errors Telethon itself
+#: handles as waits (``TelegramClient._call``). The premium one, a wait a paying account would not be given, is
+#: no ``FloodWaitError``: caught as that alone it passed for an ordinary error, with a traceback, no sleep and
+#: no place in the run's tally. Telethon raises it once and a plain ``FloodWaitError`` for the same request after.
+FLOOD_WAITS: tuple[type[Exception], ...] = (
+    errors.FloodWaitError,
+    errors.FloodPremiumWaitError,
+    errors.SlowModeWaitError,
+    errors.FloodTestPhoneWaitError,
+)
+
 #: The logger Telethon tells its own flood-wait sleeps on, and how such a record's message ends
 #: (``telethon.client.users._fmt_flood``: ``Sleeping%s for %ds (%s) on %s flood wait``, the seconds second
 #: among the arguments). ``crawler.tests`` checks both against the installed Telethon.

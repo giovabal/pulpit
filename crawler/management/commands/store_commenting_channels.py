@@ -28,7 +28,6 @@ from crawler.media_handler import MediaHandler
 from crawler.reference_resolver import ReferenceResolver
 from webapp_engine.command_logging import styled_warning_logs
 
-from telethon import errors
 from telethon.sync import TelegramClient
 
 _OUTCOMES = {
@@ -75,7 +74,7 @@ class Command(BaseCommand):
             crawler = ChannelCrawler(api_client, media_handler, ReferenceResolver(api_client))
             try:
                 counts = recover_commenting_channels(crawler, candidates, report=self._report)
-            except errors.FloodWaitError as exc:
+            except waits.FLOOD_WAITS as exc:
                 self.stdout.write(self.style.WARNING(f"Flood wait ({exc.seconds}s): stopping; run again to continue."))
                 if not settings.IGNORE_FLOODWAIT:
                     with waits.flood_wait():

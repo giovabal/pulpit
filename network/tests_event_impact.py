@@ -218,6 +218,37 @@ class ComputeEventImpactTests(TestCase):
         graph, *_ = build_graph()
         self.assertEqual(compute_event_impact(graph)["series"]["new_channels"][0], 3)
 
+    def test_a_channel_that_enters_the_target_at_a_date_is_new_on_it(self) -> None:
+        # The fourth channel posts from week 0 and is in target from week 30. Its earlier posts are read by no
+        # series: week 30 is where the messages and the active channels begin to count it, and where it is new,
+        # with or without a start date before it (the home charts read a new channel the same way).
+        for week in range(60):
+            for i, channel in enumerate(self.channels):
+                self._post(channel, week, 1, source=self.channels[(i + 1) % 4])
+        late = START + datetime.timedelta(weeks=30)
+        self.channels[3].channel_labels.update(start=late.date())
+        for start in (None, (START + datetime.timedelta(weeks=10)).date()):
+            graph, *_ = build_graph(start_date=start)
+            payload = compute_event_impact(graph, start_date=start)
+            new = dict(zip(payload["weeks"], payload["series"]["new_channels"], strict=True))
+            self.assertEqual(new[late.date().isoformat()], 1, start)
+            self.assertEqual(sum(new.values()), 4 if start is None else 1, start)
+
+    def test_a_run_that_starts_in_mid_week_has_no_new_channel_of_the_days_before(self) -> None:
+        # Every channel first posts on the Monday; the run starts on the Wednesday of that week.
+        for week in range(30):
+            for i, channel in enumerate(self.channels):
+                self._post(channel, week, 1, source=self.channels[(i + 1) % 4])
+                Message.objects.create(
+                    telegram_id=90000 + 10 * week + i,
+                    channel=channel,
+                    date=START + datetime.timedelta(weeks=week, days=3),
+                )
+        start = (START + datetime.timedelta(days=2)).date()
+        graph, *_ = build_graph(start_date=start)
+        payload = compute_event_impact(graph, start_date=start)
+        self.assertEqual(sum(payload["series"]["new_channels"]), 0)
+
     def _environment(self, after: int, weeks: int = 120, break_week: int = 60, lead: int = 0) -> list:
         """Two environment channels the target cites, posting every week — ``lead`` weeks before the target's first
         message too — and ``after`` more messages a week from the break on."""

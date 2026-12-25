@@ -6579,6 +6579,24 @@ class ZScoreTests(TestCase):
 
 
 class EmpiricalPTests(TestCase):
+    def test_the_one_sided_p_counts_a_tie_whatever_its_last_decimals(self) -> None:
+        from network.robustness.null_model import upper_p
+
+        observed = 0.1 + 0.2  # 0.30000000000000004
+        self.assertEqual(upper_p(observed, [0.3] * 39), 1.0)
+        self.assertEqual(upper_p(0.3, [observed] * 39), 1.0)
+        self.assertEqual(upper_p(observed, [0.2999] * 39), 1 / 40)  # a real difference is one still
+        self.assertEqual(upper_p(observed, [0.3001] * 39), 1.0)
+
+    def test_the_modularity_test_counts_a_random_graph_that_reaches_the_tested_value(self) -> None:
+        from network import community_stats
+
+        graph = nx.DiGraph([("a", "b")])
+        # Thirty random graphs with the data's own modularity but for the last decimal, nine below it.
+        cache = {(id(graph), True, "leiden"): (0.1 + 0.2, [0.3] * 30 + [0.1] * 9)}
+        result = community_stats._modularity_significance(graph, directed=True, cache=cache)
+        self.assertEqual(result["modularity_p"], round(31 / 40, 4))
+
     def test_observed_below_all_samples_hits_resolution_floor(self) -> None:
         from network.robustness import empirical_p
 
@@ -8517,6 +8535,51 @@ class BanReplayClosedChannelsTests(TestCase):
         self.channels[1].save(update_fields=["is_private"])
         self.assertEqual(self._replay(), expected)
 
+    def test_a_closed_channel_wiped_of_its_posts_is_still_removed(self) -> None:
+        # A channel that still answered, emptied, at a refresh: every post of it was marked lost before the
+        # channel was. Its posts were up in the network of the year before.
+        expected = self._replay()
+        for channel in self.channels[:2]:
+            Message.objects.filter(channel=channel).update(is_lost=True)
+            Channel.objects.filter(pk=channel.pk).update(is_lost=True)
+        self.assertEqual(self._replay(), expected)
+
+    def test_a_closed_channel_is_kept_up_to_its_closure_only(self) -> None:
+        from network.management.commands.structural_analysis import Command
+
+        kept: dict[str, frozenset] = {}
+        build = Command._build_period_graph
+
+        def recorded(command, opts, period, keep_channels=frozenset()):
+            kept[period.label] = keep_channels
+            return build(command, opts, period, keep_channels)
+
+        with patch.object(Command, "_build_period_graph", recorded):
+            self._replay()
+        closed = frozenset(channel.pk for channel in self.channels[:2])
+        self.assertEqual(kept, {"2020": closed, "2021": closed, "2022": frozenset()})
+
+    def test_a_closure_absent_from_the_period_before_is_named(self) -> None:
+        from webapp.models import ChannelVacancy
+
+        # Closed in 2021 like the two others, with no post in 2020: nothing to remove from that network.
+        silent = make_channel(telegram_id=50, label=make_label("Other"), title="Silent")
+        Message.objects.create(telegram_id=5000, channel=silent, date=_at(2021, 1, 5), forwarded_from=self.channels[3])
+        ChannelVacancy.objects.create(channel=silent, closure_date=datetime.date(2021, 6, 1))
+        import io
+
+        from django.core.management.base import OutputWrapper
+
+        from network.management.commands.structural_analysis import Command
+
+        command = Command()
+        command.stdout = OutputWrapper(io.StringIO())
+        parser = command.create_parser("manage.py", "structural_analysis")
+        argv = ["--robustness", "--robustness-replay", "--timeline-step", "year", "--robustness-runs", "3"]
+        rows = command._compute_ban_replay(command._resolve_options(vars(parser.parse_args(argv))))
+        self.assertEqual([(row["label"], row["n_closed"]) for row in rows], [("2021", 2)])
+        self.assertEqual(command._replay_absent, [("2021", 1, 3)])
+
     def test_other_lost_channels_still_follow_the_option(self) -> None:
         self.channels[7].is_lost = True
         self.channels[7].save(update_fields=["is_lost"])
@@ -8889,6 +8952,19 @@ class DominanceStatisticsTests(TestCase):
             hierarchy = compute_dominance(graph, graph_data, permutations=60)["meta"]["hierarchy"]
             self.assertEqual((hierarchy["springrank_p"], hierarchy["consistency_p"]), (1.0, 1.0))
             self.assertAlmostEqual(hierarchy["springrank_null_mean"], hierarchy["springrank_energy"], places=12)
+
+    def test_the_shared_p_value_counts_a_tie_whatever_its_last_decimals(self) -> None:
+        from network.robustness.null_model import empirical_p
+
+        observed = 0.1 + 0.2  # 0.30000000000000004
+        # Thirty-nine random graphs that are the data's own: inside the null, on both sides.
+        self.assertEqual(empirical_p(observed, [0.3] * 39), 1.0)
+        self.assertEqual(empirical_p(0.3, [observed] * 39), 1.0)
+        self.assertEqual(empirical_p(0.0, [1e-13] * 39), 1.0)
+        # A real difference is one still, in either direction.
+        self.assertEqual(empirical_p(observed, [0.2999] * 39), 2 / 40)
+        self.assertEqual(empirical_p(observed, [0.3001] * 39), 2 / 40)
+        self.assertEqual(empirical_p(observed, [0.3] * 20 + [0.1] * 19), 1.0)
 
     def test_draws_tied_with_the_data_count_whatever_their_last_decimals(self) -> None:
         from network.dominance import _p_value

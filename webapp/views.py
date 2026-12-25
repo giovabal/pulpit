@@ -980,12 +980,19 @@ class LoginView(auth_views.LoginView):
         return super().post(request, *args, **kwargs)
 
 
+#: Set on what ``serve_export`` answers: tells an export's page that an installation serves it, whose own pages
+#: (a channel's, with its stored posts) it can then link. A published export never sees it.
+EXPORT_SERVED_COOKIE = "pulpit_export"
+
+
 def serve_export(request: HttpRequest, name: str, path: str = "") -> HttpResponse:
     """Serve static files from BASE_DIR/exports/{name}/ (development only)."""
     doc_root = export_folder(name)
     if doc_root is None:
         raise Http404
-    return _static_serve(request, path or "index.html", document_root=str(doc_root))
+    response = _static_serve(request, path or "index.html", document_root=str(doc_root))
+    response.set_cookie(EXPORT_SERVED_COOKIE, "1", path="/exports/", samesite="Lax")
+    return response
 
 
 def _opens_in_browser(content_type: str) -> bool:
@@ -1450,6 +1457,7 @@ class ChannelDetailView(ListView):
                 "total_forwards_received": total_forwards_received,
                 "message_ttl_display": fmt_ttl(ch.message_ttl) if ch.message_ttl else "",
                 "top_reactions": top_reactions,
+                "other_reactions": max(len(reactions_raw) - len(top_reactions), 0),
                 "total_reactions": f"{total_reactions:,}",
                 "emoji_packs": emoji_packs,
                 "vacancy": vacancy,

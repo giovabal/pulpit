@@ -123,6 +123,7 @@
     {% for r in top_reactions %}
     <span class="reaction-pill">{{ r.emoji }} <span class="reaction-pill-count">{{ r.total }}</span></span>
     {% endfor %}
+    {% if other_reactions %}<span class="reaction-pill" title="The ten most used are shown; the total counts every emoji.">+ {{ other_reactions }} other emoji</span>{% endif %}
   </div>
 </div>
 {% endif %}

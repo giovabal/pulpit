@@ -64,7 +64,7 @@ def tested(graph, optimiser: str, null: str, samples: int, seed: int) -> dict:
     """The modularity test of ``graph``: ``{z, p, tested, mean, sd}`` under the present random graphs
     (``null`` = ``"now"``) or those of an earlier release (``"carried"``, ``"swaps"``)."""
     from network import calibration, community_stats
-    from network.robustness.null_model import z_score
+    from network.robustness.null_model import upper_p, z_score
 
     _label, directed, engine = calibration.MODULARITY_OPTIMISERS[optimiser]
     kept = community_stats.rewire_profile_preserving
@@ -81,7 +81,7 @@ def tested(graph, optimiser: str, null: str, samples: int, seed: int) -> dict:
     z, mean, sd = z_score(value, drawn)
     return {
         "z": float(z) if z == z else None,
-        "p": (1 + sum(1 for q in drawn if q >= value)) / (len(drawn) + 1),
+        "p": upper_p(value, drawn),  # as the analysis counts it: a tie with the data is a draw at least as large
         "tested": value,
         "mean": mean,
         "sd": sd,

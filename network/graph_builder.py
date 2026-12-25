@@ -328,16 +328,25 @@ def _build_edge_list(
     return edge_list
 
 
+def _still_up_q(keep_channels: frozenset[int], message: str = "") -> Q:
+    """The posts still up — and every stored post of ``keep_channels``, the closed channels of a ban replay:
+    marked lost with the closure or since, they were up in the network the replay rebuilds."""
+    still_up = Q(**{f"{message}is_lost": False})
+    return still_up | Q(**{f"{message}channel_id__in": keep_channels}) if keep_channels else still_up
+
+
 def forward_messages_qs(
     channel_ids: list[int],
     start_date: datetime.date | None,
     end_date: datetime.date | None,
     environment_depth: int | None,
+    keep_channels: frozenset[int] = frozenset(),
 ) -> QuerySet[Message]:
     """The messages ``build_graph`` counts as forwards between ``channel_ids``: alive, inside the date window
     and inside their channel's in-target periods (``channel_cutoff_q``), forwarded from another channel of the
     set. Shared with the dyadic export's event list (:mod:`network.dyads`) so both read the same messages."""
-    return Message.objects.alive().filter(
+    return Message.objects.filter(
+        _still_up_q(keep_channels),
         make_date_q(start_date, end_date),
         channel_cutoff_q(environment_depth=environment_depth),
         channel_id__in=channel_ids,
@@ -350,6 +359,7 @@ def reference_rows_qs(
     start_date: datetime.date | None,
     end_date: datetime.date | None,
     environment_depth: int | None,
+    keep_channels: frozenset[int] = frozenset(),
 ) -> QuerySet:
     """The ``Message.references`` rows ``build_graph`` counts as mentions between ``channel_ids`` (same gates as
     :func:`forward_messages_qs`; a mention of the channel the message forwards is the forward itself, not a
@@ -357,7 +367,7 @@ def reference_rows_qs(
     return Message.references.through.objects.filter(
         channel_cutoff_q("message__channel", "message__date", environment_depth=environment_depth),
         make_date_q(start_date, end_date, field="message__date"),
-        message__is_lost=False,
+        _still_up_q(keep_channels, "message__"),
         channel_id__in=channel_ids,
         message__channel_id__in=channel_ids,
     ).exclude(message__forwarded_from=F("channel"))
@@ -413,8 +423,10 @@ def build_graph(
     them; in-target channels outside the selection are excluded entirely — not
     even as dead leaves — so their citations and messages never enter the graph.
 
-    ``keep_channels`` (channel ids) are not left out for being lost or private now: the channels a
-    ban replay looks for in the network as it was before they closed.
+    ``keep_channels`` (channel ids) are not left out for being lost or private now, and their posts are read
+    although marked lost: the channels a ban replay looks for in the network as it was before they closed (a
+    channel wiped before it stopped answering has every post marked lost). The copies of texts and images
+    (``include_near_copies``, ``include_image_copies``) still read the posts up today.
 
     A *dead-leaf* node is an out-of-target channel that at least one in-target
     channel has forwarded from or mentioned (``t.me/`` link or @handle). Inclusion is
@@ -562,8 +574,7 @@ def build_graph(
     references_through = Message.references.through
 
     activity = list(
-        Message.objects.alive()
-        .filter(date_q, cutoff_q, channel_id__in=channel_ids)
+        Message.objects.filter(_still_up_q(keep_channels), date_q, cutoff_q, channel_id__in=channel_ids)
         .values("channel_id")
         .annotate(total=Count("id"), first=Min("date"), last=Max("date"))
     )
@@ -583,7 +594,7 @@ def build_graph(
 
     forwarded_counts = {
         (item["channel_id"], item["forwarded_from_id"]): item["total"]
-        for item in forward_messages_qs(channel_ids, start_date, end_date, environment_depth)
+        for item in forward_messages_qs(channel_ids, start_date, end_date, environment_depth, keep_channels)
         .values("channel_id", "forwarded_from_id")
         .annotate(total=Count("id"))
     }
@@ -591,7 +602,7 @@ def build_graph(
     reference_counts = (
         {
             (item["message__channel_id"], item["channel_id"]): item["total"]
-            for item in reference_rows_qs(channel_ids, start_date, end_date, environment_depth)
+            for item in reference_rows_qs(channel_ids, start_date, end_date, environment_depth, keep_channels)
             .values("message__channel_id", "channel_id")
             .annotate(total=Count("id"))
         }
@@ -610,8 +621,7 @@ def build_graph(
     )
     referencing_counts = {
         item["channel_id"]: item["total"]
-        for item in Message.objects.alive()
-        .filter(date_q, cutoff_q, channel_id__in=channel_ids)
+        for item in Message.objects.filter(_still_up_q(keep_channels), date_q, cutoff_q, channel_id__in=channel_ids)
         .filter(ref_filter)
         .values("channel_id")
         .annotate(total=Count("id"))

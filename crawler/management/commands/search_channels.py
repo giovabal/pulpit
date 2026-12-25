@@ -17,7 +17,6 @@ from runner.control import PauseGate, sigterm_exits
 from webapp.models import Channel, SearchTerm
 from webapp_engine.command_logging import styled_warning_logs
 
-from telethon import errors
 from telethon.sync import TelegramClient
 
 logger = logging.getLogger(__name__)
@@ -209,7 +208,7 @@ class Command(BaseCommand):
         self.stdout.flush()
         try:
             found, new = crawler.search_channel(word)
-        except errors.FloodWaitError as exc:
+        except waits.FLOOD_WAITS as exc:
             self.stdout.write(self.style.WARNING(f"flood wait, skipping: {exc}"))
             if not settings.IGNORE_FLOODWAIT:
                 with waits.flood_wait():
@@ -245,7 +244,7 @@ class Command(BaseCommand):
         pre_count = Channel.objects.count()
         try:
             channel, _telegram_channel, status = crawler.resolve_channel_or_classify(seed)
-        except errors.FloodWaitError as exc:
+        except waits.FLOOD_WAITS as exc:
             self.stdout.write(self.style.WARNING(f"flood wait, skipping: {exc}"))
             if not settings.IGNORE_FLOODWAIT:
                 with waits.flood_wait():

@@ -288,7 +288,10 @@ class _Records:
             if channel_id not in first_seen or day < first_seen[channel_id]:
                 first_seen[channel_id] = day
         if start_date is not None:
-            # A channel that posted before the first day of the run is not new in it (as in stats.series).
+            # A channel that posted before the first day of the run is not new in it. Its first post is the first
+            # the series could read without the dates: still up, inside its in-target periods — a channel that
+            # enters the target at a date is new on it, where the other series begin to count it, and a post
+            # since deleted counts here as it does everywhere, not at all. As stats.series.
             first_seen |= {
                 channel_id: timezone.localdate(first)
                 for channel_id, first in Message.objects.alive()
@@ -297,7 +300,13 @@ class _Records:
                 .values_list("channel_id")
                 .annotate(first=Min("date"))
             }
-        self.first_week = {c: d - datetime.timedelta(days=d.weekday()) for c, d in first_seen.items()}
+        # The week a channel is new in is the week of that first post — none when it falls before the run's
+        # first day, even in the same week (a run that starts on a Wednesday).
+        self.first_week = {
+            c: d - datetime.timedelta(days=d.weekday())
+            for c, d in first_seen.items()
+            if start_date is None or d >= start_date
+        }
         # The weeks are those of the in-target channels: an environment channel posting years before the first
         # of them would open the series with weeks of zeros, each one a placebo date where nothing can change.
         all_weeks = [m[2] for m in self.messages if m[0] not in self.environment]

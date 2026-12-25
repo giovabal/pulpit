@@ -24,3 +24,16 @@ class TelegramAPIClient:
             with waits.pacing():  # counted: most of a crawl's time is this (crawler.waits)
                 sleep(w + random.uniform(0, 0.5))
         self.last_call = timezone.now()
+
+    def reconnect(self) -> bool:
+        """Connect again, and say whether Telegram can be asked.
+
+        When its own tries to reconnect are spent Telethon gives the connection up: from then on every request
+        fails at once (``ConnectionError``) for the rest of the run, unless someone connects again. Nothing is
+        done to a client that is connected.
+        """
+        try:
+            self.client.connect()
+            return bool(self.client.is_connected())
+        except Exception:  # noqa: BLE001 - whatever keeps it from connecting, it is not connected
+            return False

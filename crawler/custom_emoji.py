@@ -25,7 +25,7 @@ from time import sleep
 from typing import Any
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from crawler import waits
@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 
 #: Document ids per ``messages.getCustomEmojiDocuments`` call — Telegram's limit.
 CUSTOM_EMOJI_BATCH = 200
+# This many files failing one after the other are no longer one bad file (a full disk): the pass goes on
+# without downloads, taking what Telegram says of each emoji.
+MAX_DOWNLOAD_FAILURES_IN_A_ROW = 5
 
 #: Primary keys per ``IN`` lookup, under SQLite's bound-variable limit.
 _PK_CHUNK = 500
@@ -184,12 +187,13 @@ def _apply_document(emoji: CustomEmoji, document: Any, media_handler: Any, check
         emoji.is_free = bool(getattr(attribute, "free", False))
         emoji.text_color = bool(getattr(attribute, "text_color", False))
         emoji.pack = _pack_for(attribute)
-    try:
-        if media_handler is not None and media_handler.download_stickers and _needs_file(emoji, check_files):
-            return bool(media_handler.download_custom_emoji(document, emoji))
+    emoji.save()  # what Telegram said of it is kept whatever becomes of its file
+    if media_handler is None or not media_handler.download_stickers or not _needs_file(emoji, check_files):
         return False
-    finally:
-        emoji.save()  # what Telegram said of it is kept when the download fails
+    saved = bool(media_handler.download_custom_emoji(document, emoji))
+    if saved:
+        emoji.save()
+    return saved
 
 
 def _resolve_documents(
@@ -201,13 +205,14 @@ def _resolve_documents(
     """Ask Telegram for the pending documents; ``(emoji resolved, files downloaded, flood-waited)``."""
     download = media_handler is not None and media_handler.download_stickers
     pending = _pending_ids(download, check_files)
-    resolved = downloaded = 0
+    resolved = downloaded = failed_in_a_row = 0
+    flooded = False
     for batch in batched(pending, CUSTOM_EMOJI_BATCH):
         update_status(f"resolving custom emoji … {resolved}/{len(pending)}")
         api_client.wait()
         try:
             documents = api_client.client(GetCustomEmojiDocumentsRequest(document_id=list(batch)))
-        except errors.FloodWaitError as error:
+        except waits.FLOOD_WAITS as error:
             _flood_wait(error, "resolving custom emoji")
             return resolved, downloaded, True
         except Exception as error:  # noqa: BLE001 - an unresolvable batch must not abort the crawl
@@ -226,12 +231,26 @@ def _resolve_documents(
                 continue
             resolved += 1
             try:
-                downloaded += _apply_document(emoji, document, media_handler, check_files)
+                # Once the files cannot be had (a flood wait, the same failure file after file) the emoji left in
+                # the batch still take what Telegram said of them: the answer is here, and they are not asked
+                # again in this run.
+                handler = None if flooded or failed_in_a_row >= MAX_DOWNLOAD_FAILURES_IN_A_ROW else media_handler
+                downloaded += _apply_document(emoji, document, handler, check_files)
+                failed_in_a_row = 0 if handler is not None else failed_in_a_row
             except errors.FloodError as error:
                 _flood_wait(error, "downloading custom emoji")
-                return resolved, downloaded, True
-            except (errors.RPCError, OSError) as error:  # OSError: a dropped connection too
+                flooded = True
+            except DatabaseError:
+                raise  # a lock held by another program: the command knows how to wait it out
+            except Exception as error:  # noqa: BLE001 - one emoji's file must not cost a channel its crawl
+                failed_in_a_row += 1
                 logger.warning("Could not download custom emoji %s (%s); retrying next run", emoji.telegram_id, error)
+                if failed_in_a_row == MAX_DOWNLOAD_FAILURES_IN_A_ROW:
+                    logger.warning(
+                        "%d custom emoji files failed one after the other: no more in this pass", failed_in_a_row
+                    )
+        if flooded:
+            return resolved, downloaded, True
     return resolved, downloaded, False
 
 
@@ -257,7 +276,7 @@ def _resolve_packs(api_client: TelegramAPIClient, update_status: Callable[[str],
             pack.is_unavailable = True
             pack.save(update_fields=["fetched_at", "is_unavailable", "_updated"])
             continue
-        except errors.FloodWaitError as error:
+        except waits.FLOOD_WAITS as error:
             _flood_wait(error, "resolving custom emoji packs")
             break
         except Exception as error:  # noqa: BLE001 - one pack must not abort the crawl

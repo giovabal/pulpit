@@ -2845,19 +2845,29 @@ class Command(BaseCommand):
         the analyst's :class:`ChannelVacancy` closures — bucketed into the period
         containing the closure date (``vacancy_analysis.vacancy_cases``: the recorded one, else the day after the
         channel's last stored message) — against them, the pre- and post-wave graphs
-        being the previous and next periods. The closed channels stay in these graphs
-        although flagged lost or private since: without ``--include-lost`` /
-        ``--include-private`` the very channels of a wave would be missing from the
-        graph before it. Returns
+        being the previous and next periods. A closed channel stays in the graphs of the
+        periods up to its closure although flagged lost or private since, with its posts
+        although marked lost: without that the very channels of a wave would be missing
+        from the graph before it. After its closure it follows the options, like any
+        other channel. The closures a wave's row does not count, absent from the graph of
+        the period before, are kept in ``self._replay_absent`` for the run's log. Returns
         :func:`network.robustness.ban_replay_rows`' output (empty when no wave
         period has a usable pre-graph).
         """
         timeline = _timeline_periods(opts.timeline_step, opts.timeline_window, opts.start_date, opts.end_date)
         cases = vacancy_analysis.vacancy_cases()
-        closed_channels = frozenset(case.channel.pk for case in cases)
+        # A vacancy recorded without a date closes the day after its last stored message, as in the vacancy
+        # analysis; one that cannot be dated, or closed outside the timeline, is no closure.
+        position = {period.key: i for i, period in enumerate(timeline)}
+        closed_in: dict[int, int] = {}
+        for case in cases:
+            period = periods.period_of(timeline, case.closure_date) if case.closure_date else None
+            if period is not None:
+                closed_in[case.channel.pk] = position[period.key]
         period_graphs: dict[str, nx.DiGraph] = {}
-        for period in timeline:
-            period_graph = self._build_period_graph(opts, period, keep_channels=closed_channels)
+        for i, period in enumerate(timeline):
+            still_open = frozenset(pk for pk, closure in closed_in.items() if closure >= i)
+            period_graph = self._build_period_graph(opts, period, keep_channels=still_open)
             if period_graph is None:
                 continue
             if opts.robustness_alpha and 0 < opts.robustness_alpha < 1:
@@ -2866,13 +2876,18 @@ class Command(BaseCommand):
                 )
             period_graphs[period.key] = period_graph
 
-        # A vacancy recorded without a date closes the day after its last stored message, as in the vacancy
-        # analysis; one that cannot be dated is no closure.
         closures_by_period: dict[str, set] = {}
-        for case in cases:
-            period = periods.period_of(timeline, case.closure_date) if case.closure_date else None
-            if period is not None:
-                closures_by_period.setdefault(period.key, set()).add(str(case.channel.pk))
+        for pk, closure in closed_in.items():
+            closures_by_period.setdefault(timeline[closure].key, set()).add(str(pk))
+        # What a row cannot say: the closures of a wave that the period before does not hold (no post in it, a
+        # channel type left out, no period before at all).
+        self._replay_absent = []
+        for i, period in enumerate(timeline):
+            recorded = closures_by_period.get(period.key, set())
+            before = period_graphs.get(timeline[i - 1].key) if i else None
+            absent = len(recorded) - (len(recorded & set(before.nodes)) if before is not None else 0)
+            if absent:
+                self._replay_absent.append((period.label, absent, len(recorded)))
 
         rng = np.random.default_rng(opts.robustness_seed)
         return robustness.ban_replay_rows(
@@ -4433,6 +4448,14 @@ class Command(BaseCommand):
                 replay_rows = self._compute_ban_replay(opts)
                 global_rob_payload["ban_replay"] = replay_rows or None
                 self.stdout.write(f"{len(replay_rows)} wave period(s)" if replay_rows else "no usable wave periods")
+                for label, absent, recorded in self._replay_absent:
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"    {label}: {absent} of {recorded} recorded closure(s) are not in the network of the "
+                            "period before (no post in it, a channel type left out, or no period before) and are "
+                            "not replayed"
+                        )
+                    )
             _annotate_ban_wave_labels(global_rob_payload, communities_data)
             os.makedirs(root_target, exist_ok=True)
             exporter.write_robustness_json(global_rob_payload, root_target)

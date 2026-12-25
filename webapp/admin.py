@@ -1,9 +1,13 @@
+from typing import Any
+
 from django import forms
 from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Prefetch, QuerySet
 from django.http import HttpRequest
 from django.utils.html import format_html
+
+from webapp.cache import drop_home_summary_on_commit
 
 from .models import (
     Channel,
@@ -75,8 +79,24 @@ class ChannelLabelInline(admin.TabularInline):
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
+class _CountedOnTheHomePage(admin.ModelAdmin):
+    """An admin whose rows the home page's cards count: a change here drops their cached figures (webapp.cache)."""
+
+    def save_model(self, request: HttpRequest, obj: Any, form: Any, change: bool) -> None:
+        super().save_model(request, obj, form, change)
+        drop_home_summary_on_commit()
+
+    def delete_model(self, request: HttpRequest, obj: Any) -> None:
+        super().delete_model(request, obj)
+        drop_home_summary_on_commit()
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet) -> None:
+        super().delete_queryset(request, queryset)
+        drop_home_summary_on_commit()
+
+
 @admin.register(Channel)
-class ChannelAdmin(admin.ModelAdmin):
+class ChannelAdmin(_CountedOnTheHomePage):
     date_hierarchy = "date"
     inlines = [ChannelLabelInline]
     list_display = (
@@ -141,7 +161,7 @@ class ChannelAdmin(admin.ModelAdmin):
 
 
 @admin.register(Message)
-class MessageAdmin(admin.ModelAdmin):
+class MessageAdmin(_CountedOnTheHomePage):
     date_hierarchy = "date"
     list_display = ("__str__", "thumb", "date", "telegram_url", "short_text", "forwards", "views", "is_lost")
     list_filter = ("is_lost",)

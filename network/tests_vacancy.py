@@ -781,6 +781,68 @@ class ScoresOriginAlbumTests(TestCase):
         self.assertEqual(result[candidate.pk]["score"], 1.0)
 
 
+class ScoresOriginAlbumsKnownElsewhereTests(TestCase):
+    """What is one album does not depend on the rows the score happens to read."""
+
+    BEFORE_START = datetime.datetime(2023, 1, 1, tzinfo=UTC)
+    CLOSURE = datetime.datetime(2024, 1, 1, tzinfo=UTC)
+    AFTER_END = datetime.datetime(2026, 1, 1, tzinfo=UTC)
+
+    def setUp(self) -> None:
+        org = make_label(name="Org")
+        self.vacancy, self.candidate, self.third = (
+            make_channel(telegram_id=i, label=org, title=f"C{i}") for i in (1, 2, 3)
+        )
+        self.source = make_channel(telegram_id=9, title="Source")
+        self._ids = 0
+
+    def _forward(self, channel, origin, post, when, album=None, written=None) -> None:
+        self._ids += 1
+        Message.objects.create(
+            telegram_id=self._ids,
+            channel=channel,
+            grouped_id=album,
+            date=when,
+            forwarded_from=origin,
+            fwd_from_channel_post=post,
+            fwd_from_date=written or datetime.datetime(2023, 4, 1, tzinfo=UTC),
+        )
+
+    def _score(self) -> dict:
+        return _scores_origin(self.vacancy.pk, [self.candidate.pk], self.BEFORE_START, self.CLOSURE, self.AFTER_END)[
+            self.candidate.pk
+        ]
+
+    def test_an_album_another_channel_carried_whenever_it_did(self) -> None:
+        # The vacancy forwarded one picture of an album alone, the candidate another: one origin, as a third
+        # channel that carried the album whole shows — whether it did a day after the closure or a year before
+        # the window, where no row of the score is read.
+        self._forward(self.vacancy, self.source, 101, datetime.datetime(2023, 5, 1, tzinfo=UTC))
+        self._forward(self.candidate, self.source, 102, datetime.datetime(2024, 2, 1, tzinfo=UTC))
+        self.assertEqual(self._score()["score"], 0.0)
+        scores = []
+        for when in (datetime.datetime(2024, 1, 2, tzinfo=UTC), datetime.datetime(2022, 1, 2, tzinfo=UTC)):
+            Message.objects.filter(channel=self.third).delete()
+            for post in (101, 102):
+                self._forward(self.third, self.source, post, when, album=55)
+            scores.append(self._score()["score"])
+        self.assertEqual(scores, [1.0, 1.0])
+
+    def test_an_album_the_vacancy_wrote_before_the_window(self) -> None:
+        written = datetime.datetime(2022, 6, 1, tzinfo=UTC)
+        for post in (1, 2, 3):
+            Message.objects.create(telegram_id=1000 + post, channel=self.vacancy, grouped_id=7, date=written)
+            self._forward(
+                self.candidate,
+                self.vacancy,
+                1000 + post,
+                datetime.datetime(2024, 2, post, tzinfo=UTC),
+                written=written,
+            )
+        result = self._score()
+        self.assertEqual((result["archive_forward_count"], result["score"]), (1, 1.0))
+
+
 class StylometryTests(TestCase):
     """The text side of the Writing style score (network.stylometry)."""
 
