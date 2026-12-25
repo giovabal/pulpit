@@ -1324,15 +1324,15 @@ class ChannelDetailView(ListView):
         ]
         # message__in=msg_qs: count reactions only on alive, period-scoped messages,
         # so the totals reconcile with the message stats above.
-        top_reactions_qs = (
+        reactions_qs = (
             MessageReaction.objects.filter(message__in=msg_qs)
             .values("emoji")
             .annotate(total=Sum("count"))
-            .order_by("-total")[:10]
+            .order_by("-total")
         )
-        top_reactions_raw = list(top_reactions_qs)
-        total_reactions = sum(r["total"] for r in top_reactions_raw)
-        top_reactions = [{"emoji": emoji_present(r["emoji"]), "total": f"{r['total']:,}"} for r in top_reactions_raw]
+        reactions_raw = list(reactions_qs)
+        total_reactions = sum(r["total"] for r in reactions_raw)  # of every emoji, the ten shown or not
+        top_reactions = [{"emoji": emoji_present(r["emoji"]), "total": f"{r['total']:,}"} for r in reactions_raw[:10]]
         # Custom emoji packs the channel draws from in its own posts, over the same period-scoped
         # messages (webapp.emoji_usage); forwards carry their source's emoji and are left out.
         emoji_packs = [

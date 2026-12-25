@@ -46,7 +46,7 @@ import math
 from collections import defaultdict
 from typing import Any
 
-from django.db.models import BooleanField, ExpressionWrapper
+from django.db.models import BooleanField, ExpressionWrapper, Min
 from django.utils import timezone
 
 from network import periods as _periods
@@ -287,6 +287,16 @@ class _Records:
         for channel_id, day, _week, _fwd, _in in self.messages:
             if channel_id not in first_seen or day < first_seen[channel_id]:
                 first_seen[channel_id] = day
+        if start_date is not None:
+            # A channel that posted before the first day of the run is not new in it (as in stats.series).
+            first_seen |= {
+                channel_id: timezone.localdate(first)
+                for channel_id, first in Message.objects.alive()
+                .filter(channel_cutoff_q(environment_depth=environment_depth))
+                .filter(channel_id__in=list(first_seen), date__isnull=False)
+                .values_list("channel_id")
+                .annotate(first=Min("date"))
+            }
         self.first_week = {c: d - datetime.timedelta(days=d.weekday()) for c, d in first_seen.items()}
         # The weeks are those of the in-target channels: an environment channel posting years before the first
         # of them would open the series with weeks of zeros, each one a placebo date where nothing can change.

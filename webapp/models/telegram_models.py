@@ -276,6 +276,28 @@ class Channel(TelegramBaseModel):
         return sorted(labels, key=lambda label: (not label.group.is_primary, label.group.name))
 
     @property
+    def current_label_periods(self) -> "list[ChannelLabel]":
+        """The label periods (label and dates) that hold for the channel now, group by group.
+
+        A partition group gives the period behind its representative label; any other group,
+        where labels can overlap, every period active today, else its representative one. The
+        labels of a *container* group are held through those below them and have no period.
+        """
+        today = timezone.localdate()
+        by_group: dict[int, list[ChannelLabel]] = {}
+        for period in self.channel_labels.all():
+            if not period.label.group.is_container:
+                by_group.setdefault(period.label.group_id, []).append(period)
+        periods: list[ChannelLabel] = []
+        for rows in by_group.values():
+            active = [r for r in rows if (r.start is None or r.start <= today) and (r.end is None or r.end >= today)]
+            if active and not rows[0].label.group.is_partition:
+                periods.extend(active)
+            else:
+                periods.append(_representative_period(rows))
+        return periods
+
+    @property
     def current_affiliations(self) -> "list[Label]":
         """Every label affiliation identified for the channel now — held *and* inherited.
 

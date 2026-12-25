@@ -50,6 +50,7 @@ from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 
 
@@ -162,6 +163,14 @@ class ChannelViewSet(
     filter_backends = [OrderingFilter]
     ordering_fields = ["id", "title", "participants_count", "in_degree", "_created"]
     ordering = ["-id"]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        """Every write of this section, bulk ones included, can change what the home page's cards count."""
+        from webapp.cache import invalidate_home_summary_cache
+
+        if request.method not in SAFE_METHODS and response.status_code < 400:
+            invalidate_home_summary_cache()
+        return super().finalize_response(request, response, *args, **kwargs)
 
     def perform_update(self, serializer):
         """PATCH: a client sending ``scope_note_was`` (the note as it loaded it) gets the editor's guarantee — a

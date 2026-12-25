@@ -1,5 +1,16 @@
 # Changelog
 ## [0.34] - To be announced
+*A bug hunt in the Python code: the crawl's interruptions, and what some analyses counted.*
+
+### Fixes
+- **A crawl goes on after a failure that used to end it.** A flood wait, a dropped connection or one bad file no longer stops *Fix missing media*, and a dropped connection no longer stops *Retry unresolved references*: what is left is tried again on the next run. A flood wait on a custom emoji's file no longer reports a finished channel as skipped, and a channel wiped of many thousands of posts can have them all marked lost.
+- **The crawl stores what it should.** Refreshing a post that Telegram now hides behind a restriction notice keeps the reactions already stored. *Fetch replies* reaches every post whose replies were never fetched; some new posts never got theirs, so the first run may take longer. A linked chat found for the first time takes its channel's labels in every group, also when the primary group is a container: before, it could stay out of the target. The dates of a refresh are days in the installation's time zone, not in UTC.
+- **In target through any label group is in target.** The graph read it off the primary group alone: a channel in target through another group was dropped when it had no tie, and kept when it was silent in the analysed dates. A channel first met as environment and labelled in target later is no longer taken for an observed one outside its periods.
+- **The ban replay finds the channels that closed.** Once marked lost or private they were left out of the network they were to be removed from, unless the analysis included lost and private channels.
+- **Vacancies: an album is one shared origin.** The *Content continuity* score counted it once per picture, so one forwarded album looked like strong evidence of a successor. The links of the exported page go to Telegram, no longer to pages of the installation.
+- **Dominance: the p-value of rank consistency no longer depends on the channels' ids.** In a sparse network most random draws tie with the data, and rounding decided which ones counted. Ties now always count, so the p-values of the hierarchy tests can differ from an earlier export's.
+- **Other analyses.** With a start date, *Event impact* no longer counts older channels as new. The dyadic regression says that a network of three channels is too small, where it stopped the analysis. The ban-wave tables show a community's number, not an internal name, for the methods that take parameters. `summary.json` records the edge weighting and the channel types also when they were left at their defaults.
+- **Two figures of the web interface.** The home page's cards follow a crawl, a change of labels or a purge at once, not up to an hour later, and a channel's total of reactions counts every emoji, not the ten shown.
 
 ## [0.33] - 2026-12-24
 *Documentation for newcomers, checked against the code, the papers and the data. A second test for the co-linking pairs. The environment put to use: candidates for the target, and a control series for the events. A security review of the web interface and the exports.*

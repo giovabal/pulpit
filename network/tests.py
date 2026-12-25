@@ -7370,6 +7370,8 @@ class BanWaveLabelAnnotationTests(TestCase):
         return {
             "labelgroup2": {"groups": [(18, 10, "Germany", "#fff"), (9, 8, "UK", "#eee")]},
             "leiden_directed": {"groups": [("1", 13, "1-leiden_directed", "#ddd")]},
+            # A parameterised method: the key carries the parameters, the community's name the method alone.
+            "consensus_threshold_0_7": {"groups": [("3", 9, "3-consensus", "#ccc")]},
         }
 
     def test_labelgroup_rows_get_names_algorithmic_left_bare(self) -> None:
@@ -7379,6 +7381,7 @@ class BanWaveLabelAnnotationTests(TestCase):
             "ban_waves": {
                 "labelgroup2": [{"community": "18"}, {"community": "9"}],
                 "leiden_directed": [{"community": "1"}],
+                "consensus_threshold_0_7": [{"community": "3"}],
             }
         }
         _annotate_ban_wave_labels(payload, self._comm())
@@ -7386,6 +7389,7 @@ class BanWaveLabelAnnotationTests(TestCase):
         self.assertEqual([r.get("community_label") for r in lg], ["Germany", "UK"])
         # Algorithmic auto-name "<id>-<strategy>" is not applied.
         self.assertNotIn("community_label", payload["ban_waves"]["leiden_directed"][0])
+        self.assertNotIn("community_label", payload["ban_waves"]["consensus_threshold_0_7"][0])
 
     def test_tolerates_none_and_unknown_strategies(self) -> None:
         from network.management.commands.structural_analysis import _annotate_ban_wave_labels
@@ -8416,6 +8420,16 @@ class EnvironmentDepthGraphTests(TestCase):
         _, channel_dict, _, _ = build_graph(environment_depth=1)
         self.assertNotIn(str(lonely.pk), channel_dict)
 
+    def test_a_channel_in_target_in_another_period_is_a_dead_leaf_not_environment(self) -> None:
+        # E1, first reached as environment, is in target from 2024. In 2023 none of its posts are read, whatever
+        # the stamp says: its silence must not be taken for an observed one.
+        attribute(self.e1, self.label, start=datetime.date(2024, 1, 1))
+        window = {"start_date": datetime.date(2023, 1, 1), "end_date": datetime.date(2023, 12, 31)}
+        graph, channel_dict, _, _ = build_graph(environment_depth=1, draw_dead_leaves=True, **window)
+        self.assertIn(str(self.e1.pk), channel_dict)
+        self.assertEqual(graph.out_degree(str(self.e1.pk)), 0)
+        self.assertIn(str(self.e1.pk), graph.graph["dead_leaves"])
+
     def test_dead_leaf_reports_depth_one(self) -> None:
         leaf = make_channel(telegram_id=40, label=None, title="Leaf")
         Message.objects.create(telegram_id=500, channel=self.a, date=_at(2023, 7, 1), forwarded_from=leaf)
@@ -8426,6 +8440,88 @@ class EnvironmentDepthGraphTests(TestCase):
         self.assertEqual(channel_dict[str(self.e1.pk)]["data"]["environment_depth"], 1)
         # …and E2, cited only by E1, is not there at all.
         self.assertNotIn(str(self.e2.pk), channel_dict)
+
+
+class InTargetThroughAnotherGroupTests(TestCase):
+    """A channel in target through a group that is not the primary one is in target like any other."""
+
+    def setUp(self) -> None:
+        self.label = make_label("Org1", color="#FF0000")
+        self.a = make_channel(telegram_id=1, label=self.label, title="A")
+        self.b = make_channel(telegram_id=2, label=self.label, title="B")
+        self.other = make_channel(
+            telegram_id=3, label=make_label("Italy", group=label_group("Nation", is_primary=False)), title="Other"
+        )
+        Message.objects.create(telegram_id=100, channel=self.a, date=_at(2023, 3, 1), forwarded_from=self.b)
+        Message.objects.create(telegram_id=100, channel=self.b, date=_at(2023, 3, 1))
+
+    def test_it_stays_when_it_has_no_tie(self) -> None:
+        Message.objects.create(telegram_id=200, channel=self.other, date=_at(2023, 4, 1))
+        _, channel_dict, _, _ = build_graph()
+        self.assertIn(str(self.other.pk), channel_dict)
+        self.assertIsNone(channel_dict[str(self.other.pk)]["data"]["resolved_org_id"])
+
+    def test_it_is_left_out_when_silent_in_the_window(self) -> None:
+        # Silent in 2023 but cited in it: an in-target channel without a post in the window is not in its graph.
+        Message.objects.create(telegram_id=200, channel=self.other, date=_at(2022, 4, 1))
+        Message.objects.create(telegram_id=101, channel=self.a, date=_at(2023, 4, 1), forwarded_from=self.other)
+        window = {"start_date": datetime.date(2023, 1, 1), "end_date": datetime.date(2023, 12, 31)}
+        _, channel_dict, _, _ = build_graph(**window)
+        self.assertEqual(set(channel_dict), {str(self.a.pk), str(self.b.pk)})
+
+
+class BanReplayClosedChannelsTests(TestCase):
+    """The ban replay finds the channels that closed in the network before the wave, whatever their flag now."""
+
+    def _replay(self, *argv: str) -> list[dict]:
+        import io
+
+        from django.core.management.base import OutputWrapper
+
+        from network.management.commands.structural_analysis import Command
+
+        command = Command()
+        command.stdout = OutputWrapper(io.StringIO())
+        parser = command.create_parser("manage.py", "structural_analysis")
+        base = ["--robustness", "--robustness-replay", "--timeline-step", "year", "--robustness-runs", "3"]
+        opts = command._resolve_options(vars(parser.parse_args([*base, "--robustness-alpha", "0", *argv])))
+        return command._compute_ban_replay(opts)
+
+    def setUp(self) -> None:
+        from webapp.models import ChannelVacancy
+
+        label = make_label("Org")
+        self.channels = [make_channel(telegram_id=i, label=label, title=f"C{i}") for i in range(1, 9)]
+        number = 0
+        for year in (2020, 2021, 2022):
+            for i, channel in enumerate(self.channels):
+                if year == 2022 and i < 2:
+                    continue
+                for step in (1, 3):
+                    number += 1
+                    Message.objects.create(
+                        telegram_id=number,
+                        channel=channel,
+                        date=_at(year, 2, 1),
+                        forwarded_from=self.channels[(i + step) % 8],
+                    )
+        for channel in self.channels[:2]:
+            ChannelVacancy.objects.create(channel=channel, closure_date=datetime.date(2021, 6, 1))
+
+    def test_a_closed_channel_flagged_lost_or_private_is_still_removed(self) -> None:
+        expected = self._replay()
+        self.assertEqual([(row["label"], row["n_pre"], row["n_closed"]) for row in expected], [("2021", 8, 2)])
+        self.channels[0].is_lost = True
+        self.channels[0].save(update_fields=["is_lost"])
+        self.channels[1].is_private = True
+        self.channels[1].save(update_fields=["is_private"])
+        self.assertEqual(self._replay(), expected)
+
+    def test_other_lost_channels_still_follow_the_option(self) -> None:
+        self.channels[7].is_lost = True
+        self.channels[7].save(update_fields=["is_lost"])
+        self.assertEqual([row["n_pre"] for row in self._replay()], [7])
+        self.assertEqual([row["n_pre"] for row in self._replay("--include-lost")], [8])
 
 
 class EnvironmentCutoffQTests(TestCase):
@@ -8738,6 +8834,38 @@ class DominanceStatisticsTests(TestCase):
         self.assertAlmostEqual(_rank_agreement(up, -up), -1.0)
         self.assertIsNone(_rank_agreement(up, np.zeros(4)))  # one ranking tells no channel from another
         self.assertIsNone(_rank_agreement(up[:2], up[:2]))
+
+    def test_draws_tied_with_the_data_count_whatever_their_last_decimals(self) -> None:
+        from network.dominance import _p_value
+
+        observed = 0.1 + 0.2  # 0.30000000000000004
+        self.assertEqual(_p_value([0.3, 0.3, 0.1], observed, upper=True), 3 / 4)
+        self.assertEqual(_p_value([observed] * 3, 0.3, upper=False), 1.0)
+        self.assertEqual(_p_value([0.2999, 0.1, 0.1], observed, upper=True), 1 / 4)  # a real difference still counts
+        self.assertIsNone(_p_value([], observed, upper=True))
+
+    def test_consistency_p_does_not_depend_on_the_order_of_the_channels(self) -> None:
+        import random
+
+        from network.dominance import compute_dominance
+
+        # A tree of citations: whichever way a pair points, some ranking agrees with every pair, so each draw is
+        # as consistent as the data and p is 1. Read to the last decimal it went from 0.2 to 1 with the ids.
+        draw = random.Random(3)
+        links = [(i, draw.randrange(i), draw.randint(3, 11)) for i in range(1, 12)]
+        for names in range(4):
+            order = list(range(12))
+            random.Random(names).shuffle(order)
+            graph = nx.DiGraph()
+            graph.add_nodes_from(sorted(str(100 + k) for k in order))
+            for citing, cited, count in links:
+                graph.add_edge(str(100 + order[citing]), str(100 + order[cited]), weight=1.0, weight_forwards=count)
+            for node in graph:
+                cited = sum(d["weight_forwards"] for *_, d in graph.out_edges(node, data=True))
+                graph.nodes[node]["data"] = {"citing_messages": cited}
+            graph_data = {"nodes": [{"id": n, "label": n} for n in graph], "edges": []}
+            payload = compute_dominance(graph, graph_data, permutations=40)
+            self.assertEqual(payload["meta"]["hierarchy"]["consistency_p"], 1.0, names)
 
 
 class ComputeDominanceTests(TestCase):
@@ -10157,6 +10285,7 @@ class SummaryRecordsEveryOptionTests(TestCase):
         import json
         import tempfile
 
+        from django.conf import settings
         from django.core.management.base import OutputWrapper
 
         from network import exporter
@@ -10178,6 +10307,9 @@ class SummaryRecordsEveryOptionTests(TestCase):
         # Everything the command resolves is in the summary, bar what only shapes the pages or the run itself.
         left_out = set(resolved) - set(recorded)
         self.assertEqual(left_out - self.NOT_RECORDED, set(), sorted(left_out - self.NOT_RECORDED))
+        # A flag left out is recorded as the value the run used, not as nothing.
+        self.assertEqual(recorded["channel_types"], ",".join(settings.DEFAULT_CHANNEL_TYPES))
+        self.assertEqual(recorded["edge_weight_strategy"], settings.SA_EDGE_WEIGHT_STRATEGY or "PARTIAL_REFERENCES")
 
     #: Resolved options the summary does not carry: presentation, and what never changes a result.
     NOT_RECORDED = frozenset({"community_palette", "community_palette_reversed", "dead_leaves_color"})

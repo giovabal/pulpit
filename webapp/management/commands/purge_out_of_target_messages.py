@@ -57,6 +57,7 @@ from django.db.models.query import QuerySet
 
 from crawler import coverage
 from network.utils import channel_cutoff_q
+from webapp.cache import invalidate_home_summary_cache
 from webapp.management.commands.purge_orphan_media import (
     RECENT_FILE_GRACE_SECONDS,
     recently_modified,
@@ -312,6 +313,7 @@ def purge(*, dry_run: bool = False, grace_seconds: float = RECENT_FILE_GRACE_SEC
             _deleted, by_type = doomed.delete()
             deleted_by_type.update(by_type)
         trim_history_coverage(purged_channels)
+    invalidate_home_summary_cache()
     # Explicit labels: of the five media models only "MessageOtherMedia" contains
     # the substring "Media", so a substring match would omit the other four.
     media_labels = {

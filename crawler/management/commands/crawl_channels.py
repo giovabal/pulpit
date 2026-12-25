@@ -28,6 +28,7 @@ from crawler.reference_resolver import DEAD_PREFIX, ReferenceResolver, extract_t
 from network.utils import channel_cutoff_q, make_date_q
 from runner.control import PauseGate, sigterm_exits
 from runner.tmp_dir import crawl_download_dir
+from webapp.cache import invalidate_home_summary_cache
 from webapp.models import (
     Channel,
     ChannelLabel,
@@ -456,7 +457,8 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Fetch reply messages from linked discussion groups. "
-                "When combined with --get-new-messages, fetches replies for newly crawled posts; "
+                "When combined with --get-new-messages, fetches them for the posts whose replies were never "
+                "fetched: the new ones, and any an earlier run stored without them; "
                 "when combined with --refresh-messages-stats, fetches replies for already-stored posts."
             ),
         )
@@ -909,6 +911,7 @@ class Command(BaseCommand):
         *,
         min_telegram_id: int | None = None,
         max_telegram_id: int | None = None,
+        only_unfetched: bool = False,
     ) -> None:
         if not channel.linked_chat_id:
             return
@@ -917,6 +920,7 @@ class Command(BaseCommand):
                 channel,
                 min_telegram_id=min_telegram_id,
                 max_telegram_id=max_telegram_id,
+                only_unfetched=only_unfetched,
                 status_callback=lambda message, idx=index: printer.status(message, idx),
             )
 
@@ -1369,7 +1373,7 @@ class Command(BaseCommand):
                 if not isinstance(tg_messages, list):
                     tg_messages = [tg_messages]
 
-                for tid, tg_msg in zip(batch_tids, tg_messages, strict=False):
+                for position, (tid, tg_msg) in enumerate(zip(batch_tids, tg_messages, strict=False)):
                     if tg_msg is None or not hasattr(tg_msg, "peer_id"):
                         # No usable message at this id any more — auto-deleted by
                         # the channel's TTL, or a MessageEmpty stub. Tag album-
@@ -1382,16 +1386,37 @@ class Command(BaseCommand):
                             type_updates.setdefault("gone", []).append(gone_pk)
                         continue
                     msg_pk = pk_by_tid.get(tg_msg.id)
-                    if msg_pk in needs_pic:
-                        ch_saved_pic += fix_handler.download_message_picture(tg_msg)
-                    if msg_pk in needs_vid:
-                        ch_saved_vid += fix_handler.download_message_video(tg_msg)
-                    if msg_pk in needs_aud:
-                        ch_saved_aud += fix_handler.download_message_audio(tg_msg)
-                    if msg_pk in needs_sticker:
-                        ch_saved_sticker += fix_handler.download_message_sticker(tg_msg)
-                    if msg_pk in needs_other:
-                        ch_saved_other += fix_handler.download_message_other_media(tg_msg)
+                    try:
+                        if msg_pk in needs_pic:
+                            ch_saved_pic += fix_handler.download_message_picture(tg_msg)
+                        if msg_pk in needs_vid:
+                            ch_saved_vid += fix_handler.download_message_video(tg_msg)
+                        if msg_pk in needs_aud:
+                            ch_saved_aud += fix_handler.download_message_audio(tg_msg)
+                        if msg_pk in needs_sticker:
+                            ch_saved_sticker += fix_handler.download_message_sticker(tg_msg)
+                        if msg_pk in needs_other:
+                            ch_saved_other += fix_handler.download_message_other_media(tg_msg)
+                    except (errors.FloodError, ConnectionError) as exc:
+                        # Every other file of the batch would fail the same way: leave them to the next run.
+                        printer.newline()
+                        self.stdout.write(self.style.WARNING(f"Stopped downloading media for {channel}: {exc}"))
+                        skipped += len(batch_tids) - position
+                        if isinstance(exc, errors.FloodError) and not settings.IGNORE_FLOODWAIT:
+                            with waits.flood_wait():
+                                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                        break
+                    except Exception as exc:  # noqa: BLE001 - one file must not abort the run
+                        printer.newline()
+                        if _db_locked(exc):
+                            _recover_db_lock(self.stdout, self.style, action="saving missing media", channel=channel)
+                        else:
+                            self.stdout.write(
+                                self.style.WARNING(f"Error downloading media of message {tid} in {channel}: {exc}")
+                            )
+                            logger.exception("fix-missing-media download failed for %s, message %s", channel, tid)
+                        skipped += 1
+                        continue
                     processed += 1
                     ch_processed += 1
                     # Record the discovered media type so the album-sibling Q
@@ -1884,7 +1909,9 @@ class Command(BaseCommand):
             try:
                 self._handle(*args, **options)
             finally:
-                # However the run ends: a crawl mostly waits, and this says on what (crawler.waits).
+                # However the run ends: a home page opened meanwhile cached the cards of a crawl half done.
+                invalidate_home_summary_cache()
+                # A crawl mostly waits, and this says on what (crawler.waits).
                 line = waits.report(paused=self._pause.paused_seconds)
                 if line:
                     self.stdout.write(line)
@@ -1892,11 +1919,8 @@ class Command(BaseCommand):
     def _handle(self, *args: Any, **options: Any) -> None:
         from django.core.management.base import CommandError
 
-        # The home-page ecosystem summary is cached for an hour; drop it now so
-        # newly crawled data shows up on the next page hit rather than waiting
-        # for the TTL to expire.
-        from webapp.cache import invalidate_home_summary_cache
-
+        # The home-page ecosystem summary is cached for an hour; drop it now so newly crawled
+        # data shows up on the next page hit, and once more when the run ends (handle).
         invalidate_home_summary_cache()
 
         opts = self._resolve_options(options)
@@ -2165,9 +2189,18 @@ class Command(BaseCommand):
                                         self._resolve_pending_forwards_for_channel(channel, crawler, index, printer)
                                     printer.ensure_newline()
                                     if fetch_replies:
-                                        new_min = pre_crawl_max_id + 1 if pre_crawl_max_id > 0 else None
+                                        # The posts never asked, not those above the newest one stored before:
+                                        # a walk also stores older posts (a label period moved earlier, a run
+                                        # that was interrupted). A refresh in the same run asks again for every
+                                        # post up to pre_crawl_max_id, so only the ones above it are left here.
+                                        new_min = pre_crawl_max_id + 1 if do_refresh and pre_crawl_max_id else None
                                         self._fetch_replies_for_channel(
-                                            channel, crawler, index, printer, min_telegram_id=new_min
+                                            channel,
+                                            crawler,
+                                            index,
+                                            printer,
+                                            min_telegram_id=new_min,
+                                            only_unfetched=True,
                                         )
                                 elif fix_holes:
                                     self._fix_holes_for_channel(channel, crawler, index, printer)
@@ -2261,9 +2294,23 @@ class Command(BaseCommand):
 
                                 self.stdout.write(f"\nRetrying {n_missing} unresolved message references", ending="")
                                 self.stdout.flush()
-                                crawler.get_missing_references(
-                                    status_callback=_ref_progress, force_retry=force_retry, channel_qs=channels
-                                )
+                                try:
+                                    crawler.get_missing_references(
+                                        status_callback=_ref_progress, force_retry=force_retry, channel_qs=channels
+                                    )
+                                except Exception as error:  # noqa: BLE001 - the passes after this one still run
+                                    self.stdout.write("", ending="\n")
+                                    self.stdout.write(
+                                        self.style.WARNING(
+                                            f"Stopped retrying message references: {error}. "
+                                            "The ones left are retried on the next run."
+                                        )
+                                    )
+                                    if _db_locked(error):
+                                        if not connection.in_atomic_block:
+                                            connection.close()
+                                    else:
+                                        logger.exception("retry-references failed")
                                 self.stdout.write("", ending="\n")
 
                         if fix_missing_media:

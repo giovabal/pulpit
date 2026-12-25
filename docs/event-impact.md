@@ -15,7 +15,7 @@ Weeks run Monday to Sunday in local calendar days (`TIME_ZONE`), the convention 
 | Messages posted | every message | log(1 + count) |
 | Forwards posted | messages with a forward header | log(1 + count) |
 | Active channels | channels posting that week | log(1 + count) |
-| New channels | channels posting their first in-scope message | log(1 + count) |
+| New channels | channels posting their first in-scope message; one that already posted before `--startdate` is not new | log(1 + count) |
 | In-scope citations | forwards (and, with `--mentions`, `t.me/` links and @handles) between observed channels — the events the citation graph is built from, less the text and image copies (`--near-copy-edges`, `--image-copy-edges`), which the graph counts when they are on and these series do not | log(1 + count) |
 | Imported share | forwards whose source is outside the scope, among the forwards of another channel's posts (a channel re-posting itself counts on neither side) | share |
 | Citation concentration | Herfindahl index of the week's citations over the cited channels (1 = every citation to one channel) | share |

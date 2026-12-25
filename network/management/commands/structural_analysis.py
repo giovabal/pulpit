@@ -487,19 +487,22 @@ def _annotate_ban_wave_labels(rob_payload: "dict | None", communities_data: dict
     ``LABELGROUP`` partition that id is a label pk, so the HTML/XLSX tables would
     otherwise show a bare number. This looks the name up in *communities_data*
     (``{strategy_key: {"groups": [(cid, count, name, colour), …]}}``) and writes
-    it onto the row in place. Algorithmic strategies auto-name their communities
-    ``"<id>-<strategy_key>"``, which reads worse than the plain id, so those are
-    left unannotated (the renderers fall back to the id). Mutates *rob_payload*.
+    it onto the row in place. The communities of an algorithmic strategy are named
+    after their number (``"<id>-<strategy>"``), which reads worse than the number,
+    so those are left unannotated (the renderers fall back to the id). Mutates
+    *rob_payload*.
     """
     if not rob_payload:
         return
     ban_waves = rob_payload.get("ban_waves") or {}
     for strategy_key, rows in ban_waves.items():
+        if not community.is_metadata_strategy(strategy_key):
+            continue
         groups = (communities_data.get(strategy_key) or {}).get("groups") or []
         name_by_id: dict[str, str] = {}
         for cid, _count, name, _colour in groups:
             cid_s = str(cid)
-            if name and name != cid_s and name != f"{cid_s}-{strategy_key}":
+            if name and name != cid_s:
                 name_by_id[cid_s] = name
         for row in rows:
             label = name_by_id.get(row.get("community"))
@@ -741,6 +744,8 @@ class ResolvedOptions:
             "fa2_iterations": self.fa2_iterations,
             "draw_dead_leaves": self.draw_dead_leaves,
             "dead_leaves_color": self.dead_leaves_color,
+            "channel_types": ",".join(self.channel_types),
+            "edge_weight_strategy": self.edge_weight_strategy,
             "community_palette": self.community_palette,
             "community_palette_reversed": self.community_palette_reversed,
             "include_mentions": self.include_mentions,
@@ -2736,13 +2741,16 @@ class Command(BaseCommand):
 
         return measures_labels
 
-    def _build_period_graph(self, opts: ResolvedOptions, period: "periods.Period") -> "nx.DiGraph | None":
+    def _build_period_graph(
+        self, opts: ResolvedOptions, period: "periods.Period", keep_channels: "frozenset[int]" = frozenset()
+    ) -> "nx.DiGraph | None":
         """The graph of one timeline period, built with exactly the arguments the period export uses
         (``None`` when the period has no relationships), so temporal slices, replay graphs and period
-        exports always agree."""
+        exports always agree — but for *keep_channels*, the closed channels a replay graph keeps whatever
+        became of them since."""
         try:
             graph, _, _, _ = graph_builder.build_graph(
-                start_date=period.start, end_date=period.end, **opts.graph_arguments()
+                start_date=period.start, end_date=period.end, keep_channels=keep_channels, **opts.graph_arguments()
             )
         except ValueError:
             return None  # a period without relationships — no slice, matching the period loop's skip
@@ -2837,14 +2845,19 @@ class Command(BaseCommand):
         the analyst's :class:`ChannelVacancy` closures — bucketed into the period
         containing the closure date (``vacancy_analysis.vacancy_cases``: the recorded one, else the day after the
         channel's last stored message) — against them, the pre- and post-wave graphs
-        being the previous and next periods. Returns
+        being the previous and next periods. The closed channels stay in these graphs
+        although flagged lost or private since: without ``--include-lost`` /
+        ``--include-private`` the very channels of a wave would be missing from the
+        graph before it. Returns
         :func:`network.robustness.ban_replay_rows`' output (empty when no wave
         period has a usable pre-graph).
         """
         timeline = _timeline_periods(opts.timeline_step, opts.timeline_window, opts.start_date, opts.end_date)
+        cases = vacancy_analysis.vacancy_cases()
+        closed_channels = frozenset(case.channel.pk for case in cases)
         period_graphs: dict[str, nx.DiGraph] = {}
         for period in timeline:
-            period_graph = self._build_period_graph(opts, period)
+            period_graph = self._build_period_graph(opts, period, keep_channels=closed_channels)
             if period_graph is None:
                 continue
             if opts.robustness_alpha and 0 < opts.robustness_alpha < 1:
@@ -2856,7 +2869,7 @@ class Command(BaseCommand):
         # A vacancy recorded without a date closes the day after its last stored message, as in the vacancy
         # analysis; one that cannot be dated is no closure.
         closures_by_period: dict[str, set] = {}
-        for case in vacancy_analysis.vacancy_cases():
+        for case in cases:
             period = periods.period_of(timeline, case.closure_date) if case.closure_date else None
             if period is not None:
                 closures_by_period.setdefault(period.key, set()).add(str(case.channel.pk))

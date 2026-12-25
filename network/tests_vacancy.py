@@ -712,6 +712,75 @@ class ScoresOriginTests(TestCase):
         self.assertEqual(result[self.x.pk], {"score": None, "archive_forward_count": 0, "significance": None})
 
 
+class ScoresOriginAlbumTests(TestCase):
+    """An album is one origin of the Content continuity score, however many pictures it holds."""
+
+    BEFORE_START = datetime.datetime(2023, 1, 1, tzinfo=UTC)
+    CLOSURE = datetime.datetime(2024, 1, 1, tzinfo=UTC)
+    AFTER_END = datetime.datetime(2026, 1, 1, tzinfo=UTC)
+
+    def _scores(self, pictures: int) -> dict:
+        """The vacancy and the candidate share one post (or album) of a source, and one more each of its own."""
+        base = 1000 * pictures
+        org = make_label(name=f"Org {pictures}")
+        vacancy, candidate, witness = (
+            make_channel(telegram_id=base + i, label=org, title=f"C{base + i}") for i in range(3)
+        )
+        source = make_channel(telegram_id=base + 9, title=f"Source {pictures}")
+        numbers = {vacancy.pk: 0, candidate.pk: 0, witness.pk: 0}
+
+        def forward(channel, posts, when, album=None):
+            for post in posts:
+                numbers[channel.pk] += 1
+                Message.objects.create(
+                    telegram_id=numbers[channel.pk],
+                    channel=channel,
+                    grouped_id=album,
+                    date=when,
+                    forwarded_from=source,
+                    fwd_from_channel_post=post,
+                    fwd_from_date=datetime.datetime(2023, 4, 1, tzinfo=UTC),
+                )
+
+        before, after = datetime.datetime(2023, 5, 1, tzinfo=UTC), datetime.datetime(2024, 2, 1, tzinfo=UTC)
+        shared = range(100, 100 + pictures)
+        # Telegram numbers the album of each forwarding channel anew.
+        forward(vacancy, shared, before, album=71 if pictures > 1 else None)
+        forward(vacancy, [201], before)
+        forward(candidate, shared, after, album=72 if pictures > 1 else None)
+        forward(candidate, [301], after)
+        forward(witness, [401, 402, 403], after)
+        return _scores_origin(vacancy.pk, [candidate.pk], self.BEFORE_START, self.CLOSURE, self.AFTER_END)[candidate.pk]
+
+    def test_an_album_counts_as_one_shared_origin(self) -> None:
+        single = self._scores(1)
+        # One of the two origins on each side; one marked origin of the five in circulation, two draws: p = 2/5.
+        self.assertEqual(single["score"], 0.5)
+        self.assertAlmostEqual(single["significance"]["p"], 0.4)
+        Message.objects.all().delete()  # the forwards in circulation are the null's population
+        self.assertEqual(self._scores(10), single)
+
+    def test_an_album_the_vacancy_wrote_is_one_archive_forward(self) -> None:
+        org = make_label(name="Org")
+        vacancy = make_channel(telegram_id=1, label=org, title="Vacancy")
+        candidate = make_channel(telegram_id=2, label=org, title="Candidate")
+        written = datetime.datetime(2023, 6, 1, tzinfo=UTC)
+        for post in range(1, 6):
+            Message.objects.create(telegram_id=post, channel=vacancy, grouped_id=9, date=written)
+            # Forwarded one by one, the pictures are still those of the vacancy's one album.
+            Message.objects.create(
+                telegram_id=post,
+                channel=candidate,
+                date=datetime.datetime(2024, 2, post, tzinfo=UTC),
+                forwarded_from=vacancy,
+                fwd_from_channel_post=post,
+                fwd_from_date=written,
+            )
+        result = _scores_origin(vacancy.pk, [candidate.pk], self.BEFORE_START, self.CLOSURE, self.AFTER_END)
+        self.assertEqual(result[candidate.pk]["archive_forward_count"], 1)
+        self.assertEqual(result[candidate.pk]["score"], 1.0)
+
+
 class StylometryTests(TestCase):
     """The text side of the Writing style score (network.stylometry)."""
 
@@ -1120,6 +1189,9 @@ class VacancyOutOfTargetTests(SmallFixture, TestCase):
         # the second half was 0 and the score could not pass 0.5.
         self.assertAlmostEqual(candidate["scores"]["STRUCTURAL_EQUIV"], round(0.5 + 0.5 / 2**0.5, 3))
         self.assertIsNotNone(candidate["significance"]["sources"])
+        # An export is read away from the installation: its links go to Telegram, not to the site's own pages.
+        self.assertEqual(candidate["url"], self.cand.telegram_url)
+        self.assertEqual(payload["vacancies"][0]["url"], self.vacancy_ch.telegram_url)
         # The post it wrote is in its content universe, and the candidate forwards it.
         self.assertEqual(candidate["archive_forward_count"], 1)
         self.assertEqual(candidate["scores"]["ORIGIN_OVERLAP"], 1.0)

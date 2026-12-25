@@ -606,6 +606,26 @@ class MrqapTests(TestCase):
         self.assertTrue(result["skipped"])
         self.assertEqual(result["models"], [])
 
+    def test_three_channels_leave_no_degree_of_freedom(self) -> None:
+        # Six ordered pairs for five predictors and the intercept: nothing is left to estimate an error from.
+        graph = nx.DiGraph()
+        for n in ("1", "2", "3"):
+            graph.add_node(n, data={"group_partitions": {}})
+        graph.add_edge("1", "2", weight=1.0, weight_forwards=3.0)
+        graph.add_edge("2", "3", weight=1.0, weight_forwards=1.0)
+        graph.add_edge("3", "2", weight=1.0, weight_forwards=2.0)
+        graph_data = {
+            "nodes": [
+                {"id": "1", "messages_count": 10, "fans": 900},
+                {"id": "2", "messages_count": 45, "fans": 120},
+                {"id": "3", "messages_count": 160, "fans": 3000},
+            ],
+            "edges": [],
+        }
+        result = mrqap.compute_mrqap(graph, graph_data, permutations=10)
+        self.assertEqual(result["skipped"], "6 pairs of channels are too few for 5 predictors")
+        self.assertEqual(result["models"], [])
+
 
 class DyadicExportTests(TestCase):
     def setUp(self) -> None:

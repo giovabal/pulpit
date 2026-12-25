@@ -245,6 +245,10 @@ def compute_mrqap(
     n_dyads, n_pred = design.predictors.shape
     if n_pred == 0:
         return {"skipped": "every predictor is constant", "models": []}
+    if n_dyads <= n_pred + 1:
+        # Three channels give six pairs, no more than the intercept and five predictors take: nothing is left to
+        # estimate the error from.
+        return {"skipped": f"{n_dyads} pairs of channels are too few for {n_pred} predictors", "models": []}
     full = np.column_stack([np.ones(n_dyads), design.predictors])
     if np.linalg.matrix_rank(full) < full.shape[1]:
         return {"skipped": "the predictors are perfectly collinear", "models": []}

@@ -118,6 +118,36 @@ def coordination_measures_labels() -> list[tuple[str, str]]:
     return COORDINATION_MEASURES + _CONTEXT_MEASURES
 
 
+class AlbumOrigins:
+    """Origin posts, those of one album joined into one origin (:data:`ALBUM_RULE`).
+
+    A post is a tuple beginning with its channel. :meth:`carry` tells of each post a channel forwarded (or
+    published) in an album of its own; once every row is read, :meth:`origin_of` gives the post standing for the
+    album a post belongs to, itself when it is in none.
+    """
+
+    def __init__(self) -> None:
+        # Each post points to another post of its album, or to itself.
+        self._album_of: dict[tuple, tuple] = {}
+        # (carrying channel, its album, origin channel) -> the first origin post read of that album.
+        self._first: dict[tuple[int, int, int], tuple] = {}
+
+    def carry(self, channel_id: int, grouped_id: int | None, post: tuple) -> None:
+        if grouped_id is None:
+            return
+        first = self._first.setdefault((channel_id, grouped_id, post[0]), post)
+        self._album_of[self.origin_of(post)] = self.origin_of(first)
+
+    def origin_of(self, post: tuple) -> tuple:
+        album_of = self._album_of
+        root = post
+        while album_of.get(root, root) != root:
+            root = album_of[root]
+        while album_of.get(post, post) != root:
+            album_of[post], post = root, album_of[post]
+        return root
+
+
 @dataclass(frozen=True)
 class CoordinationResult:
     """Outcome of :func:`compute_coordination`.
@@ -208,28 +238,15 @@ def compute_coordination(
 
     # origin post -> {channel_id: earliest forward time}
     forwards_of_post: dict[tuple, dict[int, datetime.datetime]] = {}
-    # The posts of one album, joined (ALBUM_RULE): each post points to another post of its album, or to itself.
-    album_of: dict[tuple, tuple] = {}
-    # (forwarding channel, its album, origin channel) -> the first origin post read of that album.
-    album_first: dict[tuple[int, int, int], tuple] = {}
-
-    def origin_of(post: tuple) -> tuple:
-        """The post standing for ``post``'s album (itself when it is in none)."""
-        root = post
-        while album_of.get(root, root) != root:
-            root = album_of[root]
-        while album_of.get(post, post) != root:
-            album_of[post], post = root, album_of[post]
-        return root
+    origins = AlbumOrigins()
 
     for row in rows:
         field = next((f for f in ORIGIN_IDENTITY_FIELDS if row[f] is not None), None)
         if field is None:
             continue  # origin message unidentifiable
         post = (row["forwarded_from_id"], field, row[field])
-        if albums and row["grouped_id"] is not None:
-            first = album_first.setdefault((row["channel_id"], row["grouped_id"], row["forwarded_from_id"]), post)
-            album_of[origin_of(post)] = origin_of(first)
+        if albums:
+            origins.carry(row["channel_id"], row["grouped_id"], post)
         per_channel = forwards_of_post.setdefault(post, {})
         current = per_channel.get(row["channel_id"])
         if current is None or row["date"] < current:
@@ -238,7 +255,7 @@ def compute_coordination(
     # origin key -> {channel_id: earliest forward time}, an album's posts under one key.
     first_forward: dict[tuple, dict[int, datetime.datetime]] = {}
     for post, forwards in forwards_of_post.items():
-        per_channel = first_forward.setdefault(origin_of(post), {})
+        per_channel = first_forward.setdefault(origins.origin_of(post), {})
         for channel_id, moment in forwards.items():
             current = per_channel.get(channel_id)
             if current is None or moment < current:

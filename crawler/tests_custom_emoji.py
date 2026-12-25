@@ -337,6 +337,24 @@ class ResolveCustomEmojiTests(TestCase):
         self.assertTrue(pack.is_unavailable)
         self.assertEqual(pack.display_title, "Pack 900")
 
+    @override_settings(IGNORE_FLOODWAIT=True)
+    def test_a_file_that_cannot_be_downloaded_never_raises(self) -> None:
+        for error, resolved in (
+            (errors.FloodWaitError(request=None, capture=300), 1),  # the rest waits too
+            (errors.FloodPremiumWaitError(request=None, capture=300), 1),
+            (ConnectionError("dropped"), 2),
+        ):
+            with self.subTest(type(error).__name__):
+                CustomEmoji.objects.update(fetched_at=None)
+                custom_emoji._ATTEMPTED_THIS_RUN.clear()
+                handler = self._handler(download=True)
+                handler._download_media.side_effect = error
+
+                self.assertEqual(resolve_custom_emoji(self.api_client, handler), (resolved, 0))
+
+                fire = CustomEmoji.objects.get(telegram_id=77)
+                self.assertEqual((fire.alt, bool(fire.file)), ("🔥", False))  # resolved, its file still due
+
 
 class GroupEmojiPackTests(TestCase):
     """A boosted supergroup's own emoji pack (ChannelFull.emojiset) is recorded with the channel details."""

@@ -14,7 +14,7 @@ from django.conf import settings
 from django.db.models import Count, F, Max, Min, Q
 from django.utils import timezone
 
-from network.coordination import ORIGIN_IDENTITY_FIELDS
+from network.coordination import ORIGIN_IDENTITY_FIELDS, AlbumOrigins
 from network.near_copies import find_near_copies, original_text_q
 from network.parameters import FixedParameter
 from network.stylometry import STYLE_MIN_WORDS, normalise, style_similarities, word_count
@@ -181,7 +181,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=ORIGIN_IDENTITY_FIELDS,
         scope="vacancy",
         affects="ORIGIN_OVERLAP identifies a forward's origin message by its source channel plus the first of "
-        "these fields that is set (post id, else original timestamp), exactly as the coordination layer.",
+        "these fields that is set (post id, else original timestamp), exactly as the coordination layer; the "
+        "posts a channel forwarded, or the vacancy published, in one album are one origin, as there.",
         source="network/coordination.py: ORIGIN_IDENTITY_FIELDS",
     ),
 )
@@ -801,7 +802,10 @@ def _scores_origin(
     The structural scores measure role succession, which an unrelated opportunist can
     inherit; shared origin messages are identity-flavoured evidence (the ban-evasion
     account-linking tradition: Niverthi, Verma & Kumar 2022). Origin identity is the
-    coordination layer's (:func:`_origin_key`).
+    coordination layer's (:func:`_origin_key`), and so is its rule for albums
+    (:class:`network.coordination.AlbumOrigins`): Telegram stores a forwarded album as one
+    forward per picture, and counted one by one a single shared album of ten passed for ten
+    shared origins.
 
     Origins are temporally censored across the closure — content posted after it did
     not exist before it, so a naive before/after origin intersection is empty by
@@ -824,20 +828,28 @@ def _scores_origin(
     # post yields origin (vacancy, post) — authored pre-closure content, which belongs
     # to its universe either way. They are excluded on the candidate side below.)
     own_posts = _own_posts_q(vacancy_pk)
+    albums = AlbumOrigins()
+
+    def origin_post(channel_id: int, grouped_id: int | None, fwd_id: int, *identity: Any) -> tuple | None:
+        """The origin post a stored forward names, its album noted."""
+        post = _origin_key(fwd_id, *identity)
+        if post is not None:
+            albums.carry(channel_id, grouped_id, post)
+        return post
+
     universe: set[tuple] = set()
-    for fwd_id, *identity in (
+    for row in (
         Message.objects.alive()
         .filter(channel=vacancy_pk, forwarded_from__isnull=False, date__gte=before_start, date__lt=closure_dt)
         .filter(own_posts)
-        .values_list(*_ORIGIN_VALUES)
+        .values_list("channel_id", "grouped_id", *_ORIGIN_VALUES)
     ):
-        if (key := _origin_key(fwd_id, *identity)) is not None:
-            universe.add(key)
+        if (post := origin_post(*row)) is not None:
+            universe.add(post)
 
     # … plus the posts it authored: its own crawled originals in the before-window …
-    universe.update(
-        (vacancy_pk, tid)
-        for tid in Message.objects.alive()
+    for grouped_id, telegram_id in (
+        Message.objects.alive()
         .filter(
             channel=vacancy_pk,
             forwarded_from__isnull=True,
@@ -846,8 +858,10 @@ def _scores_origin(
             date__lt=closure_dt,
         )
         .filter(own_posts)
-        .values_list("telegram_id", flat=True)
-    )
+        .values_list("grouped_id", "telegram_id")
+    ):
+        albums.carry(vacancy_pk, grouped_id, (vacancy_pk, telegram_id))
+        universe.add((vacancy_pk, telegram_id))
 
     # … plus its posts as testified by others' forwards: Telegram attributes every
     # forward to the original author, so an in-target forward of the vacancy whose
@@ -855,7 +869,7 @@ def _scores_origin(
     # itself made before it) establishes that origin as the vacancy's pre-closure
     # content — including forwards made *after* the closure, because authorship, not
     # co-occurrence, is the claim (archive re-seeding testifies to it just as well).
-    for fwd_id, *identity in (
+    for row in (
         Message.objects.alive()
         .filter(
             channel__in=Channel.objects.in_target(),
@@ -865,10 +879,10 @@ def _scores_origin(
         )
         .filter(Q(fwd_from_date__lt=closure_dt) | Q(date__lt=closure_dt))
         .filter(channel_cutoff_q())
-        .values_list(*_ORIGIN_VALUES)
+        .values_list("channel_id", "grouped_id", *_ORIGIN_VALUES)
     ):
-        if (key := _origin_key(fwd_id, *identity)) is not None:
-            universe.add(key)
+        if (post := origin_post(*row)) is not None:
+            universe.add(post)
 
     # Each candidate's re-circulated old content: after-window forwards whose origin is
     # dated before the closure. ``fwd_from_date`` is required — an undatable origin
@@ -878,7 +892,7 @@ def _scores_origin(
     # forwards of the *vacancy's* posts are not self-forwards (the vacancy is never a
     # candidate), so the archive-forward count is unaffected.
     cand_origins: dict[int, set[tuple]] = defaultdict(set)
-    for ch_id, fwd_id, *identity in (
+    for row in (
         Message.objects.alive()
         .filter(
             channel__in=candidate_pks,
@@ -889,10 +903,10 @@ def _scores_origin(
         )
         .filter(channel_cutoff_q())
         .exclude(forwarded_from=F("channel"))
-        .values_list("channel_id", *_ORIGIN_VALUES)
+        .values_list("channel_id", "grouped_id", *_ORIGIN_VALUES)
     ):
-        if (key := _origin_key(fwd_id, *identity)) is not None:
-            cand_origins[ch_id].add(key)
+        if (post := origin_post(*row)) is not None:
+            cand_origins[row[0]].add(post)
 
     # Null calibration, same scheme as the amplifier/source tests: the pool a
     # candidate's old-content set is drawn from is every pre-closure-dated origin any
@@ -902,9 +916,9 @@ def _scores_origin(
     # Candidates circulating no old content are not tested (no data ≠ evidence of
     # independence), and an empty universe leaves nothing to test at all.
     origin_sig: dict[int, dict[str, float]] = {}
+    population: set[tuple] = set()
     if candidate_pks and universe:
-        population_keys: set[tuple] = set()
-        for fwd_id, *identity in (
+        for row in (
             Message.objects.alive()
             .filter(
                 channel__in=Channel.objects.in_target(),
@@ -915,16 +929,22 @@ def _scores_origin(
             )
             .filter(channel_cutoff_q())
             .exclude(forwarded_from=F("channel"))
-            .values_list(*_ORIGIN_VALUES)
+            .values_list("channel_id", "grouped_id", *_ORIGIN_VALUES)
         ):
-            if (key := _origin_key(fwd_id, *identity)) is not None:
-                population_keys.add(key)
-        marked = len(population_keys & universe)
+            if (post := origin_post(*row)) is not None:
+                population.add(post)
+
+    # Every forward is read: the posts of an album become one origin, the same on every side.
+    universe = {albums.origin_of(post) for post in universe}
+    cand_origins = {cid: {albums.origin_of(post) for post in posts} for cid, posts in cand_origins.items()}
+    if candidate_pks and universe:
+        population = {albums.origin_of(post) for post in population}
+        marked = len(population & universe)
         tested = [cid for cid in candidate_pks if cand_origins.get(cid)]
         origin_p = {
             cid: _hypergeom_sf(
                 len(universe & cand_origins[cid]),
-                len(population_keys),
+                len(population),
                 marked,
                 len(cand_origins[cid]),
             )
@@ -1168,7 +1188,7 @@ def _vacancy_record(case: VacancyCase, check: dict[str, Any]) -> dict[str, Any]:
     return {
         "pk": ch.pk,
         "title": ch.title,
-        "url": ch.get_absolute_url(),
+        "url": ch.telegram_url,
         "closure_date": case.closure_date.isoformat() if case.closure_date else None,
         "closure_source": case.closure_source,
         "lost_channel": case.lost_channel,
@@ -1258,7 +1278,7 @@ def _analyze_vacancy(
         rec: dict[str, Any] = {
             "pk": c.pk,
             "title": c.title,
-            "url": c.get_absolute_url(),
+            "url": c.telegram_url,
             "org_color": c.current_label.color if c.current_label else None,
             "amplifier_count": cand_meta[cid]["amplifier_count"],
             "last_forwarded": fmt_day_month_year(lf) if lf else None,

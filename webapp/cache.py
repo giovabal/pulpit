@@ -16,9 +16,13 @@ Home page ecosystem summary (two rows of cards):
     real corpus.
   * Cached under :data:`HOME_SUMMARY_CACHE_KEY` for
     :data:`HOME_SUMMARY_CACHE_TIMEOUT` seconds.
-  * Invalidated at the start of every ``crawl_channels`` run via
-    :func:`invalidate_home_summary_cache` so freshly fetched data shows up
-    on the next home-page hit.
+  * Invalidated via :func:`invalidate_home_summary_cache` by whatever changes
+    what it counts, so the cards agree with the charts below them, which are
+    not cached: a ``crawl_channels`` run when it starts and when it ends (a
+    page opened meanwhile caches the figures of a crawl half done),
+    ``purge_out_of_target_messages``, ``backfill_mentions``, a label or a label
+    period saved or deleted (signals, ``webapp.apps``), a channel edited or
+    labelled in Manage (bulk writes send no signal) and a commenter reviewed.
   * Aggregates do not honour per-channel in-target attribution periods: the
     period check would need a correlated subquery for every Message row, so home
     totals may diverge from the sum of per-channel detail-page totals when any
@@ -31,6 +35,7 @@ the same cache; an in-memory backend wouldn't survive the process boundary.
 """
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Count, F, Max, Min, Q, Sum
 
 from webapp.commenters import account_replies, audience_replies, excluded_sender_ids
@@ -269,3 +274,8 @@ def get_home_summary(voice=None) -> list[list[dict]]:
 def invalidate_home_summary_cache() -> None:
     """Drop the cached summary so the next render rebuilds from current data."""
     cache.delete(HOME_SUMMARY_CACHE_KEY)
+
+
+def labels_changed(**_kwargs: object) -> None:
+    """Signal receiver: drop the summary once the change to a label or a label period is committed."""
+    transaction.on_commit(invalidate_home_summary_cache)

@@ -254,9 +254,9 @@ def _filter_inactive_channels(
 ) -> tuple[list[int], QuerySet[Channel]]:
     """Remove in-target channels with no activity in the date range from channel_dict and graph in-place.
 
-    Dead-leaf nodes (out-of-target channels pulled in because an in-target channel
-    cited them — identified by ``resolved_org_id is None``) are exempt: they have no
-    in-target period, so the period-aware cutoff excludes all of their own messages
+    Dead-leaf nodes (channels out of target in the window, pulled in because an in-target channel
+    cited them — ``in_target_window`` is false) are exempt: they have no
+    in-target period in it, so the period-aware cutoff excludes all of their own messages
     and they would *always* be dropped here, before their incoming citation edges are
     even built. Their window relevance is whether they were cited *within* the window,
     which the degree-0 orphan sweep in ``build_graph`` decides once edges exist.
@@ -265,7 +265,7 @@ def _filter_inactive_channels(
     inactive = [
         cid
         for cid, cdata in channel_dict.items()
-        if cdata["channel"].pk not in active_ids and cdata["data"].get("resolved_org_id") is not None
+        if cdata["channel"].pk not in active_ids and cdata["channel"].in_target_window
     ]
     for cid in inactive:
         graph.remove_node(cid)
@@ -382,6 +382,7 @@ def build_graph(
     near_copy_shingle_size: int = NEAR_COPY_SHINGLE_SIZE,
     include_image_copies: bool = False,
     image_copy_distance: int = IMAGE_COPY_DISTANCE_DEFAULT,
+    keep_channels: frozenset[int] = frozenset(),
 ) -> tuple[nx.DiGraph, dict[str, dict[str, Any]], list[list[str | float]], QuerySet[Channel]]:
     """Build a directed NetworkX graph from channels in the DB.
 
@@ -411,6 +412,9 @@ def build_graph(
     analysis to the channels holding a label assigned under at least one of
     them; in-target channels outside the selection are excluded entirely — not
     even as dead leaves — so their citations and messages never enter the graph.
+
+    ``keep_channels`` (channel ids) are not left out for being lost or private now: the channels a
+    ban replay looks for in the network as it was before they closed.
 
     A *dead-leaf* node is an out-of-target channel that at least one in-target
     channel has forwarded from or mentioned (``t.me/`` link or @handle). Inclusion is
@@ -453,9 +457,9 @@ def build_graph(
         in_target_window=Exists(in_target_sub)
     )
     if not include_private:
-        channel_qs = channel_qs.exclude(is_private=True)
+        channel_qs = channel_qs.exclude(Q(is_private=True) & ~Q(pk__in=keep_channels))
     if not include_lost:
-        channel_qs = channel_qs.exclude(is_lost=True)
+        channel_qs = channel_qs.exclude(Q(is_lost=True) & ~Q(pk__in=keep_channels))
     channel_qs = channel_qs.prefetch_related(
         "channel_labels__label",
         Prefetch(
@@ -534,8 +538,10 @@ def build_graph(
                     resolved_label = resolved
         if channel.in_target_window:
             node_depth = 0
-        elif environment_depth and channel.environment_depth and channel.environment_depth <= environment_depth:
-            node_depth = channel.environment_depth
+        elif environment_depth and (level := channel.environment_level) and level <= environment_depth:
+            # The level, not the crawler's stamp: a channel ever in target is never environment, and outside its
+            # periods, where none of its posts are read, it is a dead leaf like any other.
+            node_depth = level
         else:
             node_depth = 1  # dead leaf: cited directly by a monitored channel
             dead_leaves.add(str(channel.pk))
@@ -712,24 +718,20 @@ def build_graph(
             weight_image_copies=edge[6],
         )
 
-    # Remove org-less nodes that ended up with no edges. Two ways they arise:
-    # dead leaves earned their slot via the all-time, window-blind
-    # ``Channel.in_degree`` but edge construction is period-aware
-    # (``channel_cutoff_q``), so a leaf cited solely outside those periods — or
-    # inside a restricted analysis window with no citations — keeps no edge; and an
-    # in-target channel whose open-start attribution matches any window can still
-    # resolve to no label when it was created after the window end
-    # (``resolve_window_label`` clamps the open start to the creation date).
-    # ``_filter_inactive_channels`` deliberately exempts org-less nodes on the
-    # promise that this sweep decides their fate, so it must run regardless of
-    # ``draw_dead_leaves`` — gating it on the flag left the second kind hanging as
-    # isolated grey ghosts precisely when dead leaves were *off*. In-target nodes
-    # (``resolved_org_id`` set) are kept even when isolated — they are subjects of
-    # the analysis.
+    # Remove the nodes out of target in the window that ended up with no edges. Dead leaves
+    # earned their slot via the all-time, window-blind ``Channel.in_degree`` but edge
+    # construction is period-aware (``channel_cutoff_q``), so a leaf cited solely outside
+    # those periods — or inside a restricted analysis window with no citations — keeps no
+    # edge; an environment channel can have none either. ``_filter_inactive_channels``
+    # exempts them on the promise that this sweep decides their fate, so it must run
+    # regardless of ``draw_dead_leaves``. In-target nodes are kept even when isolated — they
+    # are subjects of the analysis. What is in target is read off the periods of every label
+    # group (``in_target_window``), not off the primary group's label: a channel can be in
+    # target through another group alone.
     orphaned = [
         cid
         for cid in list(channel_dict)
-        if graph.degree(cid) == 0 and channel_dict[cid]["data"].get("resolved_org_id") is None
+        if graph.degree(cid) == 0 and not channel_dict[cid]["channel"].in_target_window
     ]
     for cid in orphaned:
         graph.remove_node(cid)

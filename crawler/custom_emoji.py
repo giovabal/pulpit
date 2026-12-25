@@ -166,7 +166,7 @@ def _pending_ids(download: bool, check_files: bool) -> list[int]:
     return sorted(ids - _ATTEMPTED_THIS_RUN)
 
 
-def _flood_wait(error: errors.FloodWaitError, what: str) -> None:
+def _flood_wait(error: errors.FloodError, what: str) -> None:
     logger.warning("Flood wait while %s; the rest is retried later: %s", what, error)
     if not settings.IGNORE_FLOODWAIT:
         with waits.flood_wait():
@@ -184,11 +184,12 @@ def _apply_document(emoji: CustomEmoji, document: Any, media_handler: Any, check
         emoji.is_free = bool(getattr(attribute, "free", False))
         emoji.text_color = bool(getattr(attribute, "text_color", False))
         emoji.pack = _pack_for(attribute)
-    downloaded = False
-    if media_handler is not None and media_handler.download_stickers and _needs_file(emoji, check_files):
-        downloaded = media_handler.download_custom_emoji(document, emoji)
-    emoji.save()
-    return downloaded
+    try:
+        if media_handler is not None and media_handler.download_stickers and _needs_file(emoji, check_files):
+            return bool(media_handler.download_custom_emoji(document, emoji))
+        return False
+    finally:
+        emoji.save()  # what Telegram said of it is kept when the download fails
 
 
 def _resolve_documents(
@@ -223,8 +224,14 @@ def _resolve_documents(
                 emoji.is_unavailable = True
                 emoji.save(update_fields=["fetched_at", "is_unavailable", "_updated"])
                 continue
-            downloaded += _apply_document(emoji, document, media_handler, check_files)
             resolved += 1
+            try:
+                downloaded += _apply_document(emoji, document, media_handler, check_files)
+            except errors.FloodError as error:
+                _flood_wait(error, "downloading custom emoji")
+                return resolved, downloaded, True
+            except (errors.RPCError, OSError) as error:  # OSError: a dropped connection too
+                logger.warning("Could not download custom emoji %s (%s); retrying next run", emoji.telegram_id, error)
     return resolved, downloaded, False
 
 

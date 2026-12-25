@@ -2,6 +2,7 @@ import datetime
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import batched
 from time import sleep
 from typing import Any
 
@@ -284,6 +285,8 @@ def _dated_before(telegram_message: Any, day: datetime.date) -> bool:
 
 
 _DAY = datetime.timedelta(days=1)
+#: Posts marked lost per query.
+LOST_BATCH_SIZE = 900
 
 
 def _day_start(day: datetime.date) -> datetime.datetime:
@@ -379,7 +382,7 @@ class ChannelCrawler:
                 except DatabaseError as exc:
                     logger.warning("Could not create linked channel %s: %s", linked_chat_id, exc)
                 else:
-                    self._inherit_parent_label(channel, linked_channel)
+                    self._inherit_parent_labels(channel, linked_channel)
         channel.available_min_id = getattr(full, "available_min_id", None) or None
         channel.slowmode_seconds = getattr(full, "slowmode_seconds", None) or None
         channel.admins_count = getattr(full, "admins_count", None) or None
@@ -427,62 +430,29 @@ class ChannelCrawler:
         history.record_channel_state(channel)
 
     @staticmethod
-    def _representative_channel_label(channel: Channel) -> "ChannelLabel | None":
-        """The primary-group ``ChannelLabel`` row representing ``channel`` now (label + bounds).
-
-        Mirrors ``Channel.representative_label``'s period selection — period active
-        today wins, else most-recent-past, else earliest — but returns the whole
-        membership row so the caller can copy its label *and* its date bounds.
-        """
-        from webapp.models import LabelGroup
-
-        group = LabelGroup.objects.filter(is_primary=True).first()
-        if group is None:
-            return None
-        today = timezone.localdate()
-        rows = [cl for cl in channel.channel_labels.all() if cl.label.group_id == group.pk]
-        if not rows:
-            return None
-        active = [r for r in rows if (r.start is None or r.start <= today) and (r.end is None or r.end >= today)]
-        if active:
-            return max(active, key=lambda r: r.start or datetime.date.min)
-        past = [r for r in rows if r.end is not None and r.end < today]
-        if past:
-            return max(past, key=lambda r: (r.end, r.start or datetime.date.min))
-        return min(rows, key=lambda r: r.start or datetime.date.min)
-
-    @classmethod
-    def _inherit_parent_label(cls, parent: Channel, linked_channel: Channel) -> None:
-        """Copy ``parent``'s representative label onto its just-discovered linked chat.
+    def _inherit_parent_labels(parent: Channel, linked_channel: Channel) -> None:
+        """Copy ``parent``'s current label periods onto its just-discovered linked chat.
 
         A channel and its linked discussion group (or a group and its linked
         broadcast channel) belong to the same owner, so the new row starts with
-        the parent's current label over the same period instead of unlabelled.
+        the parent's current labels over the same periods instead of unlabelled:
+        those of every group (``Channel.current_label_periods``), the primary one
+        being possibly a container, whose labels no channel holds.
         Runs only on first discovery (the caller guards on the row not existing
         yet); afterwards the timeline is analyst-managed in the /manage/ channel
         editor, like any other channel. Note an in-target inherited label puts the
         linked chat into the crawl scope of subsequent runs whose --channel-types
         cover it.
         """
-        channel_label = cls._representative_channel_label(parent)
-        if channel_label is None:
-            return
-        try:
-            ChannelLabel.objects.create(
-                channel=linked_channel,
-                label=channel_label.label,
-                start=channel_label.start,
-                end=channel_label.end,
-            )
-        except DatabaseError as exc:
-            logger.warning("Could not copy the label to linked chat %s: %s", linked_channel, exc)
-        else:
-            logger.info(
-                "Linked chat %s inherited the label %s from %s",
-                linked_channel,
-                channel_label.label,
-                parent,
-            )
+        for period in parent.current_label_periods:
+            try:
+                ChannelLabel.objects.create(
+                    channel=linked_channel, label=period.label, start=period.start, end=period.end
+                )
+            except DatabaseError as exc:
+                logger.warning("Could not copy a label to linked chat %s: %s", linked_channel, exc)
+            else:
+                logger.info("Linked chat %s inherited the label %s from %s", linked_channel, period.label, parent)
 
     @staticmethod
     def _channel_evidence_exists(seed: int | str) -> bool:
@@ -1233,13 +1203,14 @@ class ChannelCrawler:
     ) -> int:
         """Re-fetch messages and update views/forwards/pinned in place.
 
-        Reactions are replaced with the current ones, and a message whose text is still the
+        Reactions are replaced with the current ones (kept where Telegram serves a restriction notice
+        in place of the post), and a message whose text is still the
         stored one gets its custom-emoji spans (back)filled — older crawls did not record them.
         A message served with another text than the last one known gets it recorded as a version
         (``crawler.history``; the stored text stays), and a message found missing is dated
         (``lost_at``, cleared if it comes back).
         ``limit`` restricts to the N most recent messages **within the date window**.
-        ``min_date`` / ``max_date`` define the inclusive date window; iteration stops
+        ``min_date`` / ``max_date`` define the inclusive date window, in local days; iteration stops
         as soon as a message older than ``min_date`` is found.
         ``max_telegram_id``, when set, excludes messages freshly stored in the same run.
         ``_updated`` is explicitly stamped because QuerySet.update() bypasses auto_now.
@@ -1252,18 +1223,8 @@ class ChannelCrawler:
         Channel.objects.filter(pk=channel.pk).update(is_lost=False, is_private=False)
         history.record_reachable(channel)
         now = timezone.now()
-        from_cutoff: datetime.datetime | None = (
-            datetime.datetime(min_date.year, min_date.month, min_date.day, tzinfo=datetime.timezone.utc)
-            if min_date is not None
-            else None
-        )
-        to_cutoff: datetime.datetime | None = (
-            datetime.datetime.combine(
-                max_date + datetime.timedelta(days=1), datetime.time.min, tzinfo=datetime.timezone.utc
-            )
-            if max_date is not None
-            else None
-        )
+        from_cutoff: datetime.datetime | None = _day_start(min_date) if min_date is not None else None
+        to_cutoff: datetime.datetime | None = _day_start(max_date + _DAY) if max_date is not None else None
         # Compute iter_max_id: the most restrictive upper bound across pre-crawl max and max_date.
         # Telethon's max_id is exclusive (fetches id < max_id), so add 1 to each candidate.
         id_bounds: list[int] = []
@@ -1377,12 +1338,15 @@ class ChannelCrawler:
                     Message.objects.filter(pk=msg_pk).update(**update_kwargs)
                     updated += 1
                     visited_ids.add(telegram_message.id)
-                    _save_reactions(msg_pk, telegram_message)
+                    text_now = telegram_message.message or ""
+                    message_reasons = channel_reasons | history.restriction_texts(telegram_message)
+                    # A notice standing in for the post comes without its reactions: they were not taken back.
+                    if not history.is_restriction_stub(text_now, message_reasons):
+                        _save_reactions(msg_pk, telegram_message)
                     _save_poll(msg_pk, telegram_message)
                     # Custom emoji spans are offsets into the text, so they are (back)filled only while
                     # Telegram still serves the text stored at first crawl — never from a stub. The link
                     # URLs follow the same rule: a ban stub carries no links, or the wrong ones.
-                    text_now = telegram_message.message or ""
                     if text_now == msg_row["message"]:
                         save_message_custom_emoji(msg_pk, telegram_message)
                         link_urls = _link_urls(telegram_message)
@@ -1397,7 +1361,7 @@ class ChannelCrawler:
                             stored_at=msg_row["_created"],
                             known_text=known_texts.get(msg_pk),
                             link_urls=_link_urls(telegram_message),
-                            reasons=channel_reasons | history.restriction_texts(telegram_message),
+                            reasons=message_reasons,
                         )
                         if change is not None:
                             text_changes.append(change)
@@ -1412,8 +1376,9 @@ class ChannelCrawler:
         newly_lost = 0
         if not limit_hit:
             missing_ids = db_ids_initial - visited_ids
-            if missing_ids:
-                newly_lost = Message.objects.filter(channel=channel, telegram_id__in=missing_ids, is_lost=False).update(
+            # In batches: a wiped channel can miss more posts than SQLite takes variables in one query.
+            for batch in batched(sorted(missing_ids), LOST_BATCH_SIZE):
+                newly_lost += Message.objects.filter(channel=channel, telegram_id__in=batch, is_lost=False).update(
                     is_lost=True, lost_at=now
                 )
         notes: list[str] = []
@@ -1545,11 +1510,13 @@ class ChannelCrawler:
         channel: Channel,
         min_telegram_id: int | None = None,
         max_telegram_id: int | None = None,
+        only_unfetched: bool = False,
         status_callback: Callable[[str], None] | None = None,
     ) -> int:
         """Fetch and upsert reply messages for posts in *channel* with replies > 0.
 
-        ``min_telegram_id`` / ``max_telegram_id`` restrict which parent messages are processed.
+        ``min_telegram_id`` / ``max_telegram_id`` restrict which parent messages are processed;
+        ``only_unfetched`` keeps to the posts whose replies were never fetched (``replies_fetched``).
         Replies live in the linked discussion group, but they are requested through the
         *broadcast channel* with the channel post id — Telegram resolves the linked thread
         server-side. (Message ids are per-peer: asking the linked group for
@@ -1577,6 +1544,8 @@ class ChannelCrawler:
             parent_qs = parent_qs.filter(telegram_id__gte=min_telegram_id)
         if max_telegram_id is not None:
             parent_qs = parent_qs.filter(telegram_id__lte=max_telegram_id)
+        if only_unfetched:
+            parent_qs = parent_qs.filter(replies_fetched=False)
         parent_messages = list(parent_qs.values_list("pk", "telegram_id"))
         if not parent_messages:
             return 0

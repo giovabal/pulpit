@@ -200,6 +200,24 @@ class ComputeEventImpactTests(TestCase):
         self.assertEqual(len(series), len(payload["weeks"]))
         self.assertEqual(header[0], "Week")
 
+    def test_a_channel_older_than_the_start_date_is_not_new(self) -> None:
+        # Three channels post from week 0, the fourth from week 40. Read from week 20 on, only the fourth is new:
+        # the others' first post inside the dates is not their first post.
+        for week in range(60):
+            for i, channel in enumerate(self.channels[:3]):
+                self._post(channel, week, 1, source=self.channels[(i + 1) % 3])
+        for week in range(40, 60):
+            self._post(self.channels[3], week, 1, source=self.channels[0])
+        start = (START + datetime.timedelta(weeks=20)).date()
+        graph, *_ = build_graph(start_date=start)
+        payload = compute_event_impact(graph, start_date=start)
+        new = dict(zip(payload["weeks"], payload["series"]["new_channels"], strict=True))
+        self.assertEqual(new.pop((START + datetime.timedelta(weeks=40)).date().isoformat()), 1)
+        self.assertEqual(set(new.values()), {0})
+        # With the whole history in the data the three are new in its first week.
+        graph, *_ = build_graph()
+        self.assertEqual(compute_event_impact(graph)["series"]["new_channels"][0], 3)
+
     def _environment(self, after: int, weeks: int = 120, break_week: int = 60, lead: int = 0) -> list:
         """Two environment channels the target cites, posting every week — ``lead`` weeks before the target's first
         message too — and ``after`` more messages a week from the break on."""

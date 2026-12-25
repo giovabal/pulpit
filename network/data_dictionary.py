@@ -1612,7 +1612,7 @@ COLUMNS: dict[str, str] = {
     "messages_posted": "Messages the observed channels posted that week.",
     "forwards_posted": "Forwards among those messages.",
     "active_channels": "Channels posting at least once that week.",
-    "new_channels_first_message": "Channels posting their first message that week.",
+    "new_channels_first_message": "Channels posting their first message that week; one that posted before the run's start date is not new.",
     "in_scope_citations": "Citations between observed channels that week.",
     "imported_share_forwards_from_outside_the_scope": "Share of that week's forwards whose source is outside the observed channels.",
     "citation_concentration_herfindahl": "Herfindahl concentration of that week's citations over the cited channels: 1 = all to one channel.",

@@ -153,6 +153,10 @@ def add_references(pairs: Iterable[tuple[int, int]]) -> None:
         through.objects.bulk_create(rows, ignore_conflicts=True, batch_size=1000)
 
 
+#: Seconds the lookups pause after a dropped connection, so that a run does not try each reference left on it.
+CONNECTION_PAUSE_SECONDS = 60
+
+
 class ReferenceResolver:
     def __init__(self, api_client: TelegramAPIClient) -> None:
         self.api_client = api_client
@@ -271,6 +275,16 @@ class ReferenceResolver:
                 f"{log_prefix} " if log_prefix else "",
                 reference,
                 wait_seconds,
+            )
+            return None, True
+        except (ConnectionError, TimeoutError) as error:
+            # The connection, not the reference: keep it, and the ones after it, for retry
+            self.reference_resolution_paused_until = timezone.now() + timedelta(seconds=CONNECTION_PAUSE_SECONDS)
+            logger.warning(
+                "Unable to resolve %sreference '%s', connection to Telegram lost (%s); skipping for now",
+                f"{log_prefix} " if log_prefix else "",
+                reference,
+                error,
             )
             return None, True
         except errors.RPCError as error:
