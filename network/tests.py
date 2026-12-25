@@ -8835,6 +8835,61 @@ class DominanceStatisticsTests(TestCase):
         self.assertIsNone(_rank_agreement(up, np.zeros(4)))  # one ranking tells no channel from another
         self.assertIsNone(_rank_agreement(up[:2], up[:2]))
 
+    def test_the_energy_is_the_ground_state_s_not_the_regularised_ranks(self) -> None:
+        from network.dominance import SPRINGRANK_ALPHA, springrank
+
+        rng = np.random.default_rng(4)
+        wins = rng.integers(0, 6, size=(9, 9)).astype(float)
+        np.fill_diagonal(wins, 0.0)
+        ranks, energy = springrank(wins)
+
+        def at(scores: np.ndarray) -> float:
+            diff = scores[:, None] - scores[None, :] - 1.0
+            return 0.5 * float((wins * diff * diff).sum()) / float(wins.sum())
+
+        # No ranking does better, the regularised one included, and a far weaker spring comes to the same energy.
+        self.assertLess(energy, at(ranks))
+        self.assertLess(energy, at(ranks + rng.normal(scale=0.05, size=9)))
+        self.assertAlmostEqual(energy, springrank(wins, alpha=SPRINGRANK_ALPHA * 1e-6)[1], places=12)
+        self.assertAlmostEqual(energy, at(springrank(wins, alpha=1e-9)[0]), places=9)
+
+    def test_every_orientation_of_a_network_without_a_cycle_has_one_energy(self) -> None:
+        import random
+
+        from network.dominance import _null_wins, springrank
+
+        # A tree: whichever way its pairs point, some ranking puts every pair one step apart as well as any
+        # other. With the spring to the origin in the energy, how deep the tree stood decided the test.
+        draw = random.Random(5)
+        n = 16
+        wins = np.zeros((n, n))
+        for child in range(1, n):
+            parent = draw.randrange(child)
+            wins[child, parent], wins[parent, child] = draw.randint(3, 11), draw.choice([0, 0, draw.randint(1, 4)])
+        iu = np.triu_indices(n, 1)
+        rng = np.random.default_rng(0)
+        energy = springrank(wins)[1]
+        for _ in range(20):
+            self.assertAlmostEqual(springrank(_null_wins(wins, iu, rng))[1], energy, places=12)
+
+    def test_a_star_or_a_tree_has_no_ranking_to_test(self) -> None:
+        from network.dominance import compute_dominance
+
+        star = {(f"s{i}", "hub"): 3 + i for i in range(15)}
+        relays = {(f"r{i}", "hub"): 9 + i for i in range(3)}
+        tree = relays | {(f"l{i}", f"r{i % 3}"): 4 + i for i in range(12)}
+        for edges in (star, tree):
+            graph = nx.DiGraph()
+            for (citing, cited), count in edges.items():
+                graph.add_edge(citing, cited, weight=1.0, weight_forwards=float(count))
+            for node in graph:
+                cited = sum(d["weight_forwards"] for *_, d in graph.out_edges(node, data=True))
+                graph.nodes[node]["data"] = {"citing_messages": cited}
+            graph_data = {"nodes": [{"id": n, "label": n} for n in graph], "edges": []}
+            hierarchy = compute_dominance(graph, graph_data, permutations=60)["meta"]["hierarchy"]
+            self.assertEqual((hierarchy["springrank_p"], hierarchy["consistency_p"]), (1.0, 1.0))
+            self.assertAlmostEqual(hierarchy["springrank_null_mean"], hierarchy["springrank_energy"], places=12)
+
     def test_draws_tied_with_the_data_count_whatever_their_last_decimals(self) -> None:
         from network.dominance import _p_value
 

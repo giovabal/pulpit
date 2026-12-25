@@ -1541,7 +1541,8 @@ COLUMNS: dict[str, str] = {
     "predictor": "The dyadic predictor the coefficient belongs to.",
     "coefficient": "OLS coefficient of the predictor, the other predictors held fixed.",
     "standardised_β": "Standardised coefficient β, in standard deviations of predictor and outcome: comparable across predictors.",
-    "t": "OLS t-statistic of the coefficient (its ordinary p-value is not valid for dyadic data: read the permutation p).",
+    "t": "OLS t-statistic of the coefficient (its ordinary p-value is not valid for dyadic data: read the permutation p). "
+    "Empty, with the p, when the model gives its outcome back exactly or the outcome does not vary.",
     "mean": "Mean of the dependent variable over the ordered pairs.",
     "intercept": "Intercept of the model: its prediction when every predictor is zero.",
     "actors": "Channels in the model: the observed channels holding a label in every label group used.",

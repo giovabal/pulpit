@@ -232,6 +232,9 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Chunk size for ``pk__in`` clauses over arbitrarily large id sets, kept under SQLite's
 # SQLITE_MAX_VARIABLE_NUMBER (999 on older builds).
 _PK_BATCH = 900
+# ``--fix-missing-media``: this many downloads failing one after the other are no longer one bad file (a full
+# disk, an account Telegram refuses): the files left are tried on the next run.
+_FIX_MEDIA_MAX_FAILURES_IN_A_ROW = 5
 
 # Path fragment identifying coroutines whose code lives inside the Telethon
 # package — used by the unraisable-hook filter to scope what it silences.
@@ -457,8 +460,8 @@ class Command(BaseCommand):
             default=None,
             help=(
                 "Fetch reply messages from linked discussion groups. "
-                "When combined with --get-new-messages, fetches them for the posts whose replies were never "
-                "fetched: the new ones, and any an earlier run stored without them; "
+                "When combined with --get-new-messages, fetches them for the posts never asked: the new ones, "
+                "and the older ones inside the channel's in-target periods (one request per post); "
                 "when combined with --refresh-messages-stats, fetches replies for already-stored posts."
             ),
         )
@@ -912,6 +915,7 @@ class Command(BaseCommand):
         min_telegram_id: int | None = None,
         max_telegram_id: int | None = None,
         only_unfetched: bool = False,
+        new_above: int | None = None,
     ) -> None:
         if not channel.linked_chat_id:
             return
@@ -921,6 +925,8 @@ class Command(BaseCommand):
                 min_telegram_id=min_telegram_id,
                 max_telegram_id=max_telegram_id,
                 only_unfetched=only_unfetched,
+                new_above=new_above,
+                checkpoint=self._pause.checkpoint,
                 status_callback=lambda message, idx=index: printer.status(message, idx),
             )
 
@@ -1254,6 +1260,9 @@ class Command(BaseCommand):
         saved_sticker = 0
         saved_other = 0
         _BATCH = 100
+        # Why the pass ended before its last file, when it did: every file left would fail the same way.
+        stopped = ""
+        failures_in_a_row = 0
         # Pre-fetch every channel we'll iterate so the per-channel loop body
         # doesn't fire one ``Channel.objects.get(pk=…)`` query each turn.
         channels_by_pk: dict[int, Channel] = {c.pk: c for c in Channel.objects.filter(pk__in=channel_to_msgs.keys())}
@@ -1270,6 +1279,8 @@ class Command(BaseCommand):
             updates.clear()
 
         for ch_idx, (channel_pk, msg_list) in enumerate(channel_to_msgs.items(), start=1):
+            if stopped:
+                break
             self._pause.checkpoint()
             channel = channels_by_pk[channel_pk]
             channel_label = f"[id={channel.id}] {channel}"
@@ -1343,6 +1354,9 @@ class Command(BaseCommand):
                 )
                 skipped += n
                 continue
+            except ConnectionError as exc:
+                stopped = f"the connection to Telegram is gone ({exc})"
+                break
             except Exception as exc:
                 printer.newline()
                 self.stdout.write(self.style.WARNING(f"Could not get entity for {channel}: {exc}"))
@@ -1363,6 +1377,9 @@ class Command(BaseCommand):
                         with waits.flood_wait():
                             sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
                     continue
+                except ConnectionError as exc:
+                    stopped = f"the connection to Telegram is gone ({exc})"
+                    break
                 except Exception as exc:
                     printer.newline()
                     self.stdout.write(self.style.WARNING(f"Error fetching messages for {channel}: {exc}"))
@@ -1397,14 +1414,22 @@ class Command(BaseCommand):
                             ch_saved_sticker += fix_handler.download_message_sticker(tg_msg)
                         if msg_pk in needs_other:
                             ch_saved_other += fix_handler.download_message_other_media(tg_msg)
-                    except (errors.FloodError, ConnectionError) as exc:
-                        # Every other file of the batch would fail the same way: leave them to the next run.
+                    except errors.FloodError as exc:
+                        if settings.IGNORE_FLOODWAIT:
+                            # Until the wait is over Telethon refuses every download itself, without asking
+                            # Telegram: no file can be saved, in this channel or the next.
+                            stopped = f"Telegram asked to wait before more downloads ({exc})"
+                            break
+                        # The wait is slept out: the files left in the batch go to the next run, the next
+                        # batch is asked for.
                         printer.newline()
-                        self.stdout.write(self.style.WARNING(f"Stopped downloading media for {channel}: {exc}"))
+                        self.stdout.write(self.style.WARNING(f"Flood wait downloading media for {channel}: {exc}"))
                         skipped += len(batch_tids) - position
-                        if isinstance(exc, errors.FloodError) and not settings.IGNORE_FLOODWAIT:
-                            with waits.flood_wait():
-                                sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                        with waits.flood_wait():
+                            sleep(settings.TELEGRAM_FLOODWAIT_SLEEP_SECONDS)
+                        break
+                    except ConnectionError as exc:
+                        stopped = f"the connection to Telegram is gone ({exc})"
                         break
                     except Exception as exc:  # noqa: BLE001 - one file must not abort the run
                         printer.newline()
@@ -1416,7 +1441,12 @@ class Command(BaseCommand):
                             )
                             logger.exception("fix-missing-media download failed for %s, message %s", channel, tid)
                         skipped += 1
+                        failures_in_a_row += 1
+                        if failures_in_a_row >= _FIX_MEDIA_MAX_FAILURES_IN_A_ROW:
+                            stopped = f"{failures_in_a_row} downloads failed one after the other, the last with: {exc}"
+                            break
                         continue
+                    failures_in_a_row = 0
                     processed += 1
                     ch_processed += 1
                     # Record the discovered media type so the album-sibling Q
@@ -1436,6 +1466,8 @@ class Command(BaseCommand):
                     f"{channel_label} | processed {ch_processed}/{n}, saved {ch_saved} so far",
                     ch_idx,
                 )
+                if stopped:
+                    break
 
             # Persist queued media_type rewrites — types discovered on fetched
             # messages, plus the "gone" tag for ids Telegram returned as None —
@@ -1458,6 +1490,13 @@ class Command(BaseCommand):
             printer.ensure_newline()
 
         total_saved = saved_pic + saved_vid + saved_aud + saved_sticker + saved_other
+        if stopped:
+            skipped = n_messages - processed  # the channels not reached too
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Stopped downloading missing media: {stopped}. The files left are tried on the next run."
+                )
+            )
         self.stdout.write(
             f"Missing media: {processed} message(s) processed, {total_saved} file(s) saved "
             f"(pic={saved_pic} vid={saved_vid} aud={saved_aud} sticker={saved_sticker} "
@@ -2191,8 +2230,9 @@ class Command(BaseCommand):
                                     if fetch_replies:
                                         # The posts never asked, not those above the newest one stored before:
                                         # a walk also stores older posts (a label period moved earlier, a run
-                                        # that was interrupted). A refresh in the same run asks again for every
-                                        # post up to pre_crawl_max_id, so only the ones above it are left here.
+                                        # that was interrupted). Of the older ones, those a page reads: alive,
+                                        # inside the in-target periods. A refresh in the same run asks again for
+                                        # every post up to pre_crawl_max_id, so only the ones above it are left.
                                         new_min = pre_crawl_max_id + 1 if do_refresh and pre_crawl_max_id else None
                                         self._fetch_replies_for_channel(
                                             channel,
@@ -2201,6 +2241,7 @@ class Command(BaseCommand):
                                             printer,
                                             min_telegram_id=new_min,
                                             only_unfetched=True,
+                                            new_above=pre_crawl_max_id or 0,
                                         )
                                 elif fix_holes:
                                     self._fix_holes_for_channel(channel, crawler, index, printer)

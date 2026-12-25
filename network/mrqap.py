@@ -44,6 +44,8 @@ MRQAP_SEED = 42
 MRQAP_MAX_ACTORS = 3000
 #: A partition group enters as a predictor when it labels at least this share of the observed channels.
 MRQAP_MIN_GROUP_COVERAGE = 0.5
+#: A model leaving less than this share of its outcome's variance unexplained gives it back exactly.
+MRQAP_EXACT_FIT_TOLERANCE = 1e-12
 #: Permutations evaluated per vectorised batch.
 _PERMUTATION_BATCH = 50
 #: Dependent variables, in report order.
@@ -107,6 +109,15 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         scope="mrqap",
         affects="Above this many actors the regression is skipped (the dyad table grows with the square).",
         source=f"{_SOURCE}: MRQAP_MAX_ACTORS",
+    ),
+    FixedParameter(
+        name="MRQAP exact-fit tolerance",
+        value=MRQAP_EXACT_FIT_TOLERANCE,
+        scope="mrqap",
+        affects="A model whose unexplained share of the outcome's variance is below this (every tie mutual: the "
+        "tie is the reverse tie), like one whose outcome does not vary, reports its coefficients without t and "
+        "p: there is no error to test them against.",
+        source=f"{_SOURCE}: MRQAP_EXACT_FIT_TOLERANCE",
     ),
 )
 
@@ -298,6 +309,11 @@ def compute_mrqap(
     models = []
     for key, label in DEPENDENTS:
         beta, t, r2 = observed[key]
+        # No error, no test: an outcome that does not vary (every pair tied), or one the predictors give back
+        # exactly (every tie mutual: the tie is the reverse tie), leaves nothing to set a coefficient against.
+        # Its t is rounding noise, finite all the same, and the permutations exceeding it are as many as chance
+        # has it: zero coefficients read p = 1/(N + 1), the smallest there is.
+        testable = bool(np.isfinite(r2)) and 1.0 - r2 > MRQAP_EXACT_FIT_TOLERANCE
         coefficients = []
         for k in range(n_pred):
             std_beta = beta[k + 1] * x_sd[k] / y_sd[key] if y_sd[key] > 0 else float("nan")
@@ -307,12 +323,10 @@ def compute_mrqap(
                     "label": design.labels[k],
                     "coef": _r(beta[k + 1], 6),
                     "beta": _r(std_beta, 4),
-                    "t": _r(t[k + 1], 2),
-                    # No t, no test: a dependent variable that does not vary (no two actors tied) compares
-                    # nothing, and the count of permutations exceeding it would read as the smallest p.
+                    "t": _r(t[k + 1], 2) if testable else None,
                     "p": (
                         _r((exceed[key][k] + 1) / (permutations + 1), 4)
-                        if permutations and np.isfinite(t[k + 1])
+                        if permutations and testable and np.isfinite(t[k + 1])
                         else None
                     ),
                 }

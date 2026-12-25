@@ -28,15 +28,15 @@ For the whole range and for every period of the export's timeline large enough t
     python validation/block_models_read.py --like-export NAME          # two minutes on 22 processors
     python validation/block_models_read.py --like-export NAME --fits 60 --whole-range-only
 
-Read on a real corpus (384 channels with a tie, 7,799 ties; five yearly networks of 27 to 285 channels), 120 fits:
+Read on a real corpus (384 channels with a tie, 7,799 ties; five yearly networks of 23 to 285 channels), 120 fits:
 the nested SBM's 31 blocks held 20% of the ties inside against 51% for the 13 Leiden communities, 25 of them
 (96% of the channels) with twice the ties their degrees give or more, two mainly cited. In the yearly network
-of 86 channels 99 fits returned a single block, 8.9 nats above the best; the stability read 0.10 over all the
-fits and 0.63 over the 19 within reach, the two shortest partitions (4 and 3 blocks) 1.3 nats apart. Two sets
-of 30 fits agreed where the fits settle at 0.96 on the whole range (0.76 over all the channels) and at 0.93 in
-the network of 122 channels, where sets of 60 agreed at 0.97; in the network of 285, 0.92 and 0.946. In the
-network of 122 every fit of the assortative SBM returned 34 channels citing 88 others: 462 ties inside the two
-groups where their degrees give 686, 15.9 nats shorter than a single group. The assortative SBM's sets of 30
+of 77 channels 103 fits returned a single block, 5.4 nats above the best; the stability read 0.08 over all the
+fits and 0.59 over the 16 within reach, the two shortest partitions (both of 3 blocks) 0.04 nats apart. Two sets
+of 30 fits agreed where the fits settle at 0.96 on the whole range (0.76 over all the channels) and at 0.78 in
+the network of 77 channels, where sets of 60 agreed at 0.975; in the network of 285, 0.92 and 0.946. In the
+network of 109 every fit of the assortative SBM returned 34 channels citing 75 others: 459 ties inside the two
+groups where their degrees give 671, 11.0 nats shorter than a single group. The assortative SBM's sets of 30
 agreed at 1.00 on every network.
 
 It needs graph-tool. The figures are those of the network the script is run on. It builds the network and its

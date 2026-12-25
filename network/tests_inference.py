@@ -606,6 +606,40 @@ class MrqapTests(TestCase):
         self.assertTrue(result["skipped"])
         self.assertEqual(result["models"], [])
 
+    def _fitted(self, edges: list[tuple[int, int, float]], channels: int) -> dict:
+        rng = np.random.default_rng(6)
+        graph = nx.DiGraph()
+        for n in range(channels):
+            graph.add_node(str(n), data={"group_partitions": {}})
+        for citing, cited, count in edges:
+            graph.add_edge(str(citing), str(cited), weight=1.0, weight_forwards=count)
+        nodes = [
+            {"id": str(n), "messages_count": int(rng.integers(5, 400)), "fans": int(rng.integers(10, 9000))}
+            for n in range(channels)
+        ]
+        result = mrqap.compute_mrqap(graph, {"nodes": nodes, "edges": []}, permutations=200)
+        self.assertIsNone(result["skipped"])
+        return {model["dependent"]: model for model in result["models"]}
+
+    def test_an_outcome_fitted_exactly_is_not_tested(self) -> None:
+        # Every tie mutual and of one citation: the tie is the reverse tie, R² is 1 and no error is left. The
+        # other coefficients are 0, and each read p = 1/201, the smallest there is.
+        ties = [(0, 1), (2, 3), (4, 5), (0, 2), (1, 5)]
+        models = self._fitted([(a, b, 1.0) for pair in ties for a, b in (pair, pair[::-1])], channels=6)
+        for model in models.values():
+            self.assertEqual(model["r2"], 1.0)
+            self.assertEqual({(c["t"], c["p"]) for c in model["coefficients"]}, {(None, None)})
+        self.assertEqual(models["tie"]["coefficients"][0]["coef"], 1.0)  # the reverse tie, still reported
+
+    def test_an_outcome_that_does_not_vary_is_not_tested(self) -> None:
+        # Every pair tied: nothing varies in the tie model; the citations still do, and are tested.
+        rng = np.random.default_rng(7)
+        edges = [(a, b, float(rng.integers(1, 9))) for a in range(5) for b in range(5) if a != b]
+        models = self._fitted(edges, channels=5)
+        self.assertIsNone(models["tie"]["r2"])
+        self.assertEqual({(c["t"], c["p"]) for c in models["tie"]["coefficients"]}, {(None, None)})
+        self.assertTrue(all(c["p"] is not None for c in models["log_citations"]["coefficients"]))
+
     def test_three_channels_leave_no_degree_of_freedom(self) -> None:
         # Six ordered pairs for five predictors and the intercept: nothing is left to estimate an error from.
         graph = nx.DiGraph()

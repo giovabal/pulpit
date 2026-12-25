@@ -73,6 +73,7 @@ from network.utils import GraphData, citation_count, int_id
 import networkx as nx
 import numpy as np
 from scipy import sparse
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
 from scipy.stats import hypergeom, spearmanr
 
@@ -185,7 +186,8 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         value=SPRINGRANK_ALPHA,
         scope="dominance",
         affects="Weak spring pulling every SpringRank score toward 0, which makes the linear system "
-        "positive-definite; it slightly shrinks the scores of weakly connected channels.",
+        "positive-definite; it slightly shrinks the scores of weakly connected channels. The SpringRank energy "
+        "is the ground state's, computed without it.",
         source=f"{_SOURCE}: SPRINGRANK_ALPHA",
         note="The regularised SpringRank form (De Bacco, Larremore & Moore 2018).",
     ),
@@ -355,7 +357,13 @@ def rank_consistency(wins: np.ndarray, scores: np.ndarray) -> float | None:
 def springrank(wins: np.ndarray, *, alpha: float = SPRINGRANK_ALPHA) -> tuple[np.ndarray, float]:
     """SpringRank (De Bacco, Larremore & Moore 2018): real-valued ranks minimising the spring energy
     ``½ Σ A_ij (s_i − s_j − 1)²`` with ``A = wins``, regularised by a weak spring ``α`` to the
-    origin. Returns ``(ranks, energy per interaction)``; higher rank = more dominant."""
+    origin. Returns ``(ranks, energy per interaction)``; higher rank = more dominant.
+
+    The energy is the ground state's: the lowest any ranking reaches, the spring to the origin left out (the
+    statistic De Bacco et al. test). Read at the regularised ranks it also carried what that spring moved them
+    by, which depends on which way the pairs point: on a network without a cycle, where every orientation is
+    ranked equally well, that alone decided the test (a two-level tree read p = 0.01).
+    """
     n = wins.shape[0]
     total = float(wins.sum())
     if n == 0 or total <= 0:
@@ -363,9 +371,17 @@ def springrank(wins: np.ndarray, *, alpha: float = SPRINGRANK_ALPHA) -> tuple[np
     a_mat = sparse.csr_matrix(wins)
     d_out = np.asarray(a_mat.sum(axis=1)).ravel()
     d_in = np.asarray(a_mat.sum(axis=0)).ravel()
-    lap = sparse.diags(d_out + d_in + alpha) - (a_mat + a_mat.T)
-    s = np.asarray(spsolve(lap.tocsc(), d_out - d_in)).ravel()
-    diff = s[:, None] - s[None, :] - 1.0
+    pull = d_out - d_in
+    lap = (sparse.diags(d_out + d_in) - (a_mat + a_mat.T)).tocsc()
+    s = np.asarray(spsolve(lap + alpha * sparse.identity(n, format="csc"), pull)).ravel()
+    # Without the spring the ranks are set up to a shift of each connected group: one channel of each is held
+    # at 0, which leaves a system with one solution, and the energy reads differences only.
+    _, group = connected_components(a_mat + a_mat.T, directed=False)
+    free = np.setdiff1d(np.arange(n), np.unique(group, return_index=True)[1])
+    ground = np.zeros(n)
+    if free.size:
+        ground[free] = np.asarray(spsolve(lap[free][:, free], pull[free])).ravel()
+    diff = ground[:, None] - ground[None, :] - 1.0
     energy = 0.5 * float((wins * diff * diff).sum()) / total
     return s, energy
 

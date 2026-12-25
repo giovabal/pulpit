@@ -71,7 +71,7 @@ def _run_crawl(configure: Any, **options: Any) -> tuple[MagicMock, str]:
 
 @override_settings(IGNORE_FLOODWAIT=True)
 class FixMissingMediaFailedDownloadTests(TestCase):
-    """A download that fails costs its file, or its batch, never the run."""
+    """A download that fails costs its file; what would fail every file after it ends the pass, never the run."""
 
     def setUp(self) -> None:
         org = make_label("Org")
@@ -101,23 +101,60 @@ class FixMissingMediaFailedDownloadTests(TestCase):
             )
             return download.call_count, command.stdout.getvalue()
 
-    def test_a_flood_wait_or_a_lost_connection_leaves_the_batch_and_goes_on(self) -> None:
+    def test_a_flood_wait_or_a_lost_connection_ends_the_pass(self) -> None:
+        # Until a flood wait is over Telethon refuses every download itself, and a connection it gave up on
+        # stays down: no file after the failed one can be saved, in this channel or the next.
         for error in (
             errors.FloodWaitError(request=None, capture=300),
             errors.FloodPremiumWaitError(request=None, capture=300),
             ConnectionError("Connection to Telegram failed 5 time(s)"),
         ):
             with self.subTest(type(error).__name__):
+                self.api_client.client.get_messages.reset_mock()
                 asked, output = self._run(1, error, 1, 1, 1)
-                self.assertEqual(asked, 5)  # two of the first channel, the three of the second
-                self.assertIn("4 file(s) saved", output)
-                self.assertIn("2 skipped", output)
+                self.assertEqual(asked, 2)
+                self.assertEqual(self.api_client.client.get_messages.call_count, 1)  # the second channel is not asked
+                self.assertIn("Stopped downloading missing media:", output)
+                self.assertIn("1 file(s) saved", output)
+                self.assertIn("5 skipped", output)
+
+    @override_settings(IGNORE_FLOODWAIT=False, TELEGRAM_FLOODWAIT_SLEEP_SECONDS=900)
+    def test_a_flood_wait_slept_out_leaves_the_batch_and_goes_on(self) -> None:
+        with patch(f"{_GET_CMD}.sleep") as slept:
+            asked, output = self._run(1, errors.FloodWaitError(request=None, capture=300), 1, 1, 1)
+        slept.assert_called_once_with(900)
+        self.assertEqual(asked, 5)  # two of the first channel, the three of the second
+        self.assertIn("4 file(s) saved", output)
+        self.assertIn("2 skipped", output)
+        self.assertNotIn("Stopped downloading", output)
 
     def test_any_other_error_costs_one_file(self) -> None:
         asked, output = self._run(1, RuntimeError("odd file"), 1, 1, 1, 1)
         self.assertEqual(asked, 6)
         self.assertIn("5 file(s) saved", output)
         self.assertIn("1 skipped", output)
+
+    def test_the_same_error_file_after_file_ends_the_pass(self) -> None:
+        # A full disk fails every file: five in a row are enough to know, where each one was tried before.
+        asked, output = self._run(1, *[OSError(28, "No space left on device")] * 5)
+        self.assertEqual(asked, 6)
+        self.assertIn("Stopped downloading missing media: 5 downloads failed one after the other", output)
+        self.assertIn("1 file(s) saved", output)
+        self.assertIn("5 skipped", output)
+
+    def test_failures_between_files_that_download_do_not_add_up(self) -> None:
+        failed = RuntimeError("odd file")
+        asked, output = self._run(failed, failed, 1, failed, failed, failed)
+        self.assertEqual(asked, 6)
+        self.assertNotIn("Stopped downloading", output)
+        self.assertIn("1 file(s) saved", output)
+
+    def test_a_connection_gone_before_the_files_ends_the_pass(self) -> None:
+        self.api_client.client.get_messages.side_effect = ConnectionError("Cannot send requests while disconnected")
+        asked, output = self._run()
+        self.assertEqual((asked, self.api_client.client.get_messages.call_count), (0, 1))
+        self.assertIn("Stopped downloading missing media: the connection to Telegram is gone", output)
+        self.assertIn("6 skipped", output)
 
 
 class RetryReferencesInterruptedTests(TestCase):
@@ -136,6 +173,30 @@ class RetryReferencesInterruptedTests(TestCase):
         self.assertEqual(
             sorted(Message.objects.values_list("missing_references", flat=True)), ["first_one", "second_one"]
         )
+
+    def test_telegram_failing_every_try_is_not_a_name_nobody_holds(self) -> None:
+        # Telethon gives up on a request Telegram fails each time with a bare ValueError, the class it raises
+        # for a name nobody holds: read as that, an outage marked every handle it met as dead.
+        api_client = _make_api_client()
+        api_client.client.get_entity.side_effect = ValueError("Request was unsuccessful 6 time(s)")
+        for msg_id, handle in ((1, "first_one"), (2, "second_one")):
+            Message.objects.create(channel=self.channel, telegram_id=msg_id, missing_references=handle)
+        resolver = ReferenceResolver(api_client)
+
+        resolver.get_missing_references()
+
+        self.assertEqual(api_client.client.get_entity.call_count, 1)
+        self.assertEqual(
+            sorted(Message.objects.values_list("missing_references", flat=True)), ["first_one", "second_one"]
+        )
+        self.assertEqual(resolver._answers, {})
+
+    def test_a_name_nobody_holds_is_still_final(self) -> None:
+        api_client = _make_api_client()
+        api_client.client.get_entity.side_effect = ValueError('No user has "first_one" as username')
+        Message.objects.create(channel=self.channel, telegram_id=1, missing_references="first_one")
+        ReferenceResolver(api_client).get_missing_references()
+        self.assertEqual(Message.objects.get().missing_references, "!first_one")
 
     def test_a_failure_of_the_pass_does_not_stop_the_ones_after_it(self) -> None:
         def configure(crawler: MagicMock) -> None:
@@ -175,6 +236,46 @@ class RefreshMessageStatsTests(TestCase):
         self._refresh(_served(6, date, "real text", reactions=fewer))
         message.refresh_from_db()
         self.assertEqual((message.total_reactions, message.reactions.get().count), (38, 38))
+
+    def _reactions(self, count: int) -> Any:
+        return types.SimpleNamespace(
+            results=[types.SimpleNamespace(reaction=ReactionEmoji(emoticon="🔥"), count=count)]
+        )
+
+    def test_a_notice_that_comes_with_reactions_is_believed(self) -> None:
+        date = _utc(2024, 2, 1, 12)
+        message = Message.objects.create(channel=self.channel, telegram_id=6, date=date, message="real text")
+        MessageReaction.objects.create(message=message, emoji="🔥", count=40)
+        self._refresh(_served(6, date, TOS_NOTICE, reactions=self._reactions(55)))
+        self.assertEqual(message.reactions.get().count, 55)
+
+    def test_a_post_whose_own_text_reads_like_a_notice_is_refreshed_like_any_other(self) -> None:
+        # What Telegram stores for a media kind it does not serve, and any post that begins as its notices do.
+        date = _utc(2024, 2, 1, 12)
+        for msg_id, text in (
+            (6, "This message is not supported by your version"),
+            (7, "Unfortunately, this channel moves"),
+        ):
+            message = Message.objects.create(channel=self.channel, telegram_id=msg_id, date=date, message=text)
+            MessageReaction.objects.create(message=message, emoji="🔥", count=5)
+            self._refresh(_served(msg_id, date, text, reactions=self._reactions(50)))
+            self.assertEqual(message.reactions.get().count, 50)
+            self._refresh(_served(msg_id, date, text))
+            self.assertFalse(message.reactions.exists())
+
+    def test_a_notice_takes_back_neither_the_pin_nor_the_edit_date(self) -> None:
+        date, edited = _utc(2024, 2, 1, 12), _utc(2024, 2, 2, 9)
+        message = Message.objects.create(
+            channel=self.channel, telegram_id=6, date=date, message="real text", pinned=True, edit_date=edited, views=9
+        )
+        self._refresh(_served(6, date, TOS_NOTICE))
+        message.refresh_from_db()
+        self.assertEqual((message.pinned, message.edit_date, message.message), (True, edited, "real text"))
+        self.assertIsNotNone(message.stats_refreshed_at)
+        # The post itself, served again, is believed.
+        self._refresh(_served(6, date, "real text"))
+        message.refresh_from_db()
+        self.assertEqual((message.pinned, message.edit_date), (False, None))
 
     def test_the_date_window_is_made_of_local_days(self) -> None:
         with timezone.override(ZoneInfo("Europe/Rome")):
@@ -240,13 +341,59 @@ class RepliesNeverFetchedTests(TestCase):
     def setUp(self) -> None:
         self.channel = make_channel(telegram_id=1, label=make_label("Org"), linked_chat_id=5)
 
+    def _fetch(self, answers: Any = None, **options: Any) -> list[int]:
+        """The posts asked, in order; *answers* maps a post to the error Telegram answers it with."""
+        api_client = _make_api_client()
+
+        def answer(entity: Any, reply_to: int, **kwargs: Any) -> list:
+            if reply_to in (answers or {}):
+                raise answers[reply_to]
+            return []
+
+        api_client.client.iter_messages.side_effect = answer
+        ChannelCrawler(api_client, MagicMock(), MagicMock()).fetch_channel_replies(self.channel, **options)
+        return [call.kwargs["reply_to"] for call in api_client.client.iter_messages.call_args_list]
+
     def _asked(self, **options: Any) -> list[int]:
         for msg_id, fetched in ((1, False), (2, True), (3, False)):
             Message.objects.create(channel=self.channel, telegram_id=msg_id, replies=2, replies_fetched=fetched)
-        api_client = _make_api_client()
-        api_client.client.iter_messages.return_value = []
-        ChannelCrawler(api_client, MagicMock(), MagicMock()).fetch_channel_replies(self.channel, **options)
-        return sorted(call.kwargs["reply_to"] for call in api_client.client.iter_messages.call_args_list)
+        return sorted(self._fetch(**options))
+
+    def test_of_the_older_posts_only_those_a_page_reads(self) -> None:
+        # In target from 2024: the posts of 2022 and a deleted one are read by no page; a post stored in this
+        # run (above the newest one stored before it) is asked whatever its date, as it always was.
+        self.channel.channel_labels.update(start=datetime.date(2024, 1, 1))
+        posts = ((1, _utc(2022, 5, 1), False), (2, _utc(2024, 5, 1), False), (3, _utc(2024, 5, 2), True))
+        for msg_id, date, lost in (*posts, (9, _utc(2022, 6, 1), False)):
+            Message.objects.create(channel=self.channel, telegram_id=msg_id, date=date, replies=2, is_lost=lost)
+        self.assertEqual(self._fetch(only_unfetched=True, new_above=8), [9, 2])
+        self.assertEqual(self._fetch(only_unfetched=True, new_above=9), [])
+
+    def test_a_post_telegram_refuses_is_asked_once(self) -> None:
+        for msg_id in (1, 2, 3, 4):
+            Message.objects.create(channel=self.channel, telegram_id=msg_id, replies=2)
+        answers = {
+            3: errors.rpcerrorlist.ChannelPrivateError(request=None),
+            2: errors.RPCError(request=None, message="INTERNAL", code=500),
+        }
+        self.assertEqual(self._fetch(answers, only_unfetched=True), [4, 3, 2, 1])
+        # The refused one is not asked again; the one Telegram failed on is.
+        self.assertEqual(self._fetch(answers, only_unfetched=True), [2])
+        self.assertEqual(self._fetch(only_unfetched=False), [4, 3, 2, 1])  # a refresh asks for every post
+
+    def test_refusals_one_after_the_other_end_the_channel_s_pass(self) -> None:
+        for msg_id in range(1, 8):
+            Message.objects.create(channel=self.channel, telegram_id=msg_id, replies=2)
+        refused = dict.fromkeys(range(1, 8), errors.rpcerrorlist.ChannelPrivateError(request=None))
+        self.assertEqual(self._fetch(refused, only_unfetched=True), [7, 6, 5])
+        self.assertEqual(self._fetch(refused, only_unfetched=True), [4, 3, 2])
+
+    def test_a_pause_is_possible_between_two_posts(self) -> None:
+        for msg_id in (1, 2):
+            Message.objects.create(channel=self.channel, telegram_id=msg_id, replies=2)
+        checkpoint = MagicMock()
+        self._fetch(only_unfetched=True, checkpoint=checkpoint)
+        self.assertEqual(checkpoint.call_count, 2)
 
     def test_only_unfetched(self) -> None:
         self.assertEqual(self._asked(only_unfetched=True), [1, 3])
@@ -262,13 +409,19 @@ class RepliesNeverFetchedTests(TestCase):
         def bounds(**options: Any) -> list[tuple]:
             crawler, _ = _run_crawl(configure, fetch_replies=True, **options)
             return [
-                (call.kwargs["min_telegram_id"], call.kwargs["max_telegram_id"], call.kwargs["only_unfetched"])
+                (
+                    call.kwargs["min_telegram_id"],
+                    call.kwargs["max_telegram_id"],
+                    call.kwargs["only_unfetched"],
+                    call.kwargs["new_above"],
+                )
                 for call in crawler.fetch_channel_replies.call_args_list
             ]
 
-        self.assertEqual(bounds(get_new_messages=True), [(None, None, True)])
+        self.assertEqual(bounds(get_new_messages=True), [(None, None, True, 40)])
         # A refresh asks again for every post stored before the run: none is asked for twice.
         self.assertEqual(
-            bounds(get_new_messages=True, refresh_messages_stats=True), [(41, None, True), (None, 40, False)]
+            bounds(get_new_messages=True, refresh_messages_stats=True),
+            [(41, None, True, 40), (None, 40, False, None)],
         )
-        self.assertEqual(bounds(), [(None, None, False)])
+        self.assertEqual(bounds(), [(None, None, False, None)])

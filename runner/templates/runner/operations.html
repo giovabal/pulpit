@@ -179,7 +179,7 @@
                   <label class="ops-flag">
                     <input type="checkbox" name="fetch_replies" {% if ad.CRAWL_FETCH_REPLIES %}checked{% endif %}>Fetch replies
                     <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                       title="Fetch reply messages from linked discussion groups. When Get new messages is on, fetches replies for newly crawled posts. When Refresh message stats is on, fetches replies for already-stored posts."></i>
+                       title="Fetch reply messages from linked discussion groups. With Get new messages, those of every post never asked: the new ones, and the older ones inside the channel's in-target periods (one request each: a channel entering the target with years of stored posts takes hours). With Refresh message stats, those of the stored posts again."></i>
                   </label>
                   <label class="ops-flag">
                     <input type="checkbox" name="refresh_messages_stats" {% if ad.CRAWL_REFRESH_MESSAGES_STATS %}checked{% endif %}>Refresh message stats

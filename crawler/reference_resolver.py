@@ -157,6 +157,15 @@ def add_references(pairs: Iterable[tuple[int, int]]) -> None:
 CONNECTION_PAUSE_SECONDS = 60
 
 
+def _telegram_gave_no_answer(error: Exception) -> bool:
+    """Whether *error* is Telethon giving up on a request Telegram failed at every try (its internal errors).
+
+    Telethon raises it as a bare ``ValueError``, the class it also raises for a name nobody holds: read as
+    that, an outage marked every handle looked up during it as dead.
+    """
+    return isinstance(error, ValueError) and str(error).startswith("Request was unsuccessful")
+
+
 class ReferenceResolver:
     def __init__(self, api_client: TelegramAPIClient) -> None:
         self.api_client = api_client
@@ -264,7 +273,9 @@ class ReferenceResolver:
                 channel = self._user_account_channel(entity, handle)
             self._answers[reference] = channel
             return channel, False
-        except (ValueError, errors.rpcerrorlist.UsernameInvalidError):
+        except (ValueError, errors.rpcerrorlist.UsernameInvalidError) as error:
+            if _telegram_gave_no_answer(error):
+                return self._no_answer(reference, error, log_prefix)
             # Permanent: username does not exist or is invalid — no point retrying
             self._answers[reference] = None
             return None, False
@@ -278,15 +289,7 @@ class ReferenceResolver:
             )
             return None, True
         except (ConnectionError, TimeoutError) as error:
-            # The connection, not the reference: keep it, and the ones after it, for retry
-            self.reference_resolution_paused_until = timezone.now() + timedelta(seconds=CONNECTION_PAUSE_SECONDS)
-            logger.warning(
-                "Unable to resolve %sreference '%s', connection to Telegram lost (%s); skipping for now",
-                f"{log_prefix} " if log_prefix else "",
-                reference,
-                error,
-            )
-            return None, True
+            return self._no_answer(reference, error, log_prefix)
         except errors.RPCError as error:
             # Transient RPC error — keep for retry
             logger.warning(
@@ -296,6 +299,18 @@ class ReferenceResolver:
                 error,
             )
             return None, True
+
+    def _no_answer(self, reference: str, error: Exception, log_prefix: str) -> tuple[None, bool]:
+        """Telegram did not answer (the connection, its own errors): the reference, and the ones after it, are
+        kept for retry."""
+        self.reference_resolution_paused_until = timezone.now() + timedelta(seconds=CONNECTION_PAUSE_SECONDS)
+        logger.warning(
+            "Unable to resolve %sreference '%s', no answer from Telegram (%s); skipping for now",
+            f"{log_prefix} " if log_prefix else "",
+            reference,
+            error,
+        )
+        return None, True
 
     def resolve_message_references(self, message: Message, telegram_message: Any) -> list[str]:
         """Resolve all references in a message. Returns list of unresolved reference strings."""

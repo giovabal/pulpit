@@ -17,16 +17,16 @@ keep their community, and how the best partitions compare.
 
     python validation/temporal_starts.py --like-export NAME          # half an hour on 12 processors
 
-Read on a real corpus of seven yearly periods (740 channel-years), 100 fits. With the three starts and the
-re-linking the stability across the periods went from 0.65 to 0.83 at ω = 0.25, 0.49 to 0.84 at 0.5, 0.54 to 0.83
-at 1, 0.56 to 0.70 at 2 and 0.63 to 0.68 at 5; the fits came from the periods' own partitions at weak couplings
-(100, 98 and 95 of them) and divided between the starts at ω = 2 (18 / 32 / 50), where the eight best partitions
-were within 0.14% of one another in quality and agreed at 0.62 to 0.92. 59% of the channels kept their
-community from one year to the next at ω = 0.5, 84% at 2, 95% at 5. On 27 quarterly periods at ω = 0.5 the
-stability went from 0.50 to 0.74 across the periods and from 0.83 to 0.93 within them. A yearly detection took
+Read on a real corpus of seven yearly periods (707 channel-years), 100 fits. With the three starts and the
+re-linking the stability across the periods went from 0.54 to 0.92 at ω = 0.25, 0.49 to 0.91 at 0.5, 0.45 to 0.85
+at 1, 0.62 to 0.76 at 2 and 0.64 to 0.75 at 5; the fits came from the periods' own partitions at weak couplings
+(100, 100 and 98 of them) and divided between the starts at ω = 2 (24 / 57 / 19), where the eight best partitions
+were within 0.16% of one another in quality and agreed at 0.69 to 0.92. 58% of the channels kept their
+community from one year to the next at ω = 0.5, 86% at 2, 93% at 5. On 27 quarterly periods at ω = 0.5 the
+stability went from 0.50 to 0.84 across the periods and from 0.84 to 0.94 within them. A yearly detection took
 about five minutes against half a minute with the usual start alone, the quarterly one half an hour against
 five minutes. With twenty runs behind each computed start in place of ten (``--start-runs 20 --yearly-only
---couplings 0.5``) the stability across the periods read 0.87 where it reads 0.84.
+--couplings 0.5``) the stability across the periods read 0.94 where it reads 0.91.
 
 The figures are those of the network the script is run on. It builds the network of every period as an analysis
 would (reading the database) and writes nothing.

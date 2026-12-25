@@ -27,10 +27,10 @@ order by R on two of the four damage metrics, the largest shift in R was 0.05, n
 changed side, and random failure on the weak component read −16.0 and −10.6. With 5% of the channels removed
 the efficiency had lost 17% under random failure, 61% under betweenness, 76% under the adaptive collective
 influence; the earlier curve rose under every targeted attack, from 0.13 to 6.94 under betweenness (45%
-removed, two channels left in the group). The collective influence scores ran out after 17 to 23% of the
-channels were removed, the weak component then at 2 to 6% (21% in a network of 28 channels); the attack's
-critical share read 0.14, 0.32, 0.21, 0.19, 0.18, 0.13 on the whole range and five yearly networks, and 0.14,
-0.89, 0.43, 0.57, 0.44, 0.13 by id alone.
+removed, two channels left in the group). The collective influence scores ran out after 18 to 23% of the
+channels were removed, the weak component then at 2 to 7% (in a network of 24 channels at the first removal, the
+component then at 25%); the attack's critical share read 0.14, 0.21, 0.19, 0.19, 0.13 on the whole range and
+four yearly networks (the network of 24 channels has none), and 0.14, 0.52, 0.57, 0.47, 0.13 by id alone.
 
 The figures are those of the network the script is run on. It builds the network and its periods as an analysis
 would (reading the database), reads two earlier modules from the repository's history, and writes nothing.

@@ -30,8 +30,8 @@ allows −10.8, 0% and −2.0, 0%; mutual ties kept and heavier +4.0, 94% and 0.
 cited channels too +0.8, 14% and −0.4, 0%; a heavy tie answered as in the network +2.2, 48% and −0.4, 2%; as
 often as the rule allows +7.7, 100% and +0.4, 8%. Undirected Leiden and Louvain read −0.4 to +0.1 under the
 present graphs. With 53% of the ties moved the test flagged 14 graphs of 20, with 68% moved 7. The network
-itself: Q = 0.624 against 0.406 ± 0.005, z = 44.3 ± 3.1; by year, p = 0.68 with 12 channels, z = 2.0 with 28,
-then 5.9, 15.7, 18.4 and 42.5; with the 2,081 dead leaves drawn 0.617 against 0.466; with one kind of swap made
+itself: Q = 0.624 against 0.406 ± 0.005, z = 44.3 ± 3.1; by year, p = 0.70 with 10 channels, z = 1.7 with 24,
+then 5.4, 14.1, 19.5 and 42.5; with the 2,081 dead leaves drawn 0.617 against 0.466; with one kind of swap made
 before the other, random graphs at 0.407 and z = 46.6; with the weights only carried, 0.397 and z = 51.3.
 
 ``calibrate --checks modularity`` runs the present test on four of these kinds and gives a verdict. The figures

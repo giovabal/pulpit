@@ -23,6 +23,7 @@ from crawler.custom_emoji import (
 from crawler.hole_fixer import fix_message_holes
 from crawler.media_handler import MediaHandler, detect_media_type
 from crawler.reference_resolver import ReferenceResolver, message_references
+from network.utils import channel_period_date_q
 from webapp.models import (
     Channel,
     ChannelLabel,
@@ -69,6 +70,12 @@ def user_account_fields(user: Any) -> dict[str, bool]:
     status's entity, ``None`` when unknown): the USER bucket, not lost, and bot or person
     as Telegram says."""
     return {"is_user_account": True, "is_lost": False, "is_bot": getattr(user, "bot", None) is True}
+
+
+def _carries_reactions(telegram_message: Any) -> bool:
+    """Whether Telegram sent any reaction with *telegram_message*."""
+    results = getattr(getattr(telegram_message, "reactions", None), "results", None) or []
+    return any(getattr(result, "count", 0) for result in results)
 
 
 def _save_reactions(message_pk: int, telegram_message: Any) -> None:
@@ -287,6 +294,11 @@ def _dated_before(telegram_message: Any, day: datetime.date) -> bool:
 _DAY = datetime.timedelta(days=1)
 #: Posts marked lost per query.
 LOST_BATCH_SIZE = 900
+# ``fetch_channel_replies``: after this many posts refused one after the other, the channel's discussion is what
+# cannot be read, not the posts: the rest is left to the next run.
+REPLIES_MAX_FAILURES_IN_A_ROW = 3
+# What a notice standing in for a post's text says nothing of (``refresh_message_stats``): the stored values stay.
+NOTICE_SILENT_FIELDS = ("pinned", "edit_date", "factcheck")
 
 
 def _day_start(day: datetime.date) -> datetime.datetime:
@@ -1321,6 +1333,17 @@ class ChannelCrawler:
                         continue
                     if msg_row["replies_unavailable"]:
                         update_kwargs.pop("replies", None)
+                    text_now = telegram_message.message or ""
+                    message_reasons = channel_reasons | history.restriction_texts(telegram_message)
+                    # A notice standing in for the stored text says nothing of the post: what it leaves out
+                    # (the pin, the edit date, the fact-check, the reactions) was not taken back. A post whose
+                    # own text reads like a notice is not one: it is refreshed like any other.
+                    notice = text_now != (msg_row["message"] or "") and history.is_restriction_stub(
+                        text_now, message_reasons
+                    )
+                    if notice:
+                        for field in NOTICE_SILENT_FIELDS:
+                            update_kwargs.pop(field, None)
                     if msg_row["is_lost"]:
                         update_kwargs["is_lost"] = False
                         update_kwargs["lost_at"] = None
@@ -1338,10 +1361,7 @@ class ChannelCrawler:
                     Message.objects.filter(pk=msg_pk).update(**update_kwargs)
                     updated += 1
                     visited_ids.add(telegram_message.id)
-                    text_now = telegram_message.message or ""
-                    message_reasons = channel_reasons | history.restriction_texts(telegram_message)
-                    # A notice standing in for the post comes without its reactions: they were not taken back.
-                    if not history.is_restriction_stub(text_now, message_reasons):
+                    if not notice or _carries_reactions(telegram_message):
                         _save_reactions(msg_pk, telegram_message)
                     _save_poll(msg_pk, telegram_message)
                     # Custom emoji spans are offsets into the text, so they are (back)filled only while
@@ -1511,12 +1531,18 @@ class ChannelCrawler:
         min_telegram_id: int | None = None,
         max_telegram_id: int | None = None,
         only_unfetched: bool = False,
+        new_above: int | None = None,
         status_callback: Callable[[str], None] | None = None,
+        checkpoint: Callable[[], None] | None = None,
     ) -> int:
-        """Fetch and upsert reply messages for posts in *channel* with replies > 0.
+        """Fetch and upsert reply messages for posts in *channel* with replies > 0, the newest first.
 
         ``min_telegram_id`` / ``max_telegram_id`` restrict which parent messages are processed;
-        ``only_unfetched`` keeps to the posts whose replies were never fetched (``replies_fetched``).
+        ``only_unfetched`` keeps to the posts never asked (``replies_fetched``): those above ``new_above``
+        (the newest post stored before the run), whatever their date, and of the older ones those a page
+        reads, alive and inside the channel's in-target periods. A post Telegram refuses (a 4xx answer) counts
+        as asked, as a post without a thread does; a refresh asks again. ``REPLIES_MAX_FAILURES_IN_A_ROW``
+        refusals one after the other end the channel's pass. ``checkpoint`` runs before each post (a pause).
         Replies live in the linked discussion group, but they are requested through the
         *broadcast channel* with the channel post id — Telegram resolves the linked thread
         server-side. (Message ids are per-peer: asking the linked group for
@@ -1545,14 +1571,20 @@ class ChannelCrawler:
         if max_telegram_id is not None:
             parent_qs = parent_qs.filter(telegram_id__lte=max_telegram_id)
         if only_unfetched:
-            parent_qs = parent_qs.filter(replies_fetched=False)
-        parent_messages = list(parent_qs.values_list("pk", "telegram_id"))
+            readable = Q(is_lost=False) & channel_period_date_q(channel)
+            if new_above is not None:
+                readable |= Q(telegram_id__gt=new_above)
+            parent_qs = parent_qs.filter(replies_fetched=False).filter(readable)
+        parent_messages = list(parent_qs.order_by("-telegram_id").values_list("pk", "telegram_id"))
         if not parent_messages:
             return 0
 
         total_upserted = 0
         total_parents = len(parent_messages)
+        failures_in_a_row = 0
         for done, (msg_pk, msg_telegram_id) in enumerate(parent_messages, 1):
+            if checkpoint is not None:
+                checkpoint()
             if status_callback:
                 status_callback(
                     f"[id={channel.id}] {channel} | replies for post #{msg_telegram_id} ({done}/{total_parents})"
@@ -1605,10 +1637,9 @@ class ChannelCrawler:
                     )
                     total_upserted += len(to_upsert)
                 Message.objects.filter(pk=msg_pk).update(replies_fetched=True)
-            except errors.FloodWaitError:
+                failures_in_a_row = 0
+            except errors.FloodError:
                 raise
-            except errors.rpcerrorlist.ChannelPrivateError:
-                logger.warning("ChannelPrivateError fetching replies for post %s in %s", msg_telegram_id, channel)
             except (errors.rpcerrorlist.MessageIdInvalidError, errors.rpcerrorlist.MsgIdInvalidError) as exc:
                 logger.debug(
                     "MessageIdInvalid for post %s in %s [%s]; marking unavailable",
@@ -1617,8 +1648,20 @@ class ChannelCrawler:
                     type(exc).__name__,
                 )
                 Message.objects.filter(pk=msg_pk).update(replies_unavailable=True, replies_fetched=True)
+                failures_in_a_row = 0
             except errors.RPCError as exc:
                 logger.warning("Error fetching replies for post %s in %s: %s", msg_telegram_id, channel, exc)
+                if 400 <= (getattr(exc, "code", None) or 0) < 500:
+                    # Refused, not failed: asking again on every run would get the same answer.
+                    Message.objects.filter(pk=msg_pk).update(replies_fetched=True)
+                failures_in_a_row += 1
+                if failures_in_a_row >= REPLIES_MAX_FAILURES_IN_A_ROW:
+                    logger.warning(
+                        "%d posts of %s refused one after the other: its replies are left to the next run",
+                        failures_in_a_row,
+                        channel,
+                    )
+                    break
 
         return total_upserted
 
