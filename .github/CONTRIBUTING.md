@@ -2,6 +2,8 @@
 
 Bug reports, questions, corrections to the documentation and code are all welcome. This page says where each one goes and what a change must pass.
 
+Everyone who takes part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Where things go
 
 | You have | Go to |
