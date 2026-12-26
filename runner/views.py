@@ -210,6 +210,7 @@ class OperationsView(View):
             "SA_COORDINATION_3D": settings.SA_COORDINATION_3D,
             "SA_COORDINATION_WINDOW": settings.SA_COORDINATION_WINDOW,
             "SA_COORDINATION_MIN_EVENTS": settings.SA_COORDINATION_MIN_EVENTS,
+            "SA_COORDINATION_BACKBONE_ALPHA": settings.SA_COORDINATION_BACKBONE_ALPHA,
             # SA string params
             "SA_EDGE_WEIGHT_STRATEGY": settings.SA_EDGE_WEIGHT_STRATEGY,
             # SA near-copy edges (Edge weights fieldset)
@@ -989,6 +990,7 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
         ("bool_explicit", "coordination_3d", "--coordination-3d", "--no-coordination-3d"),
         ("value", "coordination_window", "--coordination-window"),
         ("value", "coordination_min_events", "--coordination-min-events"),
+        ("value", "coordination_backbone_alpha", "--coordination-backbone-alpha"),
     ],
     "compare_analysis": [
         ("positional", "project_dir"),
@@ -1137,6 +1139,7 @@ TASK_DEFAULT_SPECS: dict[str, list[tuple]] = {
         ("coordination_3d", "coordination.map_3d", "bool"),
         ("coordination_window", "coordination.window_seconds", "int"),
         ("coordination_min_events", "coordination.min_events", "int"),
+        ("coordination_backbone_alpha", "coordination.backbone_alpha", "float"),
     ],
 }
 

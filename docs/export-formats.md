@@ -64,7 +64,8 @@ exports/
       near_copies.csv, image_copies.csv  ← copy audit lists (with --near-copy-edges / --image-copy-edges)
     data_<period>/          ← the same for one period of a timeline: data_2024/, data_2024Q1/, data_2024-03/
     data_2/                 ← the compared analysis' data and its summary.json (compare_analysis)
-    data_coordination/      ← the coordination maps' data (data_coordination_<period>/ per period with ties)
+    data_coordination/      ← the coordination maps' data and ties.csv, the list of their ties
+                              (data_coordination_<period>/ per period with ties)
     media/channels/<username or id>/profile/  ← channel pictures the maps show
 ```
 
@@ -329,9 +330,9 @@ See [Dominance analysis](dominance.md) for the method, the null model and how to
 
 ## coordination.html / coordination3d.html — co-forwarding coordination maps
 
-Generated per toggle — `coordination.html` with `--coordination-2d`, `coordination3d.html` with `--coordination-3d` — when at least one channel pair survives the thresholds. **Both require an HTTP server** — they are the standard 2D/3D graph viewers re-pointed at `data_coordination/` (`channels.json`, `channel_position.json`, `channel_position_3d.json`, `communities.json`), which holds the coordination network: channels tied when they repeatedly forwarded the same origin message within `--coordination-window` seconds, with edge weight equal to the number of distinct co-forwarded origins and the coordination node measures (`coordination_strength`, `coordination_partners`, `coordination_ratio`) driving the *Nodes dimension* selector. Only channels with at least one retained tie appear. Node colours and community assignments match the main maps, so the two layers read side by side.
+Generated per toggle — `coordination.html` with `--coordination-2d`, `coordination3d.html` with `--coordination-3d` — when at least one channel pair survives the thresholds. **Both require an HTTP server** — they are the standard 2D/3D graph viewers re-pointed at `data_coordination/` (`channels.json`, `channel_position.json`, `channel_position_3d.json`, `communities.json`), which holds the coordination network: channels tied when they repeatedly forwarded the same origin message within `--coordination-window` seconds, with edge weight equal to the number of distinct co-forwarded origins and the coordination node measures (`coordination_strength`, `coordination_partners`, `coordination_ratio`) driving the *Nodes dimension* selector. Only channels with at least one retained tie appear. Node colours and community assignments match the main maps, so the two layers read side by side. Beside the four files, `data_coordination/ties.csv` lists the ties of the map, one row per pair of channels, with the origins they forwarded in step and what chance alone gives the tie (`expected_in_step`, `ratio`, `p`): see [Coordination analysis § What chance gives a tie](coordination-analysis.md#what-chance-gives-a-tie).
 
-With a timeline (`--timeline-step`), each period with surviving ties additionally gets a `data_coordination_<period>/` directory (same four files), and `data_coordination/timeline.json` lists those periods — the coordination pages then show the same period navigator as the main maps, with per-period layouts seeded from the full-range coordination layout for a stable orientation.
+With a timeline (`--timeline-step`), each period with surviving ties additionally gets a `data_coordination_<period>/` directory (the same four files and its own `ties.csv`), and `data_coordination/timeline.json` lists those periods — the coordination pages then show the same period navigator as the main maps, with per-period layouts seeded from the full-range coordination layout for a stable orientation.
 
 See [Coordination analysis](coordination-analysis.md) for the method and interpretation guardrails.
 

@@ -644,6 +644,8 @@ class ResolvedOptions:
     do_coordination_3d: bool = False
     coordination_window: int = 300
     coordination_min_events: int = 3
+    #: The disparity filter the coordination ties go through (0: none), the backbones' single-tie rule applying.
+    coordination_backbone_alpha: float = 0.0
 
     # Dominance analysis (SpringRank ranking, two-sided dependence per pair, hierarchy tests)
     do_dominance: bool = False
@@ -802,6 +804,7 @@ class ResolvedOptions:
             "coordination_3d": self.do_coordination_3d,
             "coordination_window": self.coordination_window,
             "coordination_min_events": self.coordination_min_events,
+            "coordination_backbone_alpha": self.coordination_backbone_alpha,
         }
 
 
@@ -1614,9 +1617,10 @@ class Command(BaseCommand):
             choices=list(robustness.SINGLE_TIES_RULES),
             default=None,
             help=(
-                "What the disparity-filter backbone (--robustness-alpha, --community-backbone-alpha) does with a "
-                "tie one of whose ends has no other tie in that direction — a channel that cites, or is cited by, "
-                "one channel only —, where the test has nothing to compare it with. 'keep' (default) keeps it "
+                "What the disparity-filter backbone (--robustness-alpha, --community-backbone-alpha, "
+                "--coordination-backbone-alpha) does with a tie one of whose ends has no other tie in that "
+                "direction — a channel that cites, or is cited by, one channel only, or one with a single "
+                "coordination tie —, where the test has nothing to compare it with. 'keep' (default) keeps it "
                 "whatever the other end says, so no channel is cut off; 'test' keeps it only if it passes the "
                 "test at its other end, the rule of Serrano, Boguñá & Vespignani (2009), which gives a smaller "
                 "backbone (much smaller on a sparse network). Default: [computation].backbone_single_ties."
@@ -1793,7 +1797,8 @@ class Command(BaseCommand):
                 "(coordination.html): channels are tied when they repeatedly forward the same "
                 "origin message within --coordination-window seconds, keeping pairs with at "
                 "least --coordination-min-events shared origins. Writes data_coordination/ "
-                "with its own force-directed layout. The coordination counterpart of --graph-2d."
+                "with its own force-directed layout and the list of the ties (ties.csv). The "
+                "coordination counterpart of --graph-2d."
             ),
         )
         parser.add_argument(
@@ -1827,8 +1832,23 @@ class Command(BaseCommand):
             metavar="N",
             help=(
                 "Minimum number of distinct origin messages a channel pair must have co-forwarded "
-                "inside the window before its coordination tie is kept. Repetition across different "
-                "origins is what separates coordination from coincidence on viral content. Default: 3."
+                "inside the window before its coordination tie is kept. A convention, like the window: "
+                "data_coordination/ties.csv gives, for each tie, the in-step origins chance alone "
+                "would give it. Default: 3."
+            ),
+        )
+        parser.add_argument(
+            "--coordination-backbone-alpha",
+            dest="coordination_backbone_alpha",
+            type=float,
+            default=None,
+            metavar="ALPHA",
+            help=(
+                "Keep, of the coordination ties that met the two thresholds, those of their "
+                "disparity-filter backbone at this α (Serrano et al. 2009): a tie stays when it carries "
+                "more of the in-step origins of either of its channels than an even spread over that "
+                "channel's ties would give. 0 = off; 0.05 is the usual choice when filtering. A channel "
+                "with one tie follows --backbone-single-ties. Default: 0."
             ),
         )
         parser.add_argument(
@@ -2953,6 +2973,7 @@ class Command(BaseCommand):
         do_coordination_3d: bool = False,
         coordination_window: int = 300,
         coordination_min_events: int = 3,
+        coordination_backbone_alpha: float = 0.0,
         coord_reference_positions: dict | None = None,
         coord_reference_positions_3d: dict | None = None,
         temporal_results: "dict[str, tuple] | None" = None,
@@ -3217,6 +3238,8 @@ class Command(BaseCommand):
                 window_seconds=coordination_window,
                 min_events=coordination_min_events,
                 environment_depth=options.get("environment_depth"),
+                backbone_alpha=coordination_backbone_alpha or None,
+                single_ties=options.get("backbone_single_ties") or robustness.SINGLE_TIES_DEFAULT,
             )
             if coord_result.edges:
                 co_graph = coordination.build_nx_graph(coord_result, graph)
@@ -3247,6 +3270,9 @@ class Command(BaseCommand):
                     root_target,
                     communities_data=communities_data,
                     dir_name=f"data_coordination_{period.key}",
+                )
+                exporter.write_coordination_ties_csv(
+                    coord_graph_data, coord_result, root_target, dir_name=f"data_coordination_{period.key}"
                 )
                 has_coordination = True
                 coordination_nodes = len(coord_graph_data["nodes"])
@@ -3506,6 +3532,12 @@ class Command(BaseCommand):
             raise CommandError("--coordination-window must be at least 1 second.")
         if coordination_min_events < 1:
             raise CommandError("--coordination-min-events must be at least 1.")
+        # As --community-backbone-alpha: 0 disables, α in (0, 1) filters, 1 would keep every tie.
+        coordination_backbone_alpha = _o("coordination_backbone_alpha", 0.0)
+        if not (0.0 <= coordination_backbone_alpha < 1.0):
+            raise CommandError(
+                f"--coordination-backbone-alpha must be 0 (off) or in (0, 1); got {coordination_backbone_alpha!r}."
+            )
 
         vertical = _o("vertical_layout", False)
         export_name = re.sub(r"[^\w\-]", "-", (options.get("name") or "").strip()).strip("-")
@@ -3647,6 +3679,7 @@ class Command(BaseCommand):
             do_coordination_3d=_o("coordination_3d", False),
             coordination_window=coordination_window,
             coordination_min_events=coordination_min_events,
+            coordination_backbone_alpha=coordination_backbone_alpha,
             export_name=export_name,
             jobs=self._resolve_jobs(options.get("jobs")),
             calibration_name=saved_calibration.name if saved_calibration else "",
@@ -4490,9 +4523,26 @@ class Command(BaseCommand):
                 window_seconds=opts.coordination_window,
                 min_events=opts.coordination_min_events,
                 environment_depth=opts.environment_depth,
+                backbone_alpha=opts.coordination_backbone_alpha or None,
+                single_ties=opts.backbone_single_ties,
             )
             self.stdout.write(f"{len(coord_result.edges)} ties among {len(coord_result.node_ids)} channels")
+            if coord_result.backbone_alpha:
+                if coord_result.backbone_skipped:
+                    self.stdout.write(
+                        self.style.WARNING(
+                            f"- disparity-filter backbone (α={coord_result.backbone_alpha:g}) skipped: every tie "
+                            "has the same weight, so the filter has nothing to compare; all ties kept"
+                        )
+                    )
+                else:
+                    self.stdout.write(
+                        f"- disparity-filter backbone (α={coord_result.backbone_alpha:g}): "
+                        f"{len(coord_result.edges)} of the {coord_result.thresholded} pairs that met the thresholds"
+                    )
             run_facts.coordination_ties = len(coord_result.edges)
+            run_facts.coordination_thresholded = coord_result.thresholded
+            run_facts.coordination_backbone_skipped = coord_result.backbone_skipped
             if coord_result.edges:
                 co_graph = coordination.build_nx_graph(coord_result, graph)
                 co_iterations = layout.resolve_iterations(opts.fa2_iterations, co_graph.number_of_nodes())
@@ -4528,6 +4578,7 @@ class Command(BaseCommand):
                     root_target,
                     communities_data=communities_data,
                 )
+                exporter.write_coordination_ties_csv(coord_graph_data, coord_result, root_target)
                 self.stdout.write("- data_coordination/ files")
                 exporter.write_coordination_pages(
                     root_target,
@@ -4551,10 +4602,13 @@ class Command(BaseCommand):
                 self.stdout.write(f"- {', '.join(written_pages)}")
                 coordination_written = True
             else:
+                loosen = "widen --coordination-window or lower --coordination-min-events"
+                if coord_result.thresholded:
+                    loosen = "raise --coordination-backbone-alpha, or set it to 0"
                 self.stdout.write(
                     self.style.WARNING(
-                        "- no coordinated pairs at these thresholds; coordination maps skipped "
-                        "(widen --coordination-window or lower --coordination-min-events to loosen them)"
+                        f"- no coordinated pairs at these thresholds; coordination maps skipped ({loosen} to "
+                        "loosen them)"
                     )
                 )
 
@@ -4610,6 +4664,7 @@ class Command(BaseCommand):
                     "do_coordination_3d": opts.do_coordination_3d,
                     "coordination_window": opts.coordination_window,
                     "coordination_min_events": opts.coordination_min_events,
+                    "coordination_backbone_alpha": opts.coordination_backbone_alpha,
                     "coord_reference_positions": coord_reference_positions,
                     "coord_reference_positions_3d": coord_reference_positions_3d,
                     "temporal_results": temporal_results,

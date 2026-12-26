@@ -174,6 +174,12 @@ FILES: tuple[tuple[str, str, str], ...] = (
         "The image copies counted as citations: one row per copying picture post and the earlier post showing "
         "the same image (each period folder holds its own list).",
     ),
+    (
+        "data_coordination/ties.csv",
+        CSV_GROUP,
+        "The ties of the coordination map: one row per pair of channels, with the origins they forwarded in step "
+        "and what chance gives the tie (each period folder holds its own list).",
+    ),
     ("dyads/actors.csv", CSV_GROUP, "Dyadic export: every channel of the network with its labels and covariates."),
     ("dyads/edgelist.csv", CSV_GROUP, "Dyadic export: every tie with its raw citation counts."),
     ("dyads/events.csv", CSV_GROUP, "Dyadic export: every citation counted on a tie, timestamped, in time order."),
@@ -202,11 +208,12 @@ FILES: tuple[tuple[str, str, str], ...] = (
         "The JSON the pages read (channels, positions, communities, each analysis' results), and the "
         "near-copy and image-copy audit lists when those options ran.",
     ),
-    ("data_coordination/", FOLDERS_GROUP, "The coordination maps' data."),
+    ("data_coordination/", FOLDERS_GROUP, "The coordination maps' data, and the list of their ties."),
     (
         "data_coordination_*/",
         FOLDERS_GROUP,
-        "The coordination maps' data for each timeline period with coordination ties, one folder per period",
+        "The coordination maps' data and the list of their ties for each timeline period with coordination ties, "
+        "one folder per period",
     ),
     ("data_2/", FOLDERS_GROUP, "The compared analysis' data."),
     (
@@ -525,6 +532,7 @@ TABLES: tuple[tuple[str, str, str], ...] = (
     ("audience_channel_commenters.csv", "", "audience_channel_commenters"),
     ("data/near_copies.csv", "", "near_copies"),
     ("data/image_copies.csv", "", "image_copies"),
+    ("data_coordination/ties.csv", "", "coordination_ties"),
     ("dyads/actors.csv", "", "dyads_actors"),
     ("dyads/edgelist.csv", "", "dyads_edgelist"),
     ("dyads/events.csv", "", "dyads_events"),
@@ -1303,6 +1311,28 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "than a copy of one post.",
         ),
         (r"self_copy", _SELF_COPY),
+    ),
+    "coordination_ties": (
+        (r"label_a", f"The primary-group label {_FIRST_OF_PAIR}."),
+        (r"label_b", f"The primary-group label {_SECOND_OF_PAIR}."),
+        (
+            r"in_step_origins",
+            "Origin messages the two channels both forwarded within the co-forwarding window of each other: the "
+            "weight of the tie on the map.",
+        ),
+        (r"shared_origins", "Origin messages the two channels both forwarded, in step or not."),
+        (
+            r"expected_in_step",
+            "In-step origins chance gives the pair over the origins it shares: within each origin the moments at "
+            "which it was forwarded stay, and it does not matter which channel forwarded at which of them. Who "
+            "forwarded what and each origin's own burst are held fixed; a channel's own speed is not.",
+        ),
+        (r"ratio", "In-step origins over the expected ones: at 1 or under, the tie has what chance gives it."),
+        (
+            r"p",
+            "Probability of at least as many in-step origins under that reading of chance (exact). One tie's own "
+            "figure: not corrected for the number of ties, and not the probability that the tie is a coincidence.",
+        ),
     ),
     "dyads_actors": (
         (r"id", "Pulpit's id of the channel: the id every file of the export uses."),

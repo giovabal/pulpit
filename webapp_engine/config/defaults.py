@@ -241,5 +241,8 @@ STRUCTURAL_DEFAULTS: dict = {
         "map_3d": False,
         "window_seconds": 300,
         "min_events": 3,
+        # Keep, of the pairs that met the two thresholds, the ties of their
+        # disparity-filter backbone at this α. 0 = off (every such pair is a tie).
+        "backbone_alpha": 0.0,
     },
 }

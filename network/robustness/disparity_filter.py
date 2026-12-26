@@ -86,12 +86,15 @@ def _uniform_tolerance_parameters(scope: str) -> tuple[FixedParameter, ...]:
     )
 
 
-#: The values fixed in this module (``PARAMETERS.md``).  The filter serves both the robustness
-#: backbone and the community-detection backbone, so each scope lists them; the threshold α is a run
-#: option (``--robustness-alpha`` / ``--community-backbone-alpha``), not listed here.
-FIXED_PARAMETERS: tuple[FixedParameter, ...] = _uniform_tolerance_parameters(
-    "robustness"
-) + _uniform_tolerance_parameters("community_backbone")
+#: The values fixed in this module (``PARAMETERS.md``).  The filter serves the robustness backbone,
+#: the community-detection backbone and the coordination backbone, so each scope lists them; the
+#: threshold α is a run option (``--robustness-alpha`` / ``--community-backbone-alpha`` /
+#: ``--coordination-backbone-alpha``), not listed here.
+FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
+    _uniform_tolerance_parameters("robustness")
+    + _uniform_tolerance_parameters("community_backbone")
+    + _uniform_tolerance_parameters("coordination_backbone")
+)
 
 
 def disparity_filter(

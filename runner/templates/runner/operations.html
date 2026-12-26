@@ -488,9 +488,16 @@
                 <div class="ops-param">
                   <label for="coordination_min_events">Min shared origins
                     <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                       title="A channel pair keeps its coordination tie only after co-forwarding at least this many distinct origin messages within the window. Repetition across different origins is what separates coordination from coincidence on viral content. Default: 3."></i>
+                       title="A channel pair keeps its coordination tie only after co-forwarding at least this many distinct origin messages within the window. A convention, like the window: the list of the ties (data_coordination/ties.csv) gives, for each one, the in-step origins chance alone would give it. Default: 3."></i>
                   </label>
                   <input type="number" name="coordination_min_events" id="coordination_min_events" placeholder="{{ ad.SA_COORDINATION_MIN_EVENTS }}" value="{{ ad.SA_COORDINATION_MIN_EVENTS }}" min="1" max="1000" data-width="sm">
+                </div>
+                <div class="ops-param">
+                  <label for="coordination_backbone_alpha">Coordination backbone α
+                    <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                       title="Keep, of the pairs that met the window and the minimum of shared origins, the ties of their statistically significant backbone: a tie stays when it carries more of the in-step origins of either of its channels than an even spread over that channel's ties would give (disparity filter). 0 = off (every such pair is a tie); 0.05 is the usual choice when filtering. A channel with one tie follows 'Single ties in the backbone'."></i>
+                  </label>
+                  <input type="number" name="coordination_backbone_alpha" id="coordination_backbone_alpha" placeholder="0" value="{{ ad.SA_COORDINATION_BACKBONE_ALPHA }}" min="0" max="0.99" step="0.01" data-width="sm">
                 </div>
               </div>
               <div class="ops-flags">
@@ -1242,7 +1249,7 @@
               <div class="ops-param">
                 <label for="backbone_single_ties">Single ties in the backbone
                   <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
-                     title="What the filter does with a tie of a channel that cites, or is cited by, one channel only: there the test has nothing to compare the tie with. 'Always kept' never cuts a channel off (Pulpit's own rule). 'Tested at the other end' keeps the tie only if it is a strong one for the channel at its other end: the rule of the paper the filter comes from (Serrano et al. 2009), and a smaller backbone — slightly on a dense network, much on a sparse one. It applies to the community backbone too."></i>
+                     title="What the filter does with a tie of a channel that cites, or is cited by, one channel only: there the test has nothing to compare the tie with. 'Always kept' never cuts a channel off (Pulpit's own rule). 'Tested at the other end' keeps the tie only if it is a strong one for the channel at its other end: the rule of the paper the filter comes from (Serrano et al. 2009), and a smaller backbone — slightly on a dense network, much on a sparse one. It applies to the community backbone and to the coordination backbone too."></i>
                 </label>
                 <select name="backbone_single_ties" id="backbone_single_ties">
                   <option value="keep" {% if ad.SA_BACKBONE_SINGLE_TIES != "test" %}selected{% endif %}>Always kept</option>
@@ -2443,6 +2450,26 @@ function showToast(msg, type) {
         setCheck('audience', opts.audience !== false);
         setCheck('activity', opts.activity !== false);
         setVal('event_window_weeks', opts.event_window_weeks != null ? opts.event_window_weeks : '');
+        // Coordination maps, the thresholds of their ties and the backbone (0: an export made before the option).
+        setCheck('coordination_2d', opts.coordination_2d);
+        setCheck('coordination_3d', opts.coordination_3d);
+        setVal('coordination_window', opts.coordination_window != null ? opts.coordination_window : '');
+        setVal('coordination_min_events', opts.coordination_min_events != null ? opts.coordination_min_events : '');
+        setVal('coordination_backbone_alpha', opts.coordination_backbone_alpha != null ? opts.coordination_backbone_alpha : 0);
+        // Interesting messages
+        setCheck('interest_structural', opts.interest_structural);
+        setVal('interest_window_days', opts.interest_window_days != null ? opts.interest_window_days : '');
+        setCheck('interest_include_mentions', opts.interest_include_mentions);
+
+        // Scope filter: the container labels the analysis was limited to, recorded as their ids. A label
+        // deleted since is not among the boxes: the toast says so, the scope being wider without it.
+        var scopeIds = String(opts.filter_labels == null ? '' : opts.filter_labels)
+            .split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        var scopeBoxes = form.querySelectorAll('[name="filter_labels"]');
+        scopeBoxes.forEach(function (el) { el.checked = scopeIds.indexOf(el.value) !== -1; });
+        var scopeLost = scopeIds.filter(function (id) {
+          return !Array.prototype.some.call(scopeBoxes, function (el) { return el.value === id; });
+        });
 
         // Text / number fields
         setVal('startdate',                      opts.startdate || '');
@@ -2493,6 +2520,8 @@ function showToast(msg, type) {
         if (opts.edge_weight_strategy) setRadio('edge_weight_strategy', opts.edge_weight_strategy);
         if (opts.include_mentions !== undefined) setCheck('include_mentions', opts.include_mentions);
         if (opts.include_self_references !== undefined) setCheck('include_self_references', opts.include_self_references);
+        if (opts.include_lost !== undefined) setCheck('include_lost', opts.include_lost);
+        if (opts.include_private !== undefined) setCheck('include_private', opts.include_private);
         if (opts.near_copy_edges !== undefined) setCheck('near_copy_edges', opts.near_copy_edges);
         setVal('near_copy_threshold', opts.near_copy_threshold != null ? opts.near_copy_threshold : '');
         if (opts.image_copy_edges !== undefined) setCheck('image_copy_edges', opts.image_copy_edges);
@@ -2521,7 +2550,17 @@ function showToast(msg, type) {
         setVal('robustness_alpha_grid', opts.robustness_alpha_grid != null ? opts.robustness_alpha_grid : '');
         if (opts.robustness_replay !== undefined) setCheck('robustness_replay', opts.robustness_replay);
 
-        showToast('Options loaded from "' + name + '".');
+        // The parameters that hang on a box follow the boxes as they now stand.
+        syncLinkedInputs();
+
+        if (scopeLost.length) {
+          var one = scopeLost.length === 1;
+          showToast('Options loaded from "' + name + '", but its scope filter names '
+            + (one ? 'a label that no longer exists' : scopeLost.length + ' labels that no longer exist')
+            + ': the scope is wider without ' + (one ? 'it' : 'them') + '.', 'error');
+        } else {
+          showToast('Options loaded from "' + name + '".');
+        }
       })
       .catch(function(e) { showToast('Failed to load options: ' + e.message, 'error'); });
   };

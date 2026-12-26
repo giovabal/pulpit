@@ -629,6 +629,100 @@ class FullExportTests(TestCase):
             call_command("compare_analysis", compared, target="old", stdout=io.StringIO())
 
 
+class CoordinationExportTests(TestCase):
+    """The coordination layer in a real export: the list of its ties beside the maps, in each period too, with
+    the backbone option recorded where a run's options are read back from."""
+
+    def setUp(self) -> None:
+        label = make_label("Org", color="#FF0000")
+        origin, a, b, c = (make_channel(telegram_id=2000 + i, label=label, title=f"K{i}") for i in range(4))
+        day = datetime.datetime(2024, 3, 1, 12, 0, tzinfo=datetime.UTC)
+        n = 0
+
+        def forward(channel, post: int, seconds: int) -> None:
+            nonlocal n
+            n += 1
+            Message.objects.create(
+                telegram_id=n,
+                channel=channel,
+                forwarded_from=origin,
+                fwd_from_channel_post=post,
+                fwd_from_date=day,
+                date=day + datetime.timedelta(days=post, seconds=seconds),
+            )
+
+        # The origin channel posts in the period too: a dated graph keeps only the channels active in it.
+        for post in range(1, 10):
+            Message.objects.create(
+                telegram_id=1000 + post, channel=origin, date=day + datetime.timedelta(days=post - 1)
+            )
+        # K1 and K2 forward six origins in step, K3 the same six hours later; K1 and K3 three more in step.
+        for post in range(1, 7):
+            forward(a, post, 0)
+            forward(b, post, 60)
+            forward(c, post, 30000)
+        for post in range(7, 10):
+            forward(a, post, 0)
+            forward(c, post, 60)
+
+    def test_ties_list_backbone_and_records(self) -> None:
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir)
+        out = io.StringIO()
+        with override_settings(BASE_DIR=Path(tmpdir)):
+            os.symlink(Path(__file__).resolve().parent.parent / "webapp_engine", Path(tmpdir) / "webapp_engine")
+            call_command(
+                "structural_analysis",
+                "--coordination-2d",
+                "--coordination-backbone-alpha",
+                "0.05",
+                "--measures",
+                "PAGERANK",
+                "--timeline-step",
+                "year",
+                name="coord",
+                stdout=out,
+                stderr=io.StringIO(),
+            )
+        root = os.path.join(tmpdir, "exports", "coord")
+        self.assertIn("disparity-filter backbone (α=0.05): 2 of the 2 pairs that met the thresholds", out.getvalue())
+        with open(os.path.join(root, "data_coordination", "ties.csv"), encoding="utf-8", newline="") as f:
+            ties = list(csv.DictReader(f))
+        # Heaviest first. The six origins have three forwarders and one pair in step: a third each.
+        self.assertEqual(
+            [(t["channel_a"], t["channel_b"], t["in_step_origins"]) for t in ties],
+            [("K1", "K2", "6"), ("K1", "K3", "3")],
+        )
+        self.assertEqual(
+            (ties[0]["shared_origins"], ties[0]["expected_in_step"], ties[0]["ratio"]), ("6", "2.0", "3.0")
+        )
+        self.assertAlmostEqual(float(ties[0]["p"]), (1 / 3) ** 6, places=8)
+        # K1 and K3 share all nine, three of them alone: there in step is certain, and the tie is all chance.
+        self.assertEqual((ties[1]["shared_origins"], ties[1]["expected_in_step"], ties[1]["p"]), ("9", "5.0", "1.0"))
+        self.assertEqual({t["label_a"] for t in ties}, {"Org"})
+        # The map draws the same ties.
+        with open(os.path.join(root, "data_coordination", "channel_position.json"), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["edges"]), 2 * len(ties))
+        # Each period holds its own list.
+        self.assertTrue(os.path.isfile(os.path.join(root, "data_coordination_2024", "ties.csv")))
+        # Every column is described, and the file is listed with the data.
+        name = "data_coordination/ties.csv"
+        self.assertTrue(data_dictionary.has_columns(root, name))
+        for sheet, headers in data_dictionary.columns_of(root, name):
+            self.assertEqual([h for h in headers if not data_dictionary.describe_column(h, name, sheet)], [])
+        with open(os.path.join(root, "DATA.md"), encoding="utf-8") as f:
+            self.assertIn(name, f.read())
+        # The option is read back from summary.json, and the methods record says what was kept.
+        with open(os.path.join(root, "summary.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["options"]["coordination_backbone_alpha"], 0.05)
+        with open(os.path.join(root, "PARAMETERS.md"), encoding="utf-8") as f:
+            record = f.read()
+        self.assertIn("| Coordination backbone α | 0.05 | `--coordination-backbone-alpha` |", record)
+        self.assertIn("| Coordination ties found | 2 of 2 | — |", record)
+        self.assertIn("Chance of an in-step forward", record)
+        self.assertIn("Disparity filter: uniform-weight relative tolerance", record)
+
+
 class StudyPeriodTests(SimpleTestCase):
     """The period an export states is the requested bounds or the analysed messages' own span."""
 

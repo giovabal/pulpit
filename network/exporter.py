@@ -1144,6 +1144,7 @@ def write_summary_json(
         "coordination_3d",
         "coordination_window",
         "coordination_min_events",
+        "coordination_backbone_alpha",
         "dominance",
         "dominance_min_events",
         "dominance_permutations",
@@ -1497,6 +1498,58 @@ def write_coordination_files(
 
     with open(os.path.join(data_dir, "communities.json"), "w") as f:
         f.write(json.dumps(_communities_json_payload(communities_data, coord_graph_data["nodes"])))
+
+
+COORDINATION_TIES_CSV = "ties.csv"
+#: The columns of ``data_coordination/ties.csv`` (:func:`write_coordination_ties_csv`).
+COORDINATION_TIE_COLUMNS: tuple[str, ...] = (
+    "Channel A ID",
+    "Channel A",
+    "Label A",
+    "Channel B ID",
+    "Channel B",
+    "Label B",
+    "In-step origins",
+    "Shared origins",
+    "Expected in step",
+    "Ratio",
+    "p",
+)
+
+
+def write_coordination_ties_csv(
+    coord_graph_data: GraphData,
+    coord_result: "CoordinationResult",
+    graph_dir: str,
+    *,
+    dir_name: str = _COORDINATION_DATA_DIR,
+) -> str:
+    """Write the list of the coordination ties (``data_coordination/ties.csv``, or a period's own): one row per
+    tie of the map, heaviest first, with the origins the two channels forwarded in step, those they both
+    forwarded at any distance, and what chance gives the tie (``network.coordination.CHANCE_RULE``: the in-step
+    origins expected, the ratio of the observed ones to them, the p of the count). The chance columns describe
+    the ties; the map holds every row of the list. Returns the path.
+    """
+    node_by_id = {str(node["id"]): node for node in coord_graph_data["nodes"]}
+
+    def who(node_id: str) -> list[Any]:
+        node = node_by_id.get(node_id) or {}
+        return [int(node_id), node.get("label") or node_id, node.get("organization") or ""]
+
+    data_dir = os.path.join(graph_dir, dir_name)
+    os.makedirs(data_dir, exist_ok=True)
+    path = os.path.join(data_dir, COORDINATION_TIES_CSV)
+    ties = sorted(coord_result.edges, key=lambda tie: (-tie[2], int(tie[0]), int(tie[1])))
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv_writer(fh)
+        writer.writerow(csv_header(COORDINATION_TIE_COLUMNS))
+        for a, b, in_step in ties:
+            if a not in node_by_id or b not in node_by_id:  # as build_coordination_graph_data: not on the map
+                continue
+            chance = coord_result.chance.get((a, b))
+            figures = [chance.shared, chance.expected, chance.ratio, chance.p] if chance else [None] * 4
+            writer.writerow([*who(a), *who(b), in_step, *figures])
+    return path
 
 
 def write_coordination_timeline_json(

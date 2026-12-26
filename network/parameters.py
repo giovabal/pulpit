@@ -32,6 +32,7 @@ parameter only when its scope was active in the run. Scope keys:
 * ``layout:<TOKEN>`` — an extra map layout (``--layouts-2d`` / ``--layouts-3d``), e.g. ``layout:TSNE``
 * ``robustness`` / ``robustness_replay`` — the robustness analysis and its ban replay
 * ``coordination`` — the co-forwarding coordination layer
+* ``coordination_backbone`` — its ties reduced to their disparity backbone (``--coordination-backbone-alpha``)
 * ``dominance`` — the dominance analysis
 * ``vacancy`` — the vacancy (replacement-candidate) analysis
 * ``interest`` — the structural interest of messages
@@ -80,6 +81,7 @@ SCOPES: frozenset[str] = frozenset(
         "robustness",
         "robustness_replay",
         "coordination",
+        "coordination_backbone",
         "dominance",
         "vacancy",
         "interest",
@@ -196,6 +198,7 @@ _SECTION_BY_SCOPE: dict[str, str] = {
     "robustness": "Robustness",
     "robustness_replay": "Robustness",
     "coordination": "Coordination",
+    "coordination_backbone": "Coordination",
     "dominance": "Dominance",
     "vacancy": "Vacancy analysis",
     "interest": "Structural interest",
@@ -230,6 +233,7 @@ _SCOPE_LABELS: dict[str, str] = {
     "robustness": "robustness",
     "robustness_replay": "ban replay",
     "coordination": "coordination",
+    "coordination_backbone": "coordination backbone",
     "dominance": "dominance",
     "vacancy": "vacancy analysis",
     "interest": "structural interest",
@@ -325,7 +329,8 @@ def active_scopes(opts: Any, *, coordination_laid_out: bool = True) -> set[str]:
       computes the 2D positions) and for the coordination maps, whose own 2D layout is always
       computed when ties exist (``coordination_laid_out``); ``layout_3d`` for ``--graph-3d`` and
       ``--coordination-3d``; ``layout:<TOKEN>`` per extra layout selected for a map that is drawn.
-    * ``robustness`` (+ ``robustness_replay``, which only runs inside it), ``coordination``,
+    * ``robustness`` (+ ``robustness_replay``, which only runs inside it), ``coordination``
+      (+ ``coordination_backbone`` when ``--coordination-backbone-alpha`` > 0),
       ``dominance``, ``vacancy``, ``interest`` and ``timeline`` with their own options.
     * ``boundary`` with an environment level (``--environment-depth``): it has no option of its own.
     """
@@ -386,6 +391,8 @@ def active_scopes(opts: Any, *, coordination_laid_out: bool = True) -> set[str]:
         scopes.update(f"layout:{name}" for name in opts.extra_layout_names_3d)
     if opts.do_coordination:
         scopes.add("coordination")
+        if getattr(opts, "coordination_backbone_alpha", 0.0):
+            scopes.add("coordination_backbone")
         if coordination_laid_out:
             scopes.add("layout_2d")
             if opts.do_coordination_3d:
@@ -618,6 +625,8 @@ class RunFacts:
     fa2_iterations: int | None = None
     coordination_fa2_iterations: int | None = None
     coordination_ties: int | None = None
+    coordination_thresholded: int | None = None
+    coordination_backbone_skipped: bool = False
     near_copies: int | None = None
     image_copies: int | None = None
     interest_community: str = ""
@@ -1313,15 +1322,30 @@ def _run_option_topics(opts: Any, facts: RunFacts, scopes: set[str]) -> tuple[li
                 "Distinct co-forwarded origin messages a channel pair needs for its tie to be kept.",
             ),
         ]
-        if facts.coordination_ties is not None:
-            rows.append(
-                (
-                    "Coordination ties found",
-                    str(facts.coordination_ties) if facts.coordination_ties else "none (maps skipped)",
-                    "—",
-                    "Channel pairs that passed both thresholds over the full range.",
-                )
+        backbone_alpha = getattr(opts, "coordination_backbone_alpha", 0.0)
+        rows.append(
+            (
+                "Coordination backbone α",
+                format_value(backbone_alpha) if backbone_alpha else "off (every pair that met the thresholds)",
+                _code("--coordination-backbone-alpha"),
+                "Of the pairs that met the two thresholds, the ties of their disparity-filter backbone (Serrano et "
+                "al. 2009) are kept: those carrying more of the in-step origins of either channel than an even "
+                "spread over its ties gives.",
             )
+        )
+        if backbone_alpha:
+            rows.append(_single_ties_row(opts))
+        if facts.coordination_ties is not None:
+            found = str(facts.coordination_ties) if facts.coordination_ties else "none (maps skipped)"
+            description = "Channel pairs that passed both thresholds over the full range."
+            if backbone_alpha and facts.coordination_backbone_skipped:
+                description += " The backbone was skipped: every tie had the same weight, so all were kept."
+            elif backbone_alpha and facts.coordination_thresholded is not None:
+                found += f" of {facts.coordination_thresholded}"
+                description = (
+                    "Ties of the backbone, of the channel pairs that passed both thresholds, over the full range."
+                )
+            rows.append(("Coordination ties found", found, "—", description))
         topics.append(("Coordination", rows))
     else:
         _off("coordination", "--coordination-2d", "--coordination-3d")

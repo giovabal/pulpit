@@ -3937,6 +3937,57 @@ class ParametersDocumentTests(TestCase):
         self.assertEqual(active_scopes(opts), expected)
         # No coordination tie survived → the coordination maps were never laid out.
         self.assertEqual(active_scopes(opts, coordination_laid_out=False), expected - {"layout_2d", "layout_3d"})
+        # The coordination backbone is a scope of its own, and only with the coordination layer.
+        with_backbone = self._resolve(
+            "--measures", "PAGERANK", "--coordination-2d", "--coordination-backbone-alpha", "0.05"
+        )
+        self.assertIn("coordination_backbone", active_scopes(with_backbone))
+        alone = self._resolve("--measures", "PAGERANK", "--coordination-backbone-alpha", "0.05")
+        self.assertFalse({"coordination", "coordination_backbone"} & active_scopes(alone))
+
+    def test_coordination_backbone_is_resolved_recorded_and_listed(self) -> None:
+        from django.core.management.base import CommandError
+
+        from network.parameters import RunFacts, collect_fixed_parameters, render_parameters_markdown
+
+        off = self._resolve("--measures", "PAGERANK", "--coordination-2d")
+        self.assertEqual(off.coordination_backbone_alpha, 0.0)
+        self.assertEqual(off.to_options_dict()["coordination_backbone_alpha"], 0.0)
+        text = render_parameters_markdown(off, RunFacts(coordination_ties=7, coordination_thresholded=7), versions=[])
+        self.assertIn("| Coordination backbone α | off (every pair that met the thresholds) |", text)
+        self.assertIn("| Coordination ties found | 7 | — |", text)
+        self.assertNotIn("Backbone: single ties", text)
+        # What chance is, for the figures of the ties list, is declared with the layer.
+        self.assertIn("Chance of an in-step forward", text)
+        self.assertNotIn("coordination backbone", text)
+
+        on = self._resolve(
+            "--measures", "PAGERANK", "--coordination-2d", "--coordination-backbone-alpha", "0.05",
+            "--backbone-single-ties", "test",
+        )  # fmt: skip
+        self.assertEqual(on.coordination_backbone_alpha, 0.05)
+        self.assertEqual(on.to_options_dict()["coordination_backbone_alpha"], 0.05)
+        facts = RunFacts(coordination_ties=3, coordination_thresholded=7)
+        text = render_parameters_markdown(on, facts, versions=[])
+        self.assertIn("| Coordination backbone α | 0.05 | `--coordination-backbone-alpha` |", text)
+        self.assertIn("| Backbone: single ties | tested at the other end | `--backbone-single-ties` |", text)
+        self.assertIn("| Coordination ties found | 3 of 7 | — |", text)
+        # The filter's own fixed values are listed for the coordination backbone.
+        scopes = {
+            entry.scope for entries in collect_fixed_parameters({"coordination_backbone"}).values() for entry in entries
+        }
+        self.assertEqual(scopes, {"coordination_backbone"})
+        skipped = render_parameters_markdown(
+            on,
+            RunFacts(coordination_ties=2, coordination_thresholded=2, coordination_backbone_skipped=True),
+            versions=[],
+        )
+        self.assertIn("The backbone was skipped: every tie had the same weight", skipped)
+        self.assertIn("| Coordination ties found | 2 | — |", skipped)
+
+        for bad in ("1", "-0.1", "1.5"):
+            with self.assertRaises(CommandError):
+                self._resolve("--measures", "PAGERANK", "--coordination-2d", "--coordination-backbone-alpha", bad)
 
     # ── fixed parameters ────────────────────────────────────────────────────
 
@@ -5110,6 +5161,116 @@ class ComputeCoordinationTests(TestCase):
         self.assertEqual(co_graph.edges[a_id, b_id]["weight"], 3.0)
         self.assertEqual(co_graph.nodes[a_id]["data"], main_graph.nodes[a_id]["data"])
 
+    # ── what chance gives a tie ──────────────────────────────────────────────
+
+    def test_the_tail_of_a_count_of_independent_draws(self) -> None:
+        from network.coordination import _at_least
+
+        self.assertEqual(_at_least([0.5, 0.5], 0), 1.0)
+        self.assertAlmostEqual(_at_least([0.5, 0.5], 1), 0.75)
+        self.assertAlmostEqual(_at_least([0.5, 0.5], 2), 0.25)
+        self.assertEqual(_at_least([0.5, 0.5], 3), 0.0)  # more successes than draws
+        self.assertEqual(_at_least([], 1), 0.0)
+        self.assertEqual(_at_least([1.0, 0.2], 1), 1.0)  # a certain draw
+        self.assertAlmostEqual(_at_least([1.0, 0.2], 2), 0.2)
+        # A tail far under the precision of "one minus the rest" is still read.
+        self.assertAlmostEqual(_at_least([1e-9] * 3, 3) / 1e-27, 1.0)
+
+    def test_a_tie_carries_what_chance_gives_it(self) -> None:
+        # Three origins A and B forward in step while C forwards them hours later: of the three pairs of
+        # forwards of each, one is in step. A fourth origin A and B both forward, far apart.
+        for post in (1, 2, 3):
+            self._fwd(self.a, post, 0)
+            self._fwd(self.b, post, 100)
+            self._fwd(self.c, post, 20000)
+        self._fwd(self.a, 4, 0)
+        self._fwd(self.b, 4, 50000)
+        result = self._compute(min_events=3)
+        pair = (str(self.a.pk), str(self.b.pk))
+        self.assertEqual(result.edges, [(*pair, 3)])
+        chance = result.chance[pair]
+        self.assertEqual(chance.shared, 4)  # in step or not
+        self.assertAlmostEqual(chance.expected, 1.0)  # 3 origins at 1/3; the fourth has no pair in step
+        self.assertAlmostEqual(chance.ratio, 3.0)
+        self.assertAlmostEqual(chance.p, (1 / 3) ** 3, places=6)
+        # The figures describe the ties and drop none; the thresholds alone decided.
+        self.assertEqual(set(result.chance), {pair})
+        self.assertEqual((result.backbone_alpha, result.thresholded, result.backbone_skipped), (None, 1, False))
+
+    def test_origins_only_the_two_forwarded_say_nothing(self) -> None:
+        # With no third forwarder there is no other moment the two could have taken: in step is certain.
+        for post in (1, 2, 3):
+            self._fwd(self.a, post, 0)
+            self._fwd(self.b, post, 100)
+        chance = self._compute(min_events=3).chance[(str(self.a.pk), str(self.b.pk))]
+        self.assertEqual((chance.shared, chance.expected, chance.ratio, chance.p), (3, 3.0, 1.0, 1.0))
+
+    def test_an_origin_everyone_forwards_at_once_is_what_chance_gives(self) -> None:
+        # A burst: the three channels within the window of each other, three times. Every two are in step, and
+        # that is all chance expects of them.
+        for post in (1, 2, 3):
+            for seconds, channel in enumerate((self.a, self.b, self.c)):
+                self._fwd(channel, post, seconds * 10)
+        result = self._compute(min_events=3)
+        self.assertEqual(len(result.edges), 3)
+        for chance in result.chance.values():
+            self.assertEqual((chance.expected, chance.ratio, chance.p), (3.0, 1.0, 1.0))
+
+    # ── the disparity-filter backbone ────────────────────────────────────────
+
+    def _star(self) -> list[int]:
+        """A in step with B on thirty origins, and with each of three other channels on three."""
+        label = make_label("CoordStar", color="#223344")
+        others = [make_channel(telegram_id=950 + i, label=label, title=f"S{i}") for i in range(3)]
+        post = 100
+        for partner, origins in ((self.b, 30), *((other, 3) for other in others)):
+            for _ in range(origins):
+                post += 1
+                self._fwd(self.a, post, 0)
+                self._fwd(partner, post, 100)
+        return [self.a.pk, self.b.pk, *(other.pk for other in others)]
+
+    def test_no_backbone_unless_asked(self) -> None:
+        ids = self._star()
+        result = self._compute(min_events=3, ids=ids)
+        self.assertEqual(len(result.edges), 4)
+        self.assertEqual((result.backbone_alpha, result.thresholded), (None, 4))
+
+    def test_backbone_keeps_the_ties_that_stand_out(self) -> None:
+        ids = self._star()
+        a_id, b_id = str(self.a.pk), str(self.b.pk)
+        # The paper's rule: a channel with one tie decides nothing, and of A's four ties only the one of
+        # thirty in-step origins out of 39 stands out — (1 − 30/39)³ ≈ 0.012, against (1 − 3/39)³ ≈ 0.79.
+        tested = compute_coordination(
+            ids, window_seconds=self.WINDOW, min_events=3, backbone_alpha=0.05, single_ties="test"
+        )
+        self.assertEqual(tested.edges, [(a_id, b_id, 30)])
+        self.assertEqual((tested.backbone_alpha, tested.thresholded, tested.backbone_skipped), (0.05, 4, False))
+        # The channels' scores are those of the backbone, and so are the chance figures.
+        self.assertEqual(set(tested.node_scores), {a_id, b_id})
+        self.assertEqual((tested.node_scores[a_id]["partners"], tested.node_scores[a_id]["strength"]), (1, 30))
+        self.assertAlmostEqual(tested.node_scores[a_id]["ratio"], 30 / 39, places=4)
+        self.assertEqual(set(tested.chance), {(a_id, b_id)})
+        # Pulpit's own rule: the only tie of a channel is kept, so no channel is cut off.
+        kept = compute_coordination(
+            ids, window_seconds=self.WINDOW, min_events=3, backbone_alpha=0.05, single_ties="keep"
+        )
+        self.assertEqual(len(kept.edges), 4)
+        self.assertEqual(kept.thresholded, 4)
+
+    def test_backbone_is_skipped_when_every_tie_weighs_the_same(self) -> None:
+        for post in (1, 2, 3):
+            self._fwd(self.a, post, 0)
+            self._fwd(self.b, post, 100)
+        for post in (4, 5, 6):
+            self._fwd(self.a, post, 0)
+            self._fwd(self.c, post, 100)
+        result = compute_coordination(
+            self.ids, window_seconds=self.WINDOW, min_events=3, backbone_alpha=0.05, single_ties="test"
+        )
+        self.assertTrue(result.backbone_skipped)
+        self.assertEqual(len(result.edges), 2)
+
 
 class BuildCoordinationGraphDataTests(TestCase):
     def setUp(self) -> None:
@@ -5155,6 +5316,48 @@ class BuildCoordinationGraphDataTests(TestCase):
         for edge in coord_data["edges"]:
             self.assertEqual(edge["weight"], 3.0)
             self.assertEqual(len(edge["color"].split(",")), 3)
+
+    def test_the_ties_list_has_one_row_per_tie_with_what_chance_gives(self) -> None:
+        import csv
+
+        from network.exporter import COORDINATION_TIE_COLUMNS, write_coordination_ties_csv
+
+        a_id, b_id = str(self.a.pk), str(self.b.pk)
+        graph_data = {
+            "nodes": [
+                {"id": a_id, "label": "A", "organization": "Alpha", "color": "255,0,0"},
+                {"id": b_id, "label": "=B", "organization": "", "color": "0,0,255"},
+            ],
+            "edges": [],
+        }
+        coord_data = build_coordination_graph_data(graph_data, self.result, {a_id: (0.0, 0.0), b_id: (1.0, 1.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_coordination_ties_csv(coord_data, self.result, tmp)
+            self.assertEqual(path, os.path.join(tmp, "data_coordination", "ties.csv"))
+            with open(path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.reader(fh))
+            period = write_coordination_ties_csv(coord_data, self.result, tmp, dir_name="data_coordination_2024")
+            self.assertTrue(period.endswith(os.path.join("data_coordination_2024", "ties.csv")))
+        self.assertEqual(len(COORDINATION_TIE_COLUMNS), len(rows[0]))
+        self.assertEqual(
+            rows[0],
+            [
+                "channel_a_id",
+                "channel_a",
+                "label_a",
+                "channel_b_id",
+                "channel_b",
+                "label_b",
+                "in_step_origins",
+                "shared_origins",
+                "expected_in_step",
+                "ratio",
+                "p",
+            ],
+        )
+        # One row for the one tie; a name a spreadsheet would run as a formula is written as text. The two
+        # channels alone forwarded the three origins, so in step is all chance expects of them.
+        self.assertEqual(rows[1:], [[a_id, "A", "Alpha", b_id, "'=B", "", "3", "3", "3.0", "1.0", "1.0"]])
 
 
 class WriteCoordinationOutputsTests(TestCase):

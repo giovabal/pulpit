@@ -88,6 +88,7 @@ def _writer_tables() -> list[tuple[str, str, list[str]]]:
             ),
         ),
         ("data/image_copies.csv", "", list(exporter._IMAGE_COPY_COLUMNS)),
+        ("data_coordination/ties.csv", "", exporter.csv_header(exporter.COORDINATION_TIE_COLUMNS)),
     ]
     empty = {"channels": [], "groups": [], "pairs": [], "monthly": []}
     for section in TABLE_SECTIONS:

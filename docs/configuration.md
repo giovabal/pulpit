@@ -240,7 +240,7 @@ Edge direction is fixed: a forward of Y's content by X produces an X→Y edge (c
 | `computation.calibration` | The saved calibration (Manage → Calibration) the Structural Analysis form starts on, by name: the values of the parameters a [calibration](calibration.md#saved-calibrations) checks. Empty = Pulpit's own values. The command line names one with `--calibration`. | `""` |
 | `computation.mrqap_permutations` | MRQAP: channel relabellings per predictor behind each dyadic-regression p-value (the smallest p is 1/(N+1)); `0` = coefficients only. | `1000` |
 | `computation.jobs` | Worker processes a structural analysis spreads its work over (`--jobs`). `0` = left to Pulpit: half the processors, eight at most. It changes how long a run takes, never its results ([Workflow § Other useful analysis options](workflow.md#other-useful-analysis-options)). | `0` |
-| `computation.backbone_single_ties` | What the disparity-filter backbone (`--robustness-alpha`, `--community-backbone-alpha`) does with a tie of a channel that has no other in that direction (`--backbone-single-ties`; panel *Single ties in the backbone*): `keep` it always, or `test` it at its other end, the rule of Serrano et al. (2009). See [Robustness analysis](robustness-analysis.md) | `"keep"` |
+| `computation.backbone_single_ties` | What the disparity-filter backbone (`--robustness-alpha`, `--community-backbone-alpha`, `--coordination-backbone-alpha`) does with a tie of a channel that has no other in that direction (`--backbone-single-ties`; panel *Single ties in the backbone*): `keep` it always, or `test` it at its other end, the rule of Serrano et al. (2009). See [Robustness analysis](robustness-analysis.md) | `"keep"` |
 
 ## `[interest]`
 
@@ -379,6 +379,7 @@ Temporal co-forwarding coordination maps: channels tied when they repeatedly for
 | `coordination.map_3d` | Generate the 3D coordination map (`coordination3d.html`, `--coordination-3d`) | `false` |
 | `coordination.window_seconds` | Two forwards of the same origin message count as one coordinated event when they land within this many seconds of each other | `300` |
 | `coordination.min_events` | Minimum distinct shared origins before a channel pair's coordination tie is kept | `3` |
+| `coordination.backbone_alpha` | Keep, of the pairs that met the two thresholds, the ties of their disparity-filter backbone at this α (`--coordination-backbone-alpha`; see [Coordination analysis § The backbone](coordination-analysis.md#the-backbone)). `0` = every such pair is a tie; `0.05` is the usual choice when filtering | `0.0` |
 
 ---
 

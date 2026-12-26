@@ -571,6 +571,7 @@ SA_COORDINATION_2D = _structural.coordination.map_2d
 SA_COORDINATION_3D = _structural.coordination.map_3d
 SA_COORDINATION_WINDOW = _structural.coordination.window_seconds
 SA_COORDINATION_MIN_EVENTS = _structural.coordination.min_events
+SA_COORDINATION_BACKBONE_ALPHA = _structural.coordination.backbone_alpha
 
 # ── System constants (.system — managed by project, do not edit) ─────────────
 

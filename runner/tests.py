@@ -440,6 +440,58 @@ class AbortGuardsTests(_TmpMixin, TestCase):
 
 
 # ---------------------------------------------------------------------------
+# operations.html — Previous exports → load options
+# ---------------------------------------------------------------------------
+
+
+class LoadExportOptionsTests(TestCase):
+    """*Previous exports* fills the Structural Analysis form from an export's ``summary.json``, field by field
+    (``opsLoadExportOptions``). An option the summary records and the form posts, and the loader leaves out,
+    silently keeps the form's own value: the run made from "the options of that export" is another analysis."""
+
+    #: Recorded options the loader restores through code of their own, not a field of their name.
+    OWN_CODE = frozenset({"measures", "community_strategies", "channel_types"})
+
+    @staticmethod
+    def _loader() -> tuple[str, str]:
+        import runner
+
+        template = (Path(runner.__file__).parent / "templates" / "runner" / "operations.html").read_text("utf-8")
+        loader = template[template.index("window.opsLoadExportOptions = function") :]
+        return template, loader[: loader.index("\n  };")]
+
+    def test_every_recorded_option_the_form_posts_is_restored(self) -> None:
+        import re
+
+        from network import exporter
+        from runner.views import TASK_ARG_SPECS
+
+        template, loader = self._loader()
+        with tempfile.TemporaryDirectory() as root:
+            exporter.write_summary_json(root, "study", {}, 0, 0)
+            recorded = set(json.loads((Path(root) / "summary.json").read_text("utf-8"))["options"])
+        posted = {spec[1] for spec in TASK_ARG_SPECS["structural_analysis"] if len(spec) > 1}
+        on_the_page = set(re.findall(r'name="([a-z0-9_]+)"', template))
+        restored = set(re.findall(r"set(?:Check|Val|Multi|Radio)\('([a-z0-9_]+)'", loader))
+        restored |= set(re.findall(r"\[name=\"([a-z0-9_]+)\"\]", loader))
+        left_out = (recorded & posted & on_the_page) - restored - self.OWN_CODE
+        self.assertEqual(left_out, set(), "Restore these in opsLoadExportOptions (operations.html).")
+        # The ones this was written for: they were recorded, posted, and never restored.
+        expected = {"coordination_2d", "coordination_3d", "coordination_window", "coordination_min_events"}
+        expected |= {"coordination_backbone_alpha", "interest_structural", "interest_window_days"}
+        expected |= {"interest_include_mentions", "include_lost", "include_private", "filter_labels"}
+        self.assertTrue(expected <= restored, expected - restored)
+        # And the loader names no field the page does not have.
+        self.assertEqual(restored - on_the_page, set())
+
+    def test_the_loader_ends_by_following_the_boxes(self) -> None:
+        # A parameter that hangs on a box (data-requires-flag) is enabled or not by the box as loaded.
+        _template, loader = self._loader()
+        self.assertLess(loader.rindex("setCheck("), loader.index("syncLinkedInputs();"))
+        self.assertLess(loader.index("syncLinkedInputs();"), loader.index("showToast('Options loaded"))
+
+
+# ---------------------------------------------------------------------------
 # runner/views.py — OperationsView
 # ---------------------------------------------------------------------------
 
@@ -448,6 +500,12 @@ class OperationsViewTests(TestCase):
     def test_get_returns_200(self):
         resp = self.client.get(reverse("operations"))
         self.assertEqual(resp.status_code, 200)
+
+    def test_the_coordination_backbone_is_offered_and_off(self):
+        html = self.client.get(reverse("operations")).content.decode()
+        field = html.split('name="coordination_backbone_alpha"', 1)[1].split(">", 1)[0]
+        self.assertIn('value="0.0"', field)
+        self.assertIn('max="0.99"', field)
 
     def test_the_calibration_box_offers_pulpits_own_values_and_the_saved_ones(self):
         from webapp.models import Calibration
@@ -2215,6 +2273,23 @@ class DefaultsViewTests(TestCase):
             self.assertEqual(resp.status_code, 200)
             content = _saved_file_content(tmp, ".operations-structural")
             self.assertIn("backbone_alpha = 0.05", content.split("[communities]", 1)[-1])
+
+    def test_coordination_backbone_alpha_round_trip(self) -> None:
+        # Saved under [coordination], and handed to the command as its own flag.
+        with _RedirectConfigPathsForRunner() as tmp:
+            resp = self.client.post(
+                reverse("operations-defaults", args=["structural_analysis"]),
+                data={"title": "t", "coordination_backbone_alpha": "0.05", "coordination_2d": "on"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            content = _saved_file_content(tmp, ".operations-structural")
+            self.assertIn("backbone_alpha = 0.05", content.split("[coordination]", 1)[-1])
+        resp = self.client.post(
+            reverse("operations-write-cli-command", args=["structural_analysis"]),
+            data={"coordination_2d": "on", "coordination_backbone_alpha": "0.05"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("--coordination-backbone-alpha 0.05", resp.json()["command"])
 
     def test_calibration_round_trip(self) -> None:
         # The chosen calibration is saved by name under [computation] and projected back onto the form.
