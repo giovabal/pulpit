@@ -75,7 +75,8 @@ function _comparison_matrix_el(strats, cells, metric) {
 
     var thead = document.createElement("thead");
     var htr = document.createElement("tr");
-    htr.appendChild(document.createElement("th"));
+    // The corner above the row headings: an empty cell, not a heading with no text.
+    htr.appendChild(document.createElement("td"));
     strats.forEach(function(sk) {
         var th = document.createElement("th");
         th.scope = "col";

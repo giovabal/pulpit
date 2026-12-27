@@ -286,6 +286,17 @@ h6 {
   box-shadow: inset 0 -2px 0 var(--text), 0 4px 8px -2px rgba(0, 0, 0, 0.09);
 }
 
+/* The empty corner of a heading row, when a page writes it as a <td> (a heading with no text is none to a
+   screen reader): drawn as the headings. */
+.table thead td {
+  border-bottom: none !important;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--surface);
+  box-shadow: inset 0 -2px 0 var(--text), 0 4px 8px -2px rgba(0, 0, 0, 0.09);
+}
+
 .table tbody tr:last-child td {
   border-bottom: 2px solid var(--text) !important;
 }
@@ -344,6 +355,17 @@ th .th-sort-btn {
   width: 100%;
 }
 
+/* A sortable heading (js/tables_sort.js) hands its padding to its button, which is then the whole cell: the
+   text stays where it was, and the target is the cell's height (28 px, where the bare text was 17: under the
+   24 px of WCAG 2.2, 2.5.8). */
+.table thead th.th-sortable {
+  padding: 0;
+}
+
+th.th-sortable .th-sort-btn {
+  padding: 0.35rem 0.65rem;
+}
+
 th[data-sort-direction="asc"] .th-sort-btn::after {
   content: " ↑";
   font-size: 0.75em;
@@ -367,6 +389,81 @@ th:not([data-sort-direction]) .th-sort-btn::after {
   margin: 0 0 .35rem;
   font-size: .78rem;
   color: var(--muted);
+}
+
+/* ── Filter box and windowed tables (js/tables_sort.js) ─────── */
+.pt-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .6rem;
+  margin: 0 0 .5rem;
+  font-size: .85rem;
+}
+
+.pt-filter[hidden] {
+  display: none;
+}
+
+.pt-filter-label {
+  margin: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pt-filter-input {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+  min-width: 0;
+}
+
+.pt-filter-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* A windowed table holds only the rows in view: every row has one height (no cell wraps), and the columns
+   take their widths from a row of no height holding each column's longest cells. */
+.table.pt-windowed td,
+.table.pt-windowed th {
+  white-space: nowrap;
+}
+
+.table tr[data-pt-spacer] {
+  visibility: hidden;
+}
+
+.table tr[data-pt-spacer]>td {
+  padding-top: 0;
+  padding-bottom: 0;
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  height: 0;
+  line-height: 0;
+}
+
+.pt-sizer-item {
+  height: 0;
+  overflow: hidden;
+}
+
+/* Printing: the whole table, not the part its scrolling wrapper shows. */
+@media print {
+  .table-responsive {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .table thead th {
+    position: static;
+    box-shadow: inset 0 -2px 0 var(--text);
+  }
+
+  .pt-filter,
+  .export-sort-hint {
+    display: none;
+  }
 }
 
 .community-channels summary {
@@ -633,10 +730,13 @@ th.col-group-start {
   white-space: nowrap;
 }
 
+/* A 24 px target (WCAG 2.2, 2.5.8) around the 14 px icon, which stays where it was and takes the room it took:
+   the padding added on each side is given back by the margins. */
 .channel-toggle {
   background: none;
   border: none;
-  padding: 0 0 0 .25rem;
+  padding: 5px 5px 5px calc(.25rem + 1px);
+  margin: -5px -5px -5px -1px;
   cursor: pointer;
   flex-shrink: 0;
   color: var(--muted);

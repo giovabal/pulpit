@@ -39,8 +39,17 @@ const EXPORT_CLASSIC_SCRIPTS = [
 
 export default [
     {
-        // Generated / vendored / collected output — never first-party source.
-        ignores: ["node_modules/**", ".venv/**", "staticfiles/**", "graph/**", "exports/**"],
+        // Generated / vendored / collected output — never first-party source. webapp_engine/static/vendor/
+        // holds other people's libraries as published (vendor.py); static/ is collectstatic's target.
+        ignores: [
+            "node_modules/**",
+            ".venv/**",
+            "staticfiles/**",
+            "static/**",
+            "graph/**",
+            "exports/**",
+            "webapp_engine/static/vendor/**",
+        ],
     },
     js.configs.recommended,
 

@@ -215,8 +215,9 @@ function _panel(panel, view) {
 function _totals(view) {
     var target = document.getElementById("activity-totals");
     var columns = _data.total_columns;
-    var html = "<table class=\"table table-sm activity-totals\" aria-label=\"Totals\"><thead><tr><th scope=\"col\">" +
-        escHtml(view.key ? view.name : "") + "</th>" +
+    // The corner above the row headings names the split; with no split it is an empty cell, not an empty heading.
+    var html = "<table class=\"table table-sm activity-totals\" aria-label=\"Totals\"><thead><tr>" +
+        (view.key ? "<th scope=\"col\">" + escHtml(view.name) + "</th>" : "<td></td>") +
         columns.map(function(column) { return "<th scope=\"col\" class=\"number\">" + escHtml(column) + "</th>"; }).join("") +
         "</tr></thead><tbody>";
     view.totals.forEach(function(row, index) {

@@ -9,7 +9,7 @@
 //   - channel commenters: channels commenting as themselves on other channels' posts
 //
 // The tints are computed by the exporter (webapp/audience/tables.py) so the page and the export share
-// one rule; Chart.js comes from the CDN like events.html.
+// one rule; Chart.js comes from the export's vendor/ folder.
 //
 // Period switcher: same pattern as links.js — on a timeline export each period with comments has its own
 // data_<key>/audience.json (has_audience in timeline.json); "All" is the full range in data/.

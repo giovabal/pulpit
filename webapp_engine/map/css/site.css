@@ -61,6 +61,10 @@
 }
 
 .export-crumbs a {
+  /* A link on its own, not in a sentence: 24px tall (WCAG 2.2 AA, 2.5.8). */
+  display: inline-block;
+  min-height: 24px;
+  line-height: 24px;
   color: var(--muted, #6b6560);
   text-decoration: none;
 }
@@ -114,6 +118,7 @@
 }
 
 .export-contents-menu .dropdown-item {
+  min-height: 24px;
   padding: .2rem .5rem;
   border-radius: .25rem;
   font-size: .84rem;

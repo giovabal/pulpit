@@ -52,3 +52,63 @@ class ValuesInMarkupTests(SimpleTestCase):
         source = _source(ROOT / "runner" / "static" / "runner" / "js" / "token_builder.js")
         self.assertNotIn("""aria-label="Remove ' +""", source)
         self.assertIn('setAttribute("aria-label", "Remove " + meta.label)', source)
+
+
+class Map3dCostTests(SimpleTestCase):
+    """What keeps the 3D map's cost per frame independent of the number of channels."""
+
+    def setUp(self) -> None:
+        self.source = _source(MAP_JS / "graph3d.js")
+
+    def _function(self, name: str) -> str:
+        start = self.source.index(f"\nfunction {name}(")
+        return self.source[start : self.source.index("\n}\n", start)]
+
+    def test_the_channels_are_instances_of_one_mesh(self) -> None:
+        # A mesh or a material per channel is a draw call per channel: 20,000 of them took a second a frame.
+        self.assertNotIn("new THREE.Mesh(", self.source)
+        self.assertEqual(self.source.count("new THREE.MeshLambertMaterial("), 1)
+        self.assertEqual(self.source.count("new THREE.InstancedMesh("), 2, "the channels and the arrowheads")
+        # Nor is the pointer tested against a mesh per channel.
+        self.assertNotIn("intersectObjects", self.source)
+
+    def test_the_page_holds_a_bounded_number_of_labels(self) -> None:
+        self.assertRegex(self.source, r"\nvar LABEL_MAX_DOM = \d+;")
+        self.assertEqual(self.source.count("new CSS2DObject("), 1)
+        self.assertIn("new CSS2DObject(", self._function("_set_labels"))
+        chosen = self._function("select_labels")
+        self.assertIn("i < count && shown.length < LABEL_MAX_DOM;", chosen)
+        self.assertIn("_set_labels(shown);", chosen)
+
+    def test_a_frame_is_drawn_only_when_something_changed(self) -> None:
+        drawn = re.findall(r"(?<!label_)renderer\.render\(", self.source)
+        self.assertEqual(len(drawn), 1, "one place draws, render_frame")
+        frame = self._function("render_frame")
+        self.assertLess(frame.index("if (draw_pending) {"), frame.index("renderer.render(scene, camera);"))
+        # The frame asks for the next one only while the camera has not rested or its damping may still move it.
+        self.assertEqual(frame.count("requestAnimationFrame(render_frame)"), 1)
+        self.assertIn("if ((coast_frames > 0 || !camera_at_rest) && frame_id === null)", frame)
+
+    def test_the_pixel_ratio_is_capped(self) -> None:
+        self.assertRegex(self.source, r"\nvar MAX_PIXEL_RATIO = \d+;")
+        self.assertIn("renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));", self.source)
+
+    def test_every_edge_is_drawn_unless_the_maintainer_says_otherwise(self) -> None:
+        # Hiding the edges while the camera moves is there to be switched on, and is off.
+        self.assertIn("\nvar EDGES_REST_ONLY_ABOVE = Infinity;", self.source)
+
+    def test_a_selection_is_announced_and_the_canvas_takes_the_keyboard(self) -> None:
+        self.assertIn("window.PulpitA11y.announce(text)", self.source)
+        selection = self._function("select_node")
+        self.assertIn("selection_announcement = shown.label + ' selected.", selection)
+        self.assertIn("announce(selection_announcement);", selection)
+        keyboard = self._function("init_canvas_keyboard")
+        for line in ("canvas.tabIndex = 0;", "canvas.setAttribute('aria-label', CANVAS_LABEL);"):
+            self.assertIn(line, keyboard)
+        # A channel in a list is a button that selects it, as on the 2D map, not a link to nowhere.
+        self.assertIn('<button type="button" class="node-link"', self._function("node_anchor"))
+        self.assertNotIn('href="#"', self.source)
+        # The panel's own link is hidden when the channel has no handle, and its picture is decorative.
+        panel = self._function("show_node_info")
+        self.assertIn("url_el.hidden = !key;", panel)
+        self.assertIn("alt=''", panel)

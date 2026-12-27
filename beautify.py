@@ -42,6 +42,15 @@ CSS_OPTIONS = {
 }
 MAX_PASSES = 5
 
+# Other people's libraries, kept as published (vendor.py writes the folder): never formatted, whether the
+# file is found through git, inside a folder given on the command line, or named itself.
+VENDORED = (ROOT / "webapp_engine" / "static" / "vendor",)
+
+
+def _is_vendored(path: Path) -> bool:
+    resolved = path.resolve()
+    return any(resolved.is_relative_to(folder) for folder in VENDORED)
+
 
 def _options(defaults, overrides):
     opts = defaults()
@@ -51,7 +60,7 @@ def _options(defaults, overrides):
 
 
 def _tracked_files() -> list[Path]:
-    """Every .js / .css file git knows about — vendored and generated trees are excluded by construction."""
+    """Every .js / .css file git knows about: generated trees are not tracked, `VENDORED` is left out in `main`."""
     out = subprocess.run(
         ["git", "ls-files", "-z", "*.js", "*.css"],
         cwd=ROOT,
@@ -102,7 +111,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="Exit non-zero if any file would change; write nothing")
     args = parser.parse_args()
 
-    files = _expand(args.paths) if args.paths else _tracked_files()
+    files = [path for path in (_expand(args.paths) if args.paths else _tracked_files()) if not _is_vendored(path)]
     changed = []
     for path in files:
         formatted = beautify(path)

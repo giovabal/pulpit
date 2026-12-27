@@ -136,6 +136,11 @@ function _load_year_channels() {
 var _SPARK_SKIP = { fans: true };
 // IDs of channels whose sparkline row is currently expanded (survives year switches).
 var _open_nodes = {};
+// The expansions started while the rows of the last render were drawn.
+var _reexpand = [];
+// Whether the columns of a windowed table have been widened for an expanded row since the last render: the
+// expanded cells of every row are as wide as each other.
+var _widened = false;
 
 function _expand_row(btn, tr, node) {
     return _load_year_channels().then(function() {
@@ -160,6 +165,10 @@ function _expand_row(btn, tr, node) {
             td.appendChild(inner);
         });
         btn.classList.add("open");
+        if (!_widened && tr.parentNode) {
+            window.PulpitTables.keepWidths(tr);
+            _widened = true;
+        }
     });
 }
 
@@ -292,144 +301,162 @@ function _render(d) {
         return range ? heatmapBg(val, range[0], range[1]) : "";
     }
 
-    // Clear and rebuild table
-    var table = document.getElementById("channel-table");
-    table.removeAttribute("data-sort-initialized");
-    var thead = table.querySelector("thead");
-    var tbody = table.querySelector("tbody");
-    thead.innerHTML = "";
-    tbody.innerHTML = "";
-    var existingFoot = table.querySelector("tfoot");
-    if (existingFoot) table.removeChild(existingFoot);
-
+    // One entry per column: its heading and, for a channel, the cell's text, what it sorts on and its tint.
+    // The heading and the rows are both written from this list, and so is what the table is sorted and
+    // filtered on when its rows are not all in the page (tables_sort.js).
     var has_spark = _all_years.length > 0;
 
     // Environment depth (0 = in target) is shown only when the export mixes depths — an
     // in-target-only export would carry a column of zeros.
     var has_env_depth = nodes.some(function(n) { return n.environment_depth !== null && n.environment_depth !== undefined && n.environment_depth !== 0; });
 
-    // thead
-    var htr = document.createElement("tr");
+    var columns = [];
 
-    function addTh(label, cls, isGroupStart, tip) {
-        var th = document.createElement("th");
-        th.scope = "col";
-        var c = cls || "";
-        if (isGroupStart) c = (c ? c + " " : "") + "col-group-start";
-        if (c) th.className = c;
-        th.textContent = label;
-        if (tip) th.title = tip;
-        htr.appendChild(th);
+    function addColumn(label, thCls, tdCls, isGroupStart, tip, text, sort, more) {
+        var column = { label: label, thCls: thCls, tdCls: tdCls, groupStart: isGroupStart, tip: tip, text: text, sort: sort };
+        if (more) Object.keys(more).forEach(function(k) { column[k] = more[k]; });
+        columns.push(column);
     }
-    addTh("#", "number", false, "Rank by in-strength");
-    addTh("Channel", "", false);
-    if (has_env_depth) addTh("Environment depth", "number", false, COL_TOOLTIPS.environment_depth);
-    cols.forEach(function(col) { addTh(col.label, "number", col.groupStart || false, COL_TOOLTIPS[canonicalKey(col.key)] || ""); });
-    roleCols.forEach(function(rc, i) { addTh(rc.label, "", i === 0, rc.tip); });
-    var stratGroupStart = true;
-    strategies.forEach(function(s) {
-        addTh(strategy_label(s), "", stratGroupStart, "Community the channel falls in: " + strategy_label(s));
-        stratGroupStart = false;
-    });
-    addTh("Activity", "", true, "First and last month with collected messages");
-    thead.appendChild(htr);
 
-    // tbody
-    var fragment = document.createDocumentFragment();
-    var nodeById = {};
-    nodes.forEach(function(n) { nodeById[n.id] = n; });
-
-    nodes.forEach(function(node, idx) {
-        var tr = document.createElement("tr");
-        if (has_spark) tr.dataset.nodeId = node.id;
-
-        function addTd(display, cls, sortVal, bg, link, isGroupStart) {
-            var td = document.createElement("td");
-            var c = cls || "";
-            if (isGroupStart) c = (c ? c + " " : "") + "col-group-start";
-            if (c) td.className = c;
-            if (sortVal !== "") td.setAttribute("data-sort-value", sortVal);
-            if (bg) td.setAttribute("style", bg);
-            if (link) {
-                var a = document.createElement("a");
-                a.href = link;
-                a.target = "_blank";
-                a.rel = "noopener noreferrer";
-                a.textContent = display;
-                td.appendChild(a);
-            } else { td.textContent = display; }
-            tr.appendChild(td);
-            return td;
-        }
-        var rank = String(idx + 1);
-        addTd(rank, "number", rank, "", "", false);
-
-        // Channel name cell — button inside when timeline is present
-        var nameTd = document.createElement("td");
-        if (has_spark) {
-            nameTd.style.cssText = "white-space:nowrap";
-            var nameWrap = document.createElement("span");
-            nameWrap.className = "channel-name-wrap";
-            if (webUrl(node.url)) {
-                var a = document.createElement("a");
-                a.href = webUrl(node.url);
-                a.target = "_blank";
-                a.rel = "noopener noreferrer";
-                a.textContent = node.label || node.id;
-                nameWrap.appendChild(a);
-            } else { nameWrap.appendChild(document.createTextNode(node.label || node.id)); }
-            var btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "channel-toggle";
-            btn.title = "Charts by period";
-            btn.setAttribute("aria-label", "Charts by period");
-            btn.innerHTML = '<i class="bi bi-bar-chart-steps" aria-hidden="true"></i>';
-            (function(b, row, n) { b.addEventListener("click", function() { _toggle_row(b, row, n); }); })(btn, tr, node);
-            nameWrap.appendChild(btn);
-            nameTd.appendChild(nameWrap);
-        } else {
-            if (webUrl(node.url)) {
-                var a2 = document.createElement("a");
-                a2.href = webUrl(node.url);
-                a2.target = "_blank";
-                a2.rel = "noopener noreferrer";
-                a2.textContent = node.label || node.id;
-                nameTd.appendChild(a2);
-            } else { nameTd.textContent = node.label || node.id; }
-        }
-        tr.appendChild(nameTd);
-
-        if (has_env_depth) {
+    function noSort() { return ""; }
+    addColumn("#", "number", "number", false, "Rank by in-strength", function(node, idx) { return String(idx + 1); }, function(node, idx) { return String(idx + 1); });
+    addColumn("Channel", "", "", false, "", function(node) { return String(node.label || node.id); }, noSort, { name: true });
+    if (has_env_depth) {
+        var depthText = function(node) {
             var depth = node.environment_depth;
-            var depthStr = (depth === null || depth === undefined) ? "" : String(depth);
-            addTd(depthStr || MISSING, "number", depthStr, "", "", false);
-        }
-
-        cols.forEach(function(col) {
+            return (depth === null || depth === undefined) ? "" : String(depth);
+        };
+        addColumn("Environment depth", "number", "number", false, COL_TOOLTIPS.environment_depth, function(node) { return depthText(node) || MISSING; }, depthText);
+    }
+    cols.forEach(function(col) {
+        var canon = canonicalKey(col.key);
+        addColumn(col.label, "number", "number", col.groupStart || false, COL_TOOLTIPS[canon] || "", function(node) {
             var val = node[col.key];
-            var canon = canonicalKey(col.key);
-            var displayStr = col.isBase ? fmtInt(val) : (SHARE_KEYS[canon] ? fmtShare(val) : (P_KEYS[canon] ? fmtP(val) : sigFig(val, 3)));
-            var sortV = col.isBase ? (val !== null && val !== undefined ? String(val) : "") : numSortVal(val);
-            var td = addTd(displayStr, "number", sortV, colBg(col, val), "", col.groupStart || false);
-            if (has_spark && !_SPARK_SKIP[col.key]) {
-                td.dataset.colKey = col.key;
-                td.dataset.displayVal = displayStr;
-            }
-        });
-        roleCols.forEach(function(rc, i) { addTd(node[rc.key] || MISSING, "nowrap", node[rc.key] || "", "", "", i === 0); });
-        var firstStrategy = true;
-        strategies.forEach(function(s) {
+            return col.isBase ? fmtInt(val) : (SHARE_KEYS[canon] ? fmtShare(val) : (P_KEYS[canon] ? fmtP(val) : sigFig(val, 3)));
+        }, function(node) {
+            return numSortVal(node[col.key]);
+        }, { bg: function(node) { return colBg(col, node[col.key]); }, sparkKey: has_spark && !_SPARK_SKIP[col.key] ? col.key : "" });
+    });
+    roleCols.forEach(function(rc, i) {
+        addColumn(rc.label, "", "nowrap", i === 0, rc.tip, function(node) { return String(node[rc.key] || MISSING); }, function(node) { return String(node[rc.key] || ""); });
+    });
+    strategies.forEach(function(s, i) {
+        addColumn(strategy_label(s), "", "nowrap", i === 0, "Community the channel falls in: " + strategy_label(s), function(node) {
             var comm = (node.communities || {})[s];
-            addTd(comm !== undefined && comm !== null ? communityName(comm) : MISSING, "nowrap", "", "", "", firstStrategy);
-            firstStrategy = false;
-        });
+            return comm !== undefined && comm !== null ? String(communityName(comm)) : MISSING;
+        }, noSort);
+    });
+    addColumn("Activity", "", "nowrap", true, "First and last month with collected messages", function(node) {
         var start = node.activity_start || "",
             end = node.activity_end || "";
-        addTd(start && end ? start + " – " + end : start || end || MISSING, "nowrap", start || end || "", "", "", true);
+        return start && end ? start + " – " + end : start || end || MISSING;
+    }, function(node) { return String(node.activity_start || node.activity_end || ""); });
 
-        fragment.appendChild(tr);
+    // The text of every cell, one list per column, made when first asked for.
+    var columnTexts = [];
+
+    function textsOf(c) {
+        if (!columnTexts[c]) columnTexts[c] = nodes.map(columns[c].text);
+        return columnTexts[c];
+    }
+
+    // Clear and rebuild table
+    var table = document.getElementById("channel-table");
+    table.removeAttribute("data-sort-initialized");
+    var thead = table.querySelector("thead");
+    thead.innerHTML = "";
+    var existingFoot = table.querySelector("tfoot");
+    if (existingFoot) table.removeChild(existingFoot);
+
+    // thead
+    var htr = document.createElement("tr");
+    columns.forEach(function(column) {
+        var th = document.createElement("th");
+        th.scope = "col";
+        var c = column.thCls;
+        if (column.groupStart) c = (c ? c + " " : "") + "col-group-start";
+        if (c) th.className = c;
+        th.textContent = column.label;
+        if (column.tip) th.title = column.tip;
+        htr.appendChild(th);
     });
-    tbody.appendChild(fragment);
+    thead.appendChild(htr);
+
+    // tbody: one row, built when the table asks for it — all of them at once for a table that is whole in
+    // the page, the rows in view for a windowed one.
+    _reexpand = [];
+    _widened = false;
+
+    function nameCell(tr, node) {
+        var nameTd = document.createElement("td");
+        var label = node.label || node.id;
+        var link = null;
+        if (webUrl(node.url)) {
+            link = document.createElement("a");
+            link.href = webUrl(node.url);
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = label;
+        }
+        if (!has_spark) {
+            if (link) nameTd.appendChild(link);
+            else nameTd.textContent = label;
+            return nameTd;
+        }
+        // Channel name cell — button inside when timeline is present
+        nameTd.style.cssText = "white-space:nowrap";
+        var nameWrap = document.createElement("span");
+        nameWrap.className = "channel-name-wrap";
+        nameWrap.appendChild(link || document.createTextNode(label));
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "channel-toggle";
+        btn.title = "Charts by period";
+        btn.setAttribute("aria-label", "Charts by period");
+        btn.innerHTML = '<i class="bi bi-bar-chart-steps" aria-hidden="true"></i>';
+        btn.addEventListener("click", function() { _toggle_row(btn, tr, node); });
+        nameWrap.appendChild(btn);
+        nameTd.appendChild(nameWrap);
+        // A row that was open before this render (a period switch, or the row scrolled away and back).
+        if (_open_nodes[node.id]) _reexpand.push(_expand_row(btn, tr, node));
+        return nameTd;
+    }
+
+    function renderRow(idx) {
+        var node = nodes[idx];
+        var tr = document.createElement("tr");
+        if (has_spark) tr.dataset.nodeId = node.id;
+        columns.forEach(function(column, c) {
+            if (column.name) {
+                tr.appendChild(nameCell(tr, node));
+                return;
+            }
+            var td = document.createElement("td");
+            var cls = column.tdCls;
+            if (column.groupStart) cls = (cls ? cls + " " : "") + "col-group-start";
+            if (cls) td.className = cls;
+            var display = textsOf(c)[idx];
+            var sortVal = column.sort(node, idx);
+            if (sortVal !== "") td.setAttribute("data-sort-value", sortVal);
+            var bg = column.bg ? column.bg(node) : "";
+            if (bg) td.setAttribute("style", bg);
+            td.textContent = display;
+            if (column.sparkKey) {
+                td.dataset.colKey = column.sparkKey;
+                td.dataset.displayVal = display;
+            }
+            tr.appendChild(td);
+        });
+        return tr;
+    }
+
+    window.PulpitTables.setRows(table, {
+        count: nodes.length,
+        renderRow: renderRow,
+        cells: function(idx) { return columns.map(function(_column, c) { return textsOf(c)[idx]; }); },
+        cellText: function(idx, c) { return textsOf(c)[idx]; },
+        sortValue: function(idx, c) { return columns[c].sort(nodes[idx], idx); },
+    });
 
     // tfoot — Mean ± SD per numeric column
     function colMeanSd(key) {
@@ -471,19 +498,9 @@ function _render(d) {
         fmtInt(nodes.length) + " channel" + (nodes.length !== 1 ? "s" : "") + ".";
     initSortableTables();
 
-    // Re-expand rows that were open before this render (year switch keeps sparklines alive).
-    // Collect promises so _switch_year can wait for all re-expansions before clearing _loading.
-    var reexpand = [];
-    if (has_spark && Object.keys(_open_nodes).length) {
-        tbody.querySelectorAll("tr[data-node-id]").forEach(function(tr) {
-            var nid = tr.dataset.nodeId;
-            if (_open_nodes[nid] && nodeById[nid]) {
-                var btn = tr.querySelector(".channel-toggle");
-                if (btn) reexpand.push(_expand_row(btn, tr, nodeById[nid]));
-            }
-        });
-    }
-    return Promise.all(reexpand);
+    // The rows that were open before this render are expanded again as they are drawn (a period switch keeps
+    // the sparklines alive): _switch_year waits for those of the rows drawn now before clearing _loading.
+    return Promise.all(_reexpand);
 }
 
 // ── Year switching ─────────────────────────────────────────────────────────────

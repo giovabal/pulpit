@@ -606,10 +606,10 @@ function _renderModular(payload) {
     var paneHtml = "<div class=\"tab-content\">";
     partitions.forEach(function(p, i) {
         var id = "rb-modular-" + p.replace(/[^a-z0-9_-]/gi, "_");
-        navHtml += "<li class=\"nav-item\"><a class=\"nav-link" + (i === 0 ? " active" : "") + "\"" +
+        navHtml += "<li class=\"nav-item\" role=\"presentation\"><a class=\"nav-link" + (i === 0 ? " active" : "") + "\"" +
             " data-bs-toggle=\"tab\" href=\"#" + id + "\" role=\"tab\">" + escHtml(strategy_label(p)) + "</a></li>";
         paneHtml += "<div class=\"tab-pane fade" + (i === 0 ? " show active" : "") + "\" id=\"" + id + "\" role=\"tabpanel\">" +
-            "<div class=\"rb-grid\" data-partition=\"" + p + "\"></div></div>";
+            "<div class=\"rb-grid\" data-partition=\"" + escHtml(p) + "\"></div></div>";
     });
     navHtml += "</ul>";
     paneHtml += "</div>";

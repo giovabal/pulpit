@@ -5,15 +5,13 @@
   <meta name="generator" content="Pulpit">
   <title>Pulpit project — 3D map</title>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,height=device-height,initial-scale=1,user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#123">
   <meta name="description" content="An interactive 3D map of Telegram channels and the ties between them.">
   <link rel="icon" href="favicon.ico">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-yEPZ7jP9S0QKiUQ0m3jjsO4ProIW7wvR9gXkI7JOGa2XVsw53Yke2bsdkBbjmmiX" crossorigin="anonymous">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.2/font/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="vendor/fonts/ibm-plex.css">
+  <link rel="stylesheet" href="vendor/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="vendor/bootstrap-icons/bootstrap-icons.min.css">
   <link rel="stylesheet" href="css/site.css" type="text/css">
   <link rel="stylesheet" href="css/graph.css" type="text/css" media="screen">
   <link rel="stylesheet" href="css/a11y.css" type="text/css">
@@ -32,14 +30,15 @@
   <script type="importmap">
   {
     "imports": {
-      "three":                          "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
-      "three/addons/":                  "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+      "three":                          "./vendor/three/three.module.min.js",
+      "three/addons/":                  "./vendor/three/addons/"
     }
   }
   </script>
 </head>
 <body>
 
+  <a class="skip-link sr-only-focusable" href="#canvas-container">Skip to the map</a>
   <a class="skip-link sr-only-focusable" href="#menu_container">Skip to map controls</a>
   <nav class="export-topnav export-topnav--map" aria-label="Site navigation">
     <div class="export-topnav-inner">
@@ -47,21 +46,24 @@
       <!-- pulpit:sitenav --><!-- /pulpit:sitenav -->
     </div>
   </nav>
-  <main id="canvas-container" aria-label="3D network graph"></main>
   <section class="sr-only" aria-label="Network summary">
     <h1 id="map-title">Network map</h1>
-    <p>Interactive 3D map of <strong>__NODE_COUNT__</strong> Telegram channels and the <strong>__EDGE_COUNT__</strong> ties between them. Each channel's colour shows the group it belongs to. Because the map itself can't be read by a screen reader, the same information is available <!-- pulpit:tablelinks -->from the <a href="index.html">overview page</a><!-- /pulpit:tablelinks -->.
+    <p>Interactive 3D map of <strong>__NODE_COUNT__</strong> Telegram channels and the <strong>__EDGE_COUNT__</strong> ties between them. Each channel's colour shows the group it belongs to. The map can be explored with the keyboard: its keys are read when it takes the focus, and choosing a channel opens a panel that lists the channels it cites and those citing it. The same information is available <!-- pulpit:tablelinks -->from the <a href="index.html">overview page</a><!-- /pulpit:tablelinks -->.
     </p>
   </section>
+  <!-- The map's script puts its canvas here, and gives it the keyboard's focus, its name and its keys. -->
+  <main id="canvas-container" aria-labelledby="map-title" tabindex="-1"></main>
 
-  <div id="graph-info-bar" aria-label="Active settings" role="status">
+  <div id="graph-info-bar" aria-label="Active settings" role="group">
     <button type="button" id="graph-info-toggle" aria-expanded="false" aria-controls="graph-info-chips" aria-label="Show active settings">
       <i class="bi bi-sliders2" aria-hidden="true"></i>
     </button>
     <div id="graph-info-chips"></div>
   </div>
 
-  <nav id="menu_container" class="d-flex align-items-center" aria-label="Map controls">
+  <!-- On a phone the dock is the bottom of the screen: the channel's panel as a sheet, the controls under it. -->
+  <div id="map-dock">
+  <nav id="menu_container" class="d-flex align-items-center" aria-label="Map controls" tabindex="-1">
     <button type="button" id="search_button" class="menu-button text-decoration-none text-center" data-bs-toggle="modal" data-bs-target="#search_modal" aria-label="Search channels">
       <i class="bi bi-search" aria-hidden="true"></i><span class="d-none d-sm-block menu-button-label">Search</span>
     </button>
@@ -84,16 +86,18 @@
       <i class="bi bi-gear" aria-hidden="true"></i><span class="d-none d-sm-block menu-button-label">Options</span>
     </button>
 
-    <div id="year-switcher" style="display:none" role="group" aria-label="Period filter"></div>
+    <div id="year-switcher" style="display:none" role="group" aria-label="Period"></div>
 
-    <a href="https://github.com/giovabal/pulpit" target="_blank" rel="noopener noreferrer" class="ms-auto me-2 text-decoration-none text-muted small d-none d-md-inline" title="Analysed with Pulpit">Pulpit</a>
+    <a href="https://github.com/giovabal/pulpit" target="_blank" rel="noopener noreferrer" class="menu-credit ms-auto me-2 text-decoration-none small d-none d-md-inline-block" title="Analysed with Pulpit">Pulpit</a>
   </nav>
 
   <aside id="infobar" aria-label="Channel details">
-    <button type="button" class="infobar-toggle btn btn-link p-0 text-reset infobar-close" aria-label="Close"><i class="bi bi-x-lg fs-3" aria-hidden="true"></i></button>
-    <p id="node_picture"></p>
-    <h2 id="node_label"></h2>
-    <a id="node_url" href="" target="_blank" rel="noopener noreferrer"></a> <span id="node_location"></span>
+    <div class="infobar-head">
+      <button type="button" class="infobar-toggle infobar-close" aria-label="Close channel details"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+      <p id="node_picture"></p>
+      <h2 id="node_label" tabindex="-1"></h2>
+      <a id="node_url" href="" target="_blank" rel="noopener noreferrer"></a> <span id="node_location"></span>
+    </div>
     <hr class="infobar-sep">
     <div id="node_details">
       <div class="metric-grid">
@@ -124,7 +128,7 @@
         </h3>
         <div id="collapseOne" class="accordion-collapse collapse" aria-labelledby="headingOne" data-bs-parent="#accordion">
           <div class="accordion-body">
-            <ul id="node_mutual_list" class="list-unstyled"></ul>
+            <ul id="node_mutual_list" class="list-unstyled node-list" role="list" aria-labelledby="headingOne"></ul>
           </div>
         </div>
       </div>
@@ -136,7 +140,7 @@
         </h3>
         <div id="collapseTwo" class="accordion-collapse collapse" aria-labelledby="headingTwo" data-bs-parent="#accordion">
           <div class="accordion-body">
-            <ul id="node_in_list" class="list-unstyled"></ul>
+            <ul id="node_in_list" class="list-unstyled node-list" role="list" aria-labelledby="headingTwo"></ul>
           </div>
         </div>
       </div>
@@ -148,12 +152,16 @@
         </h3>
         <div id="collapseThree" class="accordion-collapse collapse" aria-labelledby="headingThree" data-bs-parent="#accordion">
           <div class="accordion-body">
-            <ul id="node_out_list" class="list-unstyled"></ul>
+            <ul id="node_out_list" class="list-unstyled node-list" role="list" aria-labelledby="headingThree"></ul>
           </div>
         </div>
       </div>
     </div>
   </aside>
+  </div>
+
+  <div id="a11y-live-polite" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="a11y-live-assertive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
 
 
   <div id="file-protocol-notice" class="map-notice" role="alert" hidden>
@@ -162,7 +170,8 @@
   <script>
     if (location.protocol === "file:") document.getElementById("file-protocol-notice").hidden = false;
   </script>
-  <div class="modal fade" id="loading_modal" tabindex="-1" role="dialog" aria-label="Loading">
+  <!-- data-bs-focus: the loading notice does not take the keyboard's focus, which would then start from the end of the page once the notice goes. -->
+  <div class="modal fade" id="loading_modal" tabindex="-1" role="dialog" aria-label="Loading" data-bs-focus="false">
     <div class="modal-dialog" role="document" style="text-align: center; color: white;">
       <div class="spinner-border text-light" style="width: 3rem; height: 3rem;" role="status"></div><p id="loading_message"></p>
       <span class="visually-hidden">please wait...</span>
@@ -180,14 +189,14 @@
           <form id="search">
             <div class="d-flex gap-2">
               <div class="input-group">
-                <input id="search_input" type="text" name="search" placeholder="Search by name" class="form-control" aria-label="Search by name">
+                <input id="search_input" type="search" name="search" placeholder="Search by name" class="form-control" aria-label="Search channels by name" autocomplete="off" enterkeyhint="search">
                 <span class="input-group-btn">
                   <button class="btn btn-secondary" type="submit" aria-label="Search"><i class="bi bi-search" aria-hidden="true"></i></button>
                 </span>
               </div>
             </div>
           </form>
-          <div id="results" style="padding-top: 1em;"></div>
+          <section id="results" style="padding-top: 1em;" aria-label="Search results"></section>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
@@ -209,6 +218,16 @@
           <p><a href="https://github.com/giovabal/pulpit" target="_blank" rel="noopener noreferrer"><i class="bi bi-github" aria-hidden="true"></i> github.com/giovabal/pulpit</a></p>
           <hr>
           <p id="about_graph_stats"></p>
+          <details class="map-keys-list">
+            <summary>Using the map with the keyboard</summary>
+            <ul>
+              <li><kbd>Tab</kbd> reaches the map, then its controls and the channel's panel.</li>
+              <li>On the map: arrow keys rotate the view, <kbd>Shift</kbd> and an arrow key move it, <kbd>+</kbd> and <kbd>-</kbd> zoom, <kbd>0</kbd> resets it.</li>
+              <li><kbd>Page Down</kbd> and <kbd>Page Up</kbd> select the next and the previous channel, largest first.</li>
+              <li>The panel of the selected channel lists the channels it cites and those citing it: choosing one selects that channel.</li>
+              <li><kbd>Escape</kbd> clears the selection and returns to the map.</li>
+            </ul>
+          </details>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
@@ -303,7 +322,7 @@
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js" integrity="sha384-WyOxWvTyr1QaMPfiPJSv76iReVthorl5uWlFtZPyK0IEB0hGzo9y5Bp9mYanr8Bu" crossorigin="anonymous"></script>
+  <script src="vendor/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="js/a11y.js"></script>
   <script type="module" src="js/graph3d.js"></script>
 </body>

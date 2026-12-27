@@ -1,6 +1,6 @@
 # Technology stack
 
-What Pulpit is built with, what each part does, and what it needs to run. The exact versions are pinned in `requirements.txt` (Python packages) and in the page templates (browser libraries). Every export records the versions that computed it in [`PARAMETERS.md`](export-formats.md#parametersmd--the-parameters-of-the-run).
+What Pulpit is built with, what each part does, and what it needs to run. The exact versions are pinned in `requirements.txt` (Python packages) and in `vendor.py` (browser libraries). Every export records the versions that computed it in [`PARAMETERS.md`](export-formats.md#parametersmd--the-parameters-of-the-run).
 
 ---
 
@@ -26,7 +26,7 @@ What Pulpit is built with, what each part does, and what it needs to run. The ex
 - **The Operations panel runs those commands as subprocesses** and follows their output. There is no task queue, message broker or separate worker to install.
 - **The web server** is Django's own: `run.sh` / `run.bat` start `python manage.py runserver`. The standard WSGI and ASGI entry points (`webapp_engine/wsgi.py`, `webapp_engine/asgi.py`) are there for running Pulpit behind a production server.
 - **The cache** is Django's file-based cache in `tmp/django-cache/`: no cache server.
-- **An export is a static web site**: HTML pages, JSON files the pages read with JavaScript, and downloads (CSV, XLSX, GEXF, GraphML). Viewing it needs no Pulpit, Python or database. It does need a web server ([Opening the output files](export-formats.md#opening-the-output-files-http-server-vs-direct-file-access)) and, for the maps and charts, an [internet connection](#what-needs-an-internet-connection).
+- **An export is a static web site**: HTML pages, JSON files the pages read with JavaScript, and downloads (CSV, XLSX, GEXF, GraphML). Viewing it needs no Pulpit, Python or database, and [no internet connection](#what-needs-an-internet-connection): the libraries and fonts its pages use are in the folder. It does need a web server, which can be one on your own computer ([Opening the output files](export-formats.md#opening-the-output-files-http-server-vs-direct-file-access)).
 
 ---
 
@@ -105,17 +105,44 @@ The pages are written in plain JavaScript, with no framework and no build step. 
 | Page | Library |
 | :--- | :------ |
 | Structural and coordination 2D maps | [Sigma.js](https://www.sigmajs.org/) (WebGL) with graphology and `@sigma/node-border` |
-| Structural and coordination 3D maps | [Three.js](https://threejs.org/) (WebGL) |
+| Structural and coordination 3D maps | [Three.js](https://threejs.org/) (WebGL), with its orbit controls, wide lines and HTML labels |
 | Pages with charts (network statistics, robustness, activity, audience, event impact) | [Chart.js](https://www.chartjs.org/), with its zoom and annotation plugins |
-| Every page but the maps | Bootstrap and Bootstrap Icons |
+| Every page | Bootstrap and Bootstrap Icons |
 
-The maps need a browser with WebGL. Every page uses the IBM Plex Sans and IBM Plex Mono fonts.
+The maps need a browser with WebGL. Every page uses the IBM Plex Sans, IBM Plex Mono and IBM Plex Serif fonts.
+
+### The libraries are part of Pulpit
+
+The libraries and the fonts are in the repository, in `webapp_engine/static/vendor/`, each with its licence beside it. The web interface serves them itself (`/static/vendor/…`) and every export gets its own copy (`vendor/`, about 2.8 MB, the same for a small and a large export). No page names another host for a script, a stylesheet, a font or a picture.
+
+| Folder | What it holds | Licence |
+| :----- | :------------ | :------ |
+| `bootstrap/` | Bootstrap: the stylesheet and the script, which has Popper inside | MIT |
+| `bootstrap-icons/` | Bootstrap Icons: the stylesheet and the icon font (woff2) | MIT |
+| `chartjs/` | Chart.js, chartjs-plugin-zoom, chartjs-plugin-annotation | MIT |
+| `sigma/` | sigma with its `rendering`, `utils` and `primitives` entry points, graphology, `@sigma/node-border`, as ES modules | MIT |
+| `three/` | three.js as one module, and the add-ons the 3D map imports | MIT |
+| `lottie-web/` | lottie-web, the light player (web interface only: not copied into an export) | MIT |
+| `fonts/` | IBM Plex Sans (400–700), Mono (400, 500, 700) and Serif (400, 500, 700, 400 italic), woff2, as Google Fonts serves them | SIL OFL 1.1 |
+
+The version of each is in `webapp_engine/static/vendor/README.md`, which is written with the files and travels with every export.
+
+The fonts are split as Google Fonts splits them, one file per group of characters (Latin, extended Latin, Cyrillic, extended Cyrillic, Greek, Vietnamese, and box-drawing symbols for Mono): a browser reads only the groups a page uses, so a channel named in Cyrillic costs one more small file, not the whole family.
+
+**`python vendor.py`** writes the folder, and is the only thing that does. It takes each library at the version pinned at the top of the script from the npm registry, copies the files the library publishes for browsers, builds the sigma modules and the three.js module with esbuild (sigma and graphology publish no single file a browser can import), downloads the fonts, and records in `vendor.lock.json` the registry's checksum of each package, each font file's address and the SHA-256 of every file it wrote. To move to another version, change the number in `vendor.py`, run it, look at both maps and a chart page, and commit the folder with the lock: no page and no other document names a version. `python vendor.py --check` rebuilds in a temporary folder and reports any difference; the test suite checks the folder against the lock without the network. The files are left out of `beautify.py` and of ESLint.
 
 ### What needs an internet connection
 
-These libraries and the fonts are not bundled with Pulpit: pages load them from public CDNs (jsDelivr, esm.sh, Google Fonts) when they open. Both the web interface and the exports need an internet connection in the viewer's browser. Without it, the maps and charts do not draw. The downloads (CSV, XLSX, GEXF, GraphML) and the JSON data are complete files that open without one.
+Looking at Pulpit's pages needs none. The web interface and an export work with the network off, the maps and charts included, and a reader's browser contacts no service but the server the pages come from: no content delivery network sees who opens an export. (Up to version 0.33 the pages loaded their libraries from jsDelivr, esm.sh and Google Fonts; an export written then still does.)
 
-Each viewer's browser therefore contacts these services, which see the viewer's IP address. An export published with the default private policy tells the browser to send no referrer, so they do not learn which export is being viewed ([Publishing an export](export-formats.md#publishing-an-export)).
+What does use the network:
+
+- **Crawling and searching**, which talk to Telegram.
+- **The update notice**: the web interface's server asks GitHub once a day whether a newer Pulpit exists. Nothing is sent but the request, and without a connection the notice simply never shows.
+- **Links a reader chooses to follow**: a channel or a message on Telegram, the documentation, the map's share menu.
+- **Installing or changing Pulpit**: `pip`, `npm`, `vendor.py`.
+
+A page of an export still has to come from a web server, even one on the same computer: a browser does not let a page opened from a folder (`file://`) read the data files beside it ([Opening the output files](export-formats.md#opening-the-output-files-http-server-vs-direct-file-access)).
 
 ---
 

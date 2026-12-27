@@ -54,6 +54,25 @@ var colored_edges = true;
 var show_edge_weight = false; // off by default; maps edge weight → line thickness
 var show_edge_arrows = false; // off by default; draws an arrowhead at each edge's target
 var edge_opacity = 0.25; // live edge alpha; re-syncs to the style's value on style change, overridable by the opacity slider
+var selected_node = null; // the channel whose panel is open
+var panel_counts = { mutual: 0, cited_by: 0, cites: 0 }; // what the open panel's three lists hold
+var rank_cache = { key: '', ids: [], settled: false }; // the channels in the order N and P walk them
+
+// The keyboard on the map. A press of an arrow key moves the view by this share of what it shows, a press of
+// + or - multiplies the zoom by KEY_ZOOM_FACTOR.
+var KEY_PAN_SHARE = 0.15;
+var KEY_ZOOM_FACTOR = 1.5;
+// A channel chosen from a list or with the keyboard is brought into view when it lies outside the part of
+// the map no panel covers, or within this many pixels of its edge.
+var IN_VIEW_MARGIN = 24;
+// The camera's move to it, in milliseconds (none when the reader asked for reduced motion).
+var IN_VIEW_MS = 250;
+var reduce_motion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+
+// A transition's duration: none for a reader who asked for reduced motion.
+function motion_ms(ms) { return reduce_motion.matches ? 0 : ms; }
+
+function announce(text) { if (window.PulpitA11y) window.PulpitA11y.announce(text); }
 
 // Sigma edge `size` units for the weighted-edge view. Sigma floors rendered
 // thickness at MIN_EDGE_THICKNESS, so the thinnest edges still read; the
@@ -415,8 +434,10 @@ function node_sort(x, y) {
 function get_anchor(node) {
     var color = node.originalColor || '#ccc';
     var label = active_strategy ? groupLabelOf(node, active_strategy) : '';
-    return '<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + escHtml(color) + '" title="' + escHtml(label) + '"></i>' +
-        ' <a href="#" class="node-link" data-node-id="' + escHtml(node.id) + '">' + escHtml(node.label || node.id) + '</a>';
+    // A button, not a link: choosing it selects the channel on the map. The colour's group is said in words too.
+    return '<button type="button" class="node-link" data-node-id="' + escHtml(node.id) + '">' +
+        '<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + escHtml(color) + '" title="' + escHtml(label) + '"></i> ' +
+        escHtml(node.label || node.id) + (label ? '<span class="sr-only">, ' + escHtml(label) + '</span>' : '') + '</button>';
 }
 
 function get_group(node) {
@@ -457,7 +478,9 @@ function show_node_info(nodeId) {
     var urlEl = el('node_url');
     urlEl.textContent = key ? '@' + key : '';
     urlEl.href = (node.url && /^https?:\/\//.test(node.url)) ? node.url : '#';
-    el('node_picture').innerHTML = node.pic ? "<img src='" + escHtml(node.pic) + "' style='max-width: 60px;' />" : '';
+    urlEl.hidden = !key; // no handle to show: an empty link would still take the keyboard's focus
+    // The picture adds nothing to the name beside it: an empty alt keeps it out of a screen reader's way.
+    el('node_picture').innerHTML = node.pic ? "<img src='" + escHtml(node.pic) + "' alt='' style='max-width: 60px;' />" : '';
     el('node_group').innerHTML = get_group(node);
     el('node_followers_count').textContent = (node.fans != null) ? Number(node.fans).toLocaleString() : '—';
     var measures_html = '';
@@ -485,6 +508,7 @@ function show_node_info(nodeId) {
     el('node_in_list').innerHTML = inbound.join('');
     el('node_out_count').innerHTML = outbound.length;
     el('node_out_list').innerHTML = outbound.join('');
+    panel_counts = { mutual: mutual.length, cited_by: inbound.length, cites: outbound.length };
     el('infobar').style.display = 'block';
 }
 
@@ -699,7 +723,7 @@ function build_legend(strategyData) {
         var color = escHtml(group.color);
         legend_items.push(
             '<li style="padding-bottom: .75em;">' +
-            '<i class="bi bi-circle-fill" style="color: ' + color + ';"></i> ' + escHtml(group.text) + ', ' + escHtml(group.count) + ' channels' +
+            '<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + color + ';"></i> ' + escHtml(group.text) + ', ' + escHtml(group.count) + ' channels' +
             '</li>'
         );
         group_select_items.push('<option value="' + escHtml(group.value) + '">' + escHtml(group.text) + '</option>');
@@ -728,15 +752,19 @@ function search(word, result_el) {
     });
     matches.sort(node_sort);
 
-    var html = ['<b>Results:</b> <ul class="list-unstyled">'];
+    // The count comes first, and is announced: a reader hears how long the list is before walking it.
+    var count = matches.length === 1 ? '1 channel' : matches.length + ' channels';
+    var html = [];
     if (matches.length > 0) {
+        html.push('<p class="search-count"><b>Results:</b> ' + count + '</p><ul class="list-unstyled node-list" role="list">');
         matches.forEach(function(n) { html.push('<li>' + get_anchor(n) + '</li>'); });
-        html.push('</ul><i>' + (matches.length === 1 ? '1 channel' : matches.length + ' channels') + '</i>');
+        html.push('</ul>');
     } else {
-        html.push('<li><i>No results.</i></li></ul>');
+        html.push('<p class="search-count"><b>Results:</b> <i>No results.</i></p>');
     }
     result_el.innerHTML = html.join('');
     result_el.style.display = '';
+    announce(matches.length > 0 ? count + ' found. Choose one to select it on the map.' : 'No channel found.');
 }
 
 // =============================================================================
@@ -746,6 +774,7 @@ function search(word, result_el) {
 function select_node(nodeId) {
     var neighbors = new Set(graph.neighbors(nodeId));
     neighbors.add(nodeId);
+    selected_node = nodeId;
     show_node_info(nodeId);
     graph.nodes().forEach(function(id) {
         graph.setNodeAttribute(id, 'color',
@@ -778,10 +807,205 @@ function click_node(nodeId) {
     // Selection mutates node colours; an in-flight year/layout animation also
     // mutates colours and positions per frame, so let the animation finish
     // first to avoid a visual race.
-    if (animation_frame_id) return;
+    if (animation_frame_id || !graph.hasNode(nodeId)) return false;
     if (!is_graph_completely_rendered) reset_colors();
     select_node(nodeId);
+    return true;
 }
+
+// =============================================================================
+// The map without a mouse: keyboard, focus and what a screen reader is told
+// =============================================================================
+
+// The channels in the order N and P walk them: by the measure that sets their size, largest first, then by
+// name. Kept until the measure, the period or the number of channels changes.
+function ranked_nodes() {
+    var metric = el('size-select').value || 'in_deg';
+    var key = metric + '|' + current_data_dir + '|' + graph.order;
+    // An order read while a period is still being drawn is of the in-between graph: it is not kept.
+    var settled = graph_loaded && is_graph_completely_rendered;
+    if (rank_cache.key !== key || !rank_cache.settled) {
+        var rows = graph.mapNodes(function(id, attributes) {
+            return { id: id, value: Number(attributes[metric]) || 0, label: attributes.label || id };
+        });
+        rows.sort(function(a, b) { return (b.value - a.value) || a.label.localeCompare(b.label); });
+        rank_cache = { key: key, ids: rows.map(function(row) { return row.id; }), settled: settled };
+    }
+    return rank_cache.ids;
+}
+
+function size_measure_name() {
+    var sel = el('size-select');
+    return sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : 'size';
+}
+
+// What a screen reader hears when a channel is selected: its name, where it stands when it was reached by
+// rank, and what the panel now shows.
+function announce_selection(nodeId, with_rank) {
+    var label = graph.getNodeAttribute(nodeId, 'label') || nodeId;
+    var text = label + ' selected';
+    if (with_rank) {
+        var ids = ranked_nodes();
+        text += ', ' + (ids.indexOf(nodeId) + 1) + ' of ' + ids.length + ' by ' + size_measure_name();
+    }
+    var ties = panel_counts.mutual === 1 ? '1 mutual tie' : panel_counts.mutual + ' mutual ties';
+    text += '. The panel shows its figures and its neighbours: ' + ties + ', cited by ' + panel_counts.cited_by +
+        ', cites ' + panel_counts.cites + '.';
+    announce(text);
+}
+
+// The channel's panel is a column on the right on a wide screen and a sheet along the bottom on a phone
+// (graph.css): a sheet is as wide as the map.
+function panel_is_sheet() {
+    var panel = el('infobar');
+    return panel.offsetWidth > 0 && panel.offsetWidth >= el(app_settings.container).offsetWidth * 0.9;
+}
+
+// The part of the map no panel covers, in the canvas' own pixels.
+function uncovered_view() {
+    var box = el(app_settings.container).getBoundingClientRect();
+    var view = { left: 0, top: 0, right: box.width, bottom: box.height };
+    var panel = el('infobar');
+    if (panel.style.display !== 'none' && panel.offsetWidth > 0) {
+        var p = panel.getBoundingClientRect();
+        if (panel_is_sheet()) view.bottom = Math.max(view.top + 1, p.top - box.top);
+        else view.right = Math.max(view.left + 1, p.left - box.left);
+    }
+    return view;
+}
+
+// Bring a channel into the uncovered part of the map when it is outside it (the zoom is kept).
+function bring_into_view(nodeId) {
+    var point = sigma_instance.graphToViewport({ x: graph.getNodeAttribute(nodeId, 'x'), y: graph.getNodeAttribute(nodeId, 'y') });
+    var view = uncovered_view();
+    if (point.x >= view.left + IN_VIEW_MARGIN && point.x <= view.right - IN_VIEW_MARGIN &&
+        point.y >= view.top + IN_VIEW_MARGIN && point.y <= view.bottom - IN_VIEW_MARGIN) return;
+    var from = sigma_instance.viewportToFramedGraph(point);
+    var to = sigma_instance.viewportToFramedGraph({ x: (view.left + view.right) / 2, y: (view.top + view.bottom) / 2 });
+    var camera = sigma_instance.getCamera();
+    var state = camera.getState();
+    var target = { x: state.x + from.x - to.x, y: state.y + from.y - to.y };
+    if (motion_ms(IN_VIEW_MS)) camera.animate(target, { duration: IN_VIEW_MS });
+    else camera.setState(target);
+}
+
+// A channel chosen from a list (search, a neighbour) or with the keyboard: select it, bring it into view, say
+// it. `focus_panel` moves the keyboard to the panel's heading, from where Tab reaches the neighbour lists.
+function choose_node(nodeId, options) {
+    if (!click_node(nodeId)) return false;
+    bring_into_view(nodeId);
+    announce_selection(nodeId, !!(options && options.with_rank));
+    if (options && options.focus_panel) el('node_label').focus();
+    return true;
+}
+
+// N / P, Home / End on the map: the next or previous channel by rank, or the one at `index`.
+function step_selection(delta, index) {
+    var ids = ranked_nodes();
+    if (!ids.length) return;
+    var at = selected_node === null ? -1 : ids.indexOf(selected_node);
+    var next = index !== undefined ? index : (at === -1 ? (delta > 0 ? 0 : ids.length - 1) : at + delta);
+    if (next < 0 || next >= ids.length) {
+        announce(next < 0 ? 'First channel.' : 'Last channel.');
+        return;
+    }
+    choose_node(ids[next], { with_rank: true });
+}
+
+// Close the channel's panel and clear the selection. The keyboard goes back to the map when it was in the panel.
+function close_panel() {
+    var panel = el('infobar');
+    var was_open = panel.style.display !== 'none' && panel.offsetWidth > 0;
+    var had_focus = panel.contains(document.activeElement);
+    panel.style.display = 'none';
+    selected_node = null;
+    if (!is_graph_completely_rendered) reset_colors();
+    if (had_focus) el(app_settings.container).focus();
+    if (was_open) announce('Panel closed, selection cleared.');
+}
+
+function move_camera(change) {
+    var camera = sigma_instance.getCamera();
+    var state = camera.getState();
+    camera.setState(change(state));
+}
+
+function zoom_by(factor) {
+    move_camera(function(state) { return { ratio: state.ratio / factor }; });
+}
+
+function map_keydown(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    var handled = true;
+    switch (event.key) {
+        // The camera's y grows upwards: the up arrow shows what lies above.
+        case 'ArrowLeft':
+            move_camera(function(s) { return { x: s.x - KEY_PAN_SHARE * s.ratio }; });
+            break;
+        case 'ArrowRight':
+            move_camera(function(s) { return { x: s.x + KEY_PAN_SHARE * s.ratio }; });
+            break;
+        case 'ArrowUp':
+            move_camera(function(s) { return { y: s.y + KEY_PAN_SHARE * s.ratio }; });
+            break;
+        case 'ArrowDown':
+            move_camera(function(s) { return { y: s.y - KEY_PAN_SHARE * s.ratio }; });
+            break;
+        case '+':
+        case '=':
+            zoom_by(KEY_ZOOM_FACTOR);
+            announce('Zoom ' + Math.round(100 / sigma_instance.getCamera().getState().ratio) + '%');
+            break;
+        case '-':
+        case '_':
+            zoom_by(1 / KEY_ZOOM_FACTOR);
+            announce('Zoom ' + Math.round(100 / sigma_instance.getCamera().getState().ratio) + '%');
+            break;
+        case '0':
+            sigma_instance.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
+            announce('The whole map.');
+            break;
+        case 'n':
+        case 'N':
+            step_selection(1);
+            break;
+        case 'p':
+        case 'P':
+            step_selection(-1);
+            break;
+        case 'Home':
+            step_selection(0, 0);
+            break;
+        case 'End':
+            step_selection(0, ranked_nodes().length - 1);
+            break;
+        case 'Enter':
+        case ' ':
+            if (selected_node !== null && el('infobar').style.display !== 'none') el('node_label').focus();
+            else announce('No channel is selected. Press N for the first channel, or slash to search.');
+            break;
+        case '/':
+            bootstrap.Modal.getOrCreateInstance(el('search_modal')).show();
+            break;
+        default:
+            handled = false;
+    }
+    if (handled) event.preventDefault();
+}
+
+// What a browser harness reads to follow the map (nothing here changes it).
+window.PulpitMap = {
+    zoom: function() { return 1 / sigma_instance.getCamera().getState().ratio; },
+    camera: function() { return sigma_instance.getCamera().getState(); },
+    selected: function() { return selected_node; },
+    nodes: function() { return graph.nodes(); },
+    ranked: function() { return ranked_nodes().slice(); },
+    nodeViewport: function(id) {
+        var point = sigma_instance.graphToViewport({ x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') });
+        var box = el(app_settings.container).getBoundingClientRect();
+        return { x: box.left + point.x, y: box.top + point.y, size: graph.getNodeAttribute(id, 'size') };
+    },
+};
 
 // =============================================================================
 // Graph loading
@@ -930,13 +1154,19 @@ function update_year_buttons_active(year_str) {
 
     // All button
     var all_btn = container.querySelector('.year-btn--all');
-    if (all_btn) all_btn.classList.toggle('active', active_year === 'all');
+    if (all_btn) {
+        all_btn.classList.toggle('active', active_year === 'all');
+        all_btn.setAttribute('aria-pressed', String(active_year === 'all'));
+    }
 
     // Dropdown toggle label and drop-item highlights
     var lbl = el('year-drop-label');
     if (lbl) lbl.textContent = (active_year === 'all') ? '—' : (_period_labels[active_year] || active_year);
+    var drop_btn = el('year-drop-btn');
+    if (drop_btn) drop_btn.setAttribute('aria-label', 'Choose a period' + (active_year === 'all' ? '' : ', now ' + (_period_labels[active_year] || active_year)));
     container.querySelectorAll('.year-drop-item').forEach(function(btn) {
         btn.classList.toggle('active', btn.dataset.year === active_year);
+        btn.setAttribute('aria-pressed', String(btn.dataset.year === active_year));
     });
 
     // Prev / next disabled state
@@ -978,18 +1208,19 @@ function init_year_switcher(timeline) {
         _year_switcher_inited = true;
 
         container.innerHTML = [
-            '<button class="year-btn year-btn--nav" id="year-prev" aria-label="Previous period" disabled>',
+            '<button type="button" class="year-btn year-btn--nav" id="year-prev" aria-label="Previous period" disabled>',
             '<i class="bi bi-chevron-left" aria-hidden="true"></i></button>',
-            '<button class="year-btn year-btn--all" data-year="all" title="All periods">All periods</button>',
+            '<button type="button" class="year-btn year-btn--all" data-year="all" title="All periods">All periods</button>',
             '<span class="year-sep" aria-hidden="true"></span>',
             '<div class="year-drop-wrap">',
-            '<button class="year-btn year-drop-toggle" id="year-drop-btn" aria-haspopup="listbox" aria-expanded="false">',
+            // A button that shows and hides a group of buttons, one per period: the one on show is pressed.
+            '<button type="button" class="year-btn year-drop-toggle" id="year-drop-btn" aria-label="Choose a period" aria-controls="year-drop-menu" aria-expanded="false">',
             '<span id="year-drop-label">—</span>',
             '<i class="bi bi-chevron-up year-chevron" aria-hidden="true"></i>',
             '</button>',
-            '<div class="year-drop-menu" id="year-drop-menu" role="listbox"></div>',
+            '<div class="year-drop-menu" id="year-drop-menu" role="group" aria-label="Periods"></div>',
             '</div>',
-            '<button class="year-btn year-btn--nav" id="year-next" aria-label="Next period">',
+            '<button type="button" class="year-btn year-btn--nav" id="year-next" aria-label="Next period">',
             '<i class="bi bi-chevron-right" aria-hidden="true"></i></button>',
         ].join('');
 
@@ -997,6 +1228,7 @@ function init_year_switcher(timeline) {
         var drop_menu = el('year-drop-menu');
         years_with_graph.forEach(function(entry) {
             var item = document.createElement('button');
+            item.type = 'button';
             item.className = 'year-btn year-drop-item';
             item.dataset.year = entry.key;
             item.textContent = entry.label;
@@ -1041,6 +1273,13 @@ function init_year_switcher(timeline) {
         });
 
         document.addEventListener('click', function() { _year_drop_close(); });
+        // Escape closes the list of periods and gives the keyboard back to its button.
+        container.addEventListener('keydown', function(e) {
+            if (e.key !== 'Escape' || !el('year-drop-menu').classList.contains('open')) return;
+            e.stopPropagation();
+            _year_drop_close();
+            el('year-drop-btn').focus();
+        });
     }
 
     update_year_buttons_active('all');
@@ -1133,7 +1372,7 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
 
     function step(ts) {
         if (!start_ts) start_ts = ts;
-        var raw = Math.min((ts - start_ts) / duration_ms, 1);
+        var raw = duration_ms > 0 ? Math.min((ts - start_ts) / duration_ms, 1) : 1;
         var e = _ease(raw);
 
         // Nodes in both years: glide to new position, adjust size
@@ -1191,6 +1430,8 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
 
                 el('about_graph_stats').innerHTML =
                     graph.nodes().length + ' channels, ' + graph.edges().length + ' connections';
+                announce((active_year === 'all' || active_year === null ? 'All periods' : (_period_labels[active_year] || active_year)) +
+                    ': ' + graph.nodes().length + ' channels, ' + graph.edges().length + ' connections.');
                 graph_loaded = true;
                 apply_edge_styles();
                 apply_edge_widths();
@@ -1222,7 +1463,7 @@ function animate_layout_transition(new_pos_data, duration_ms) {
 
     function step(ts) {
         if (!start_ts) start_ts = ts;
-        var raw = Math.min((ts - start_ts) / duration_ms, 1);
+        var raw = duration_ms > 0 ? Math.min((ts - start_ts) / duration_ms, 1) : 1;
         var e = _ease(raw);
         graph.nodes().forEach(function(id) {
             var s = snap[id],
@@ -1271,12 +1512,12 @@ function switch_layout(algo) {
     var filename = algo === 'fa2' ? 'channel_position.json' : 'channel_position_' + algo + '.json';
     var cache_key = algo + ':' + current_data_dir;
     if (layout_cache[cache_key]) {
-        animate_layout_transition(layout_cache[cache_key], 600);
+        animate_layout_transition(layout_cache[cache_key], motion_ms(600));
     } else {
         fetchJson(current_data_dir + filename)
             .then(function(data) {
                 layout_cache[cache_key] = data;
-                animate_layout_transition(data, 600);
+                animate_layout_transition(data, motion_ms(600));
             })
             .catch(function(err) {
                 console.error('Failed to load layout', algo, err);
@@ -1297,20 +1538,22 @@ function reload_graph(data_dir) {
     graph_loaded = false;
     accessory_loaded = false;
     is_graph_completely_rendered = false;
+    if (el('infobar').contains(document.activeElement)) el(app_settings.container).focus();
     el('infobar').style.display = 'none';
     el('node_details').style.display = 'none';
+    selected_node = null;
 
     var yc = year_cache[data_dir];
 
     if (active_layout === 'fa2') {
         if (yc) {
-            animate_year_transition(yc.pos, yc.ch, 700);
+            animate_year_transition(yc.pos, yc.ch, motion_ms(700));
         } else {
             Promise.all([
                 fetchJson(data_dir + 'channel_position.json'),
                 fetchJson(data_dir + 'channels.json'),
             ]).then(function(results) {
-                animate_year_transition(results[0], results[1], 700);
+                animate_year_transition(results[0], results[1], motion_ms(700));
             }).catch(function(err) {
                 console.error('reload_graph fetch failed for', data_dir, err);
             });
@@ -1325,7 +1568,7 @@ function reload_graph(data_dir) {
             Promise.resolve(yc.ch) :
             fetchJson(data_dir + 'channels.json');
         Promise.all([pos_p, ch_p]).then(function(results) {
-            animate_year_transition(results[0], results[1], 700);
+            animate_year_transition(results[0], results[1], motion_ms(700));
         }).catch(function() {
             console.error('reload_graph: layout', active_layout, 'not available for', data_dir, '— falling back to FA2');
             active_layout = 'fa2';
@@ -1397,8 +1640,13 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Sigma click handlers registered once here (not inside get_data to avoid duplicates on reload)
     sigma_instance.on('clickNode', function(event) {
-        click_node(event.node);
+        if (!click_node(event.node)) return;
+        // On a phone the panel is a sheet over the lower half of the map: a channel tapped there would
+        // disappear under it. On a wide screen a click leaves the map where it is, as it always did.
+        if (panel_is_sheet()) bring_into_view(event.node);
+        announce_selection(event.node, false);
     });
+    el(app_settings.container).addEventListener('keydown', map_keydown);
     sigma_instance.on('clickStage', function() {
         if (!is_graph_completely_rendered) reset_colors();
     });
@@ -1426,18 +1674,43 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     document.querySelectorAll('.infobar-toggle').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-            var infobar = el('infobar');
-            infobar.style.display = infobar.style.display === 'none' ? 'block' : 'none';
-            if (!is_graph_completely_rendered) reset_colors();
-        });
+        btn.addEventListener('click', close_panel);
     });
 
+    // Escape closes the channel's panel from the panel itself and from the map; a dialog or a menu that is
+    // open takes the key first.
+    document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        if (document.querySelector('.modal.show, .dropdown-menu.show')) return;
+        var panel = el('infobar');
+        if (panel.style.display === 'none' || !panel.offsetWidth) return;
+        var active = document.activeElement;
+        if (panel.contains(active) || active === el(app_settings.container) || active === document.body) close_panel();
+    });
+
+    // A channel chosen in a list: a neighbour in the panel, or a search result. The search dialog closes, and
+    // the keyboard lands on the panel's heading: the dialog must be gone first, or it would take the focus
+    // back, and what is said while it is open may not be read.
     document.addEventListener('click', function(e) {
-        var link = e.target.closest('a.node-link');
+        var link = e.target.closest('.node-link');
         if (!link) return;
         e.preventDefault();
-        click_node(link.dataset.nodeId);
+        var node_id = link.dataset.nodeId;
+        var dialog = link.closest('#search_modal');
+        if (!dialog) {
+            choose_node(node_id, { focus_panel: true });
+            return;
+        }
+        if (!click_node(node_id)) return;
+        dialog.addEventListener('hidden.bs.modal', function() {
+            setTimeout(function() {
+                if (selected_node !== node_id) return;
+                bring_into_view(node_id);
+                announce_selection(node_id, false);
+                el('node_label').focus();
+            }, 0);
+        }, { once: true });
+        bootstrap.Modal.getOrCreateInstance(dialog).hide();
     });
 
     el('size-select').addEventListener('change', function() {

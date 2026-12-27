@@ -59,7 +59,7 @@ Analyses you switch on when you have a question for them.
 | [Operations defaults](operations-defaults.md) | How the forms of the Operations page, the command line and the saved defaults relate. |
 | [Configuration reference](configuration.md) | Every setting, with its default. |
 | [Backup and migration](backup-and-migration.md) | Copy a whole installation, to back it up or to move it to another machine. |
-| [Technology stack](technology-stack.md) | What Pulpit is built with, and what needs an internet connection. |
+| [Technology stack](technology-stack.md) | What Pulpit is built with, and what uses the network. |
 | [Changelog](../CHANGELOG.md) | What each version brought. |
 
 ---

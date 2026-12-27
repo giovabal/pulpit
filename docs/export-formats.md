@@ -55,6 +55,7 @@ exports/
     .htaccess, _headers     ← no-index HTTP headers for Apache / Netlify / Cloudflare Pages (without --seo)
     sitemap.xml             ← the indexable pages (with --seo --public-url)
     css/, js/, favicon.ico, pulpit_logo.svg  ← what the pages share
+    vendor/                 ← the libraries and fonts the pages use, each with its licence (always; about 2.8 MB)
     data/                   ← the JSON the pages read
       channels.json, channel_position.json, channel_position_3d.json, communities.json, meta.json,
       network_metrics.json, timeline.json (with --timeline-step), and each analysis' own file:
@@ -80,6 +81,15 @@ All output first goes to a `<name>.tmp` staging directory. Only after every file
 The landing page, the methods record and the data dictionary open straight from disk (`file://`). Every other page
 reads its data with JavaScript (`fetch()`), which browsers block for pages opened from disk: serve the folder over
 HTTP. The downloads (spreadsheets, CSV, GEXF, GraphML) open in any program.
+
+**No internet connection is needed.** The folder holds everything its pages use: Pulpit's own styles and scripts
+(`css/`, `js/`) and, in `vendor/`, the libraries that draw the maps and charts, the icons and the fonts, with their
+licences and a `README.md` naming each version. No page asks another host for anything, so an export served on a
+computer with the network off, or on a closed network, shows every map and chart, and a published one does not tell
+a third party who opens it. The `vendor/` folder is about 2.8 MB whatever the size of the network; it must travel
+with the pages, so copy or upload the whole export folder
+([Technology stack § The libraries are part of Pulpit](technology-stack.md#the-libraries-are-part-of-pulpit)).
+An export written by Pulpit 0.33 or earlier loads its libraries from the internet instead, and keeps doing so.
 
 **Quickest way to serve locally:**
 
@@ -194,6 +204,34 @@ Generated with `--graph-2d`. **Requires an HTTP server** — see [Opening the ou
 
 > **[PLACEHOLDER: `images/workflow-timeline-nav.gif`]** Period navigator: step through the timeline's periods with animated transitions.
 
+### Keyboard, screen reader and phone
+
+The map can be read without a mouse. **Tab** reaches it (the first stop of the page is a *Skip to the map* link), and
+while it holds the focus its keys show at the top of the screen:
+
+| Key | What it does |
+|:----|:-------------|
+| Arrow keys | Move the view |
+| `+` `-` `0` | Zoom in, zoom out, show the whole map |
+| `N` `P` | Select the next / the previous channel, in the order of the measure that sets the channels' size, largest first |
+| `Home` `End` | Select the first / the last channel of that order |
+| `Enter` | Move to the selected channel's panel |
+| `/` | Open the search |
+| `Escape` | Close the panel, clear the selection and return to the map |
+
+Selecting a channel — with a click, from the search or with the keys — is announced to a screen reader with its name
+and how many channels it cites and is cited by (stepping with the keys also says its place in the order); a selected channel outside the view is brought
+into it. In the panel, *Mutual ties*, *Cited by* and *Cites* are lists of buttons: choosing a channel there selects it,
+so the network can be walked from neighbour to neighbour. Choosing a search result closes the search and moves to the
+channel's panel. The 3D map answers its own keys, listed in its *About* dialog. On the 2D map and on the pages, the
+reader's *reduce motion* setting turns the animated transitions into immediate changes.
+
+On a phone the controls become a bar along the bottom and the channel's panel a sheet over the lower half of the
+screen, the map staying visible above it; two fingers zoom the map, and the page itself can still be zoomed from any
+panel or dialog. Every page of the export follows the same rules (WCAG 2.2 AA): a skip link, one main heading, a visible
+focus indicator in both themes, and targets of at least 24 px. The equivalence and consensus matrices are a single
+Tab stop: the arrow keys, `Home` and `End` move between their cells, each read with its two channels and its value.
+
 ---
 
 ## graph3d.html — structural 3D map
@@ -223,6 +261,10 @@ One row per channel. All computed measures appear as sortable columns. Generated
 Columns: the channel's id, name and Telegram address, its label in the primary label group, its environment depth, subscribers and messages, its in- and out-strength, every computed measure (PageRank, amplification factor, …), its community under each grouping method (`Community: <method>`), its label in each label group used as a partition (`Label: <group>`), how far each method's seeded fits agree on its community (`Assignment stability: <method>`, see [Community detection § Where the partition is settled](community-detection.md#where-the-partition-is-settled)), and its first and last month of activity. On a timeline export the workbook's `Channels` sheet holds every period, one row per channel and period.
 
 Click any column header to sort. Download the `.xlsx` for further analysis in a spreadsheet application.
+
+**Filter rows**, above the table, keeps the rows whose text holds every word typed, whatever the case; it shows how many rows are kept, is emptied by its *Clear* button or the Esc key, and stays as typed when another period is chosen.
+
+**Long tables.** A table of the export with up to 1,000 rows is whole in the page. A longer one, on any page, holds only the rows in view and takes the others in as it is scrolled, so that sorting and filtering stay immediate at tens of thousands of rows. Three things then differ, and a line above the table says so: the browser's own search (Ctrl+F) finds only the rows in view, so the filter box is the way to find a row (such a table gets one when its page has no filter of its own); each row is on one line, where a short table wraps long names; and printing gives every row the filter keeps, which takes a moment on a very long table. The sort order is the same either way.
 
 ---
 

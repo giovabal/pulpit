@@ -413,7 +413,7 @@ Per-channel z-scored engagement is always on once the relevant migration has bee
 
 Click **Analysis** in the navigation bar (`/operations/analysis/`) to see all your exports. Click an export name to open its index page, which links to the interactive map, tables, and any other files you generated.
 
-You can also share an export by copying the whole `exports/<name>/` folder to a web server or to a colleague's machine. Viewing it needs no Pulpit, Python or database, but its maps and charts load their libraries from the internet ([Technology stack § What needs an internet connection](technology-stack.md#what-needs-an-internet-connection)).
+You can also share an export by copying the whole `exports/<name>/` folder to a web server or to a colleague's machine. Viewing it needs no Pulpit, Python or database, nor an internet connection ([Technology stack § What needs an internet connection](technology-stack.md#what-needs-an-internet-connection)).
 
 ---
 

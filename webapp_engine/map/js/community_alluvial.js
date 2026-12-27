@@ -289,7 +289,8 @@ function _render_stages_svg(stages, availWidth, ariaLabel, onSelect) {
         viewBox: "0 0 " + width + " " + height,
         width: width,
         height: height,
-        role: "img",
+        // A group, not an image: an image hides what it holds from a screen reader, and the ribbons are buttons.
+        role: "group",
         "aria-label": ariaLabel,
     });
     var theme = pulpitTheme();

@@ -271,9 +271,13 @@ function _render(containerId, simData, channelData, communities, meta, sortMode,
         svg.appendChild(tx2);
     }
 
-    // Heatmap cells (lower triangle only: row > col)
+    // Heatmap cells (lower triangle only: row > col). A grid's cells belong to rows (ARIA): one group per row.
     var rectG = document.createElementNS(NS, "g");
+    rectG.setAttribute("role", "rowgroup");
     for (var ri = 0; ri < n; ri++) {
+        var rowG = document.createElementNS(NS, "g");
+        rowG.setAttribute("role", "row");
+        rectG.appendChild(rowG);
         for (var rj = 0; rj < n; rj++) {
             if (ri < rj) continue; // upper triangle → masked
             var origI = order[ri],
@@ -302,11 +306,13 @@ function _render(containerId, simData, channelData, communities, meta, sortMode,
             } else {
                 rect.setAttribute("aria-label", labelA + " diagonal");
             }
-            rectG.appendChild(rect);
+            rowG.appendChild(rect);
         }
     }
     rectG.addEventListener("mouseleave", _hideTip);
     svg.appendChild(rectG);
+    // One Tab stop for the whole matrix, the arrow keys between its cells (js/a11y.js).
+    if (window.PulpitA11y && window.PulpitA11y.rovingGrid) window.PulpitA11y.rovingGrid(rectG, cellSize);
 
     scrollDiv.appendChild(svg);
     container.appendChild(scrollDiv);

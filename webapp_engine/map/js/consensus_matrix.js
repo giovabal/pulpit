@@ -258,8 +258,11 @@ function _render(d) {
         svg.appendChild(tx);
     });
 
+    // A grid's cells belong to rows (ARIA): one group per row that has a cell.
     var circleG = document.createElementNS(NS, "g");
+    circleG.setAttribute("role", "rowgroup");
     for (var ri = 0; ri < n; ri++) {
+        var rowG = null;
         for (var rj = 0; rj < n; rj++) {
             if (ri <= rj) continue;
             var cnt = consensus[ri][rj];
@@ -282,11 +285,18 @@ function _render(d) {
                 circ.addEventListener("focus", function(e) { _showTip(e, lA + " × " + lB + ": " + c + "/" + maxCount + " partitions agree"); });
                 circ.addEventListener("blur", _hideTip);
             })(idLabel[channelList[ri]], idLabel[channelList[rj]], cnt);
-            circleG.appendChild(circ);
+            if (!rowG) {
+                rowG = document.createElementNS(NS, "g");
+                rowG.setAttribute("role", "row");
+                circleG.appendChild(rowG);
+            }
+            rowG.appendChild(circ);
         }
     }
     circleG.addEventListener("mouseleave", _hideTip);
     svg.appendChild(circleG);
+    // One Tab stop for the whole matrix, the arrow keys between its cells (js/a11y.js).
+    if (window.PulpitA11y && window.PulpitA11y.rovingGrid) window.PulpitA11y.rovingGrid(circleG, cellSize);
     scrollDiv.appendChild(svg);
     container.appendChild(scrollDiv);
     _addSvgZoomPan(container, scrollDiv, svg);

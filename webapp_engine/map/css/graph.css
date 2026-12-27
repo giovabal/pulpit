@@ -13,6 +13,14 @@
   --c-year-menu-shadow: rgba(0, 0, 0, 0.5);
   /* Bootstrap accordion chevron filter (invert makes it white on dark bg) */
   --c-accordion-arrow: invert(1);
+  /* Secondary text (captions, list entries, the period buttons): the foreground at this opacity. 0.72 is the
+     least that keeps 4.5:1 (WCAG AA) on the panels of all four map themes with a margin; the light theme
+     needs 0.68 on a pressed period button, the dark one 0.51. */
+  --c-soft-alpha: 0.72;
+  /* The least a control measures on the maps (WCAG 2.2 AA, 2.5.8), and what the main ones measure on a
+     touch screen. */
+  --c-target-min: 24px;
+  --c-target-touch: 44px;
 }
 
 * {
@@ -47,6 +55,82 @@ body {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* Two fingers on the map zoom the map; anywhere else they zoom the page, which the viewport no longer forbids. */
+.sigma-expand,
+#canvas-container {
+  touch-action: none;
+}
+
+/* ── Focus ────────────────────────────────────────────────────────────────
+   The indicator (a11y.css) takes the panel's accent, which every map theme keeps at 3:1 or more on its canvas
+   and panels; dialogs and menus stay on Bootstrap's light surface, where the export's indigo reads. */
+/* html:root, to come before a11y.css's own :root whichever file is read last. */
+html:root {
+  --focus-ring: var(--c-sidebar-accent);
+}
+
+.modal,
+.dropdown-menu {
+  --focus-ring: #4338ca;
+}
+
+/* The map fills the window: its indicator is drawn inside its edge. */
+.sigma-expand:focus-visible,
+#canvas-container:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+
+/* The map's keys, shown while it holds the keyboard's focus (and read as its description). */
+.map-keys {
+  display: none;
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  z-index: 550;
+  width: max-content;
+  max-width: min(44rem, calc(100vw - 24px));
+  margin: 0;
+  padding: .5rem .8rem;
+  transform: translateX(-50%);
+  border: 1px solid rgba(var(--c-fg-raw), 0.2);
+  border-radius: 8px;
+  background: var(--c-sidebar-bg);
+  color: rgba(var(--c-fg-raw), 1);
+  font-size: .85rem;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.sigma-expand:focus-visible~.map-keys,
+#canvas-container:focus-visible~.map-keys {
+  display: block;
+}
+
+.map-keys kbd,
+.map-keys-list kbd {
+  padding: .05rem .35rem;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: .85em;
+}
+
+.map-keys-list summary {
+  cursor: pointer;
+}
+
+.map-keys-list ul {
+  margin: .5rem 0 0;
+  padding-left: 1.2rem;
+}
+
+.map-keys-list li {
+  margin-bottom: .3rem;
+  line-height: 1.5;
 }
 
 #sigma-canvas {
@@ -89,7 +173,7 @@ body {
 #loading_message,
 .menu-button p,
 .menu-button .menu-button-label {
-  color: rgba(var(--c-fg-raw), 0.65);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   font-size: 0.65rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -98,9 +182,11 @@ body {
 }
 
 .menu-icon-btn {
+  min-width: var(--c-target-min);
+  min-height: var(--c-target-min);
   background: none;
   border: none;
-  color: rgba(var(--c-fg-raw), 0.65);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   padding: 0.2em 0.4em;
   cursor: pointer;
   line-height: 1;
@@ -110,6 +196,15 @@ body {
 .menu-icon-btn:hover,
 .menu-icon-btn:focus {
   color: rgba(var(--c-fg-raw), 1);
+}
+
+/* "Analysed with Pulpit", at the end of the controls: Bootstrap's muted grey cannot be read on the dark panel. */
+.menu-credit,
+.menu-credit:hover,
+.menu-credit:focus {
+  min-height: var(--c-target-min);
+  line-height: var(--c-target-min);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
 }
 
 @media screen {
@@ -148,9 +243,27 @@ body {
 
 .infobar-close {
   position: absolute;
-  top: 0.75em;
-  right: 0.75em;
-  color: rgba(var(--c-fg-raw), 0.6);
+  top: 0.5em;
+  right: 0.5em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  /* Bootstrap's .fs-3, which the icon carried: the cross keeps its size. */
+  font-size: calc(1.3rem + .6vw);
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* The panel's heading takes the focus when a channel is chosen from a list: no ring around a title. */
+#node_label:focus {
+  outline: none;
 }
 
 #node_picture {
@@ -208,7 +321,7 @@ body {
   font-size: 0.65em;
   letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: rgba(var(--c-fg-raw), 0.45);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
 }
 
 .metric-value {
@@ -221,7 +334,7 @@ body {
 
 .infobar-measures {
   font-size: 0.85em;
-  color: rgba(var(--c-fg-raw), 0.7);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   margin-bottom: 0.4em;
   line-height: 1.6;
 }
@@ -234,7 +347,7 @@ body {
 
 #infobar .accordion-button {
   background-color: transparent;
-  color: rgba(var(--c-fg-raw), 0.7);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   padding: 0.5em 0;
   font-size: 0.75rem;
   letter-spacing: 0.04em;
@@ -257,14 +370,36 @@ body {
   color: rgba(var(--c-fg-raw), 0.85);
 }
 
-#infobar a.node-link,
-#infobar a.node-link:visited {
-  color: rgba(var(--c-fg-raw), 0.6);
+/* A channel in a list (the panel's neighbours, the search results): a button over the whole line, tall
+   enough to press, on both maps. */
+.node-list {
+  margin-bottom: 0;
+}
+
+.node-link {
+  display: block;
+  width: 100%;
+  min-height: var(--c-target-min);
+  padding: .15em 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.3;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+#infobar .node-link {
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   text-decoration: none;
 }
 
-#infobar a.node-link:hover {
-  color: rgba(var(--c-fg-raw), 0.9);
+#infobar .node-link:hover,
+#infobar .node-link:focus-visible {
+  color: rgba(var(--c-fg-raw), 1);
   text-decoration: underline;
 }
 
@@ -282,9 +417,11 @@ body {
 }
 
 .year-btn {
+  min-width: var(--c-target-min);
+  min-height: var(--c-target-min);
   background: none;
   border: 1px solid rgba(var(--c-fg-raw), 0.18);
-  color: rgba(var(--c-fg-raw), 0.55);
+  color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-size: .72rem;
   font-weight: 600;
@@ -299,7 +436,7 @@ body {
 
 .year-btn:hover:not(:disabled),
 .year-btn:focus:not(:disabled) {
-  color: rgba(var(--c-fg-raw), 0.85);
+  color: rgba(var(--c-fg-raw), 1);
   border-color: rgba(var(--c-fg-raw), 0.42);
 }
 
@@ -394,14 +531,19 @@ body {
   padding: 1em .25em;
 }
 
-#results a.node-link {
+#results .node-link {
   color: #1e3a5f;
   text-decoration: none;
 }
 
-#results a.node-link:hover {
+#results .node-link:hover,
+#results .node-link:focus-visible {
   color: #0d2035;
   text-decoration: underline;
+}
+
+.search-count {
+  margin-bottom: .5em;
 }
 
 #search input[name=search] {
@@ -469,30 +611,89 @@ body[data-theme3d="print"] .node-label {
   text-shadow: 0 0 3px #fff, 0 0 3px #fff;
 }
 
-/* ── Share buttons ───────────────────────────────────────────────────────── */
+/* ── graph3d.html: the panels follow the map's theme ───────────────────────
+   The 3D map marks its theme on <body> and paints its canvas; its panels kept the dark theme's colours, white
+   text on a translucent dark panel over a light canvas (2.9:1 to 4.1:1). They take the 2D map's colours for
+   the same theme: the values of THEMES in graph.js, to keep in step with it. */
+body[data-theme3d="light"] {
+  --c-fg-raw: 20, 35, 60;
+  --c-logo-filter: none;
+  --c-panel-bg: rgba(220, 232, 246, 0.78);
+  --c-sidebar-bg: #dce8f4;
+  --c-sidebar-accent: #4338ca;
+  --c-year-menu-bg: rgba(215, 230, 245, 0.97);
+  --c-year-menu-shadow: rgba(0, 0, 0, 0.12);
+  --c-accordion-arrow: none;
+  --focus-ring: #4338ca;
+}
+
+body[data-theme3d="minimal"] {
+  --c-fg-raw: 30, 30, 30;
+  --c-logo-filter: none;
+  --c-panel-bg: rgba(248, 248, 248, 0.82);
+  --c-sidebar-bg: #f4f4f4;
+  --c-sidebar-accent: #4f46e5;
+  --c-year-menu-bg: rgba(248, 248, 248, 0.97);
+  --c-year-menu-shadow: rgba(0, 0, 0, 0.10);
+  --c-accordion-arrow: none;
+  --focus-ring: #4f46e5;
+}
+
+body[data-theme3d="print"] {
+  --c-fg-raw: 0, 0, 0;
+  --c-logo-filter: none;
+  --c-panel-bg: rgba(255, 255, 255, 0.90);
+  --c-sidebar-bg: #ffffff;
+  --c-sidebar-accent: #000000;
+  --c-year-menu-bg: rgba(255, 255, 255, 0.99);
+  --c-year-menu-shadow: rgba(0, 0, 0, 0.15);
+  --c-accordion-arrow: none;
+  --focus-ring: #000000;
+}
+
+/* ── Share buttons ───────────────────────────────────────────────────────────
+   Each network's colour, darkened where white text on it would fall under 4.5:1 (WCAG AA): the brand shades
+   give 3.6 (Bluesky), 4.2 (Facebook), 2.0 (WhatsApp) and 3.9 (Telegram). Set through Bootstrap's button
+   variables, so that the hover and pressed states keep white text on a colour. */
+.share-btn--bluesky,
+.share-btn--facebook,
+.share-btn--linkedin,
+.share-btn--whatsapp,
+.share-btn--telegram {
+  --bs-btn-color: #fff;
+  --bs-btn-hover-color: #fff;
+  --bs-btn-active-color: #fff;
+  --bs-btn-bg: var(--share);
+  --bs-btn-border-color: var(--share);
+  --bs-btn-hover-bg: var(--share-hover);
+  --bs-btn-hover-border-color: var(--share-hover);
+  --bs-btn-active-bg: var(--share-hover);
+  --bs-btn-active-border-color: var(--share-hover);
+}
+
 .share-btn--bluesky {
-  background: #0085ff;
-  color: #fff;
+  --share: #0074de;
+  --share-hover: #0064c0;
 }
 
 .share-btn--facebook {
-  background: #1877f2;
-  color: #fff;
+  --share: #1771e6;
+  --share-hover: #1262c9;
 }
 
 .share-btn--linkedin {
-  background: #0077b5;
-  color: #fff;
+  --share: #0077b5;
+  --share-hover: #00669b;
 }
 
 .share-btn--whatsapp {
-  background: #25d366;
-  color: #fff;
+  --share: #178540;
+  --share-hover: #127035;
 }
 
 .share-btn--telegram {
-  background: #0088cc;
-  color: #fff;
+  --share: #007ab8;
+  --share-hover: #00699e;
 }
 
 /* ── Graph info bar ────────────────────────────────────────────────────────── */
@@ -509,7 +710,8 @@ body[data-theme3d="print"] .node-label {
     -webkit-backdrop-filter: blur(10px);
     border-radius: 20px;
     border: 1px solid rgba(var(--c-fg-raw), 0.08);
-    opacity: 0.45;
+    /* Quieter than the controls while folded, with its icon still at 3:1 on every theme. */
+    opacity: 0.7;
     transition: opacity 0.2s ease;
     z-index: 500;
     overflow: hidden;
@@ -521,8 +723,9 @@ body[data-theme3d="print"] .node-label {
     opacity: 1;
   }
 
-  #graph-info-bar:hover {
-    opacity: 0.75;
+  #graph-info-bar:hover,
+  #graph-info-bar:focus-within {
+    opacity: 1;
   }
 
   #graph-info-bar.is-expanded:hover {
@@ -535,6 +738,8 @@ body[data-theme3d="print"] .node-label {
     border: none;
     color: rgba(var(--c-fg-raw), 0.80);
     cursor: pointer;
+    min-width: var(--c-target-min);
+    min-height: var(--c-target-min);
     padding: 0.42em 0.65em;
     font-size: 1rem;
     line-height: 1;
@@ -622,7 +827,7 @@ body[data-theme3d="print"] .node-label {
 
   .export-topnav--map .export-crumbs,
   .export-topnav--map .export-crumbs a {
-    color: rgba(var(--c-fg-raw), 0.65);
+    color: rgba(var(--c-fg-raw), var(--c-soft-alpha));
   }
 
   .export-topnav--map .export-crumbs li[aria-current] {
@@ -675,13 +880,287 @@ body[data-theme3d="print"] .node-label {
   color: inherit;
 }
 
-/* On a phone the bar holds the logo and the Contents menu; the page name has no room. */
-@media screen and (max-width: 520px) {
+/* ── Small screens ───────────────────────────────────────────────────────────
+   Two cases share the compact controls (icons alone, each as large as a fingertip):
+   - a phone held upright (up to 640px wide): the controls are a bar along the bottom edge, in reach of a
+     thumb, and the channel's panel is a sheet above it, as wide as the screen, that scrolls inside itself
+     and leaves the upper part of the map in view;
+   - a phone on its side (up to 500px high): the controls are a row at the bottom left, and the panel stays
+     the column on the right.
+   A tablet (768px and more, upright) keeps the desktop layout.                                        */
+@media screen and (max-width: 640px),
+screen and (max-height: 500px) {
+
+  /* The controls' rules are under #map-dock: a page of an older export, which has no dock (Compare Analysis
+     copies this file into the export it adds its pages to), keeps its controls as they were. */
+
+  /* Text of 16px: below it, iOS zooms the page into a form control that takes the focus. */
+  html,
+  body {
+    font-size: 16px;
+  }
+
+  #map-dock #menu_container,
+  #map-dock #menu_container.menu--lateral {
+    flex-direction: row;
+    padding: 4px 6px;
+  }
+
+  #map-dock #menu_container .menu-button-label {
+    display: none !important;
+  }
+
+  #map-dock #menu_container .bi {
+    font-size: 1.5rem;
+  }
+
+  #map-dock #menu_container .menu-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--c-target-touch);
+    min-height: var(--c-target-touch);
+    padding: 0;
+  }
+
+  #map-dock #menu_container .menu-icon-btn {
+    min-width: var(--c-target-touch);
+    min-height: var(--c-target-touch);
+    padding: 0;
+  }
+
+  #map-dock #zoom_menu {
+    gap: 0 !important;
+  }
+
+  #map-dock #menu_container #year-switcher,
+  #map-dock #menu_container.menu--lateral #year-switcher {
+    flex-wrap: nowrap;
+    width: auto;
+    padding: 0 .4rem;
+  }
+
+  #map-dock #menu_container #year-switcher .bi {
+    font-size: .8rem;
+  }
+
+  #map-dock #menu_container.menu--lateral #year-switcher>* {
+    flex: 0 0 auto;
+  }
+
+  #map-dock #menu_container.menu--lateral #year-switcher #year-prev,
+  #map-dock #menu_container.menu--lateral #year-switcher #year-next {
+    flex: 0 0 auto;
+    order: 0;
+  }
+
+  #map-dock #menu_container .year-btn {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 .6rem;
+    font-size: .8rem;
+  }
+
+  #map-dock #menu_container .year-drop-menu,
+  #map-dock #menu_container.menu--lateral .year-drop-menu {
+    top: auto;
+    bottom: calc(100% + .5rem);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
+  /* The settings chip moves under the top bar: the bottom edge belongs to the controls. */
+  #graph-info-bar {
+    top: 64px;
+    bottom: auto;
+    left: 10px;
+    transform: none;
+    max-width: calc(100vw - 20px);
+    align-items: flex-start;
+    border-radius: 22px;
+    white-space: normal;
+  }
+
+  #graph-info-toggle {
+    min-width: var(--c-target-touch);
+    min-height: var(--c-target-touch);
+  }
+
+  #graph-info-bar.is-expanded #graph-info-chips {
+    flex-wrap: wrap;
+    max-width: none;
+    padding: .55em .7em .55em 0;
+  }
+
+  .export-topnav--map .export-topnav-inner {
+    height: 48px;
+  }
+
+  .export-topnav--map .export-topnav-brand,
+  .export-topnav--map .export-contents-toggle {
+    min-height: var(--c-target-touch);
+  }
+
+  .export-topnav--map .export-contents-toggle {
+    min-width: var(--c-target-touch);
+  }
+
+  .infobar-close {
+    width: var(--c-target-touch);
+    height: var(--c-target-touch);
+  }
+
+  .node-link {
+    min-height: var(--c-target-touch);
+    padding: .55em 0;
+  }
+
+  #infobar .accordion-button {
+    min-height: var(--c-target-touch);
+    font-size: .8rem;
+  }
+
+  .map-keys {
+    top: 116px;
+  }
+}
+
+/* A phone held upright. */
+@media screen and (max-width: 640px) {
+  #map-dock {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 700;
+    display: flex;
+    /* In the page the controls come first, then the panel; on the screen the panel sits above them. */
+    flex-direction: column-reverse;
+    max-height: 100%;
+  }
+
+  #map-dock #menu_container,
+  #map-dock #menu_container.menu--lateral {
+    position: static;
+    flex-wrap: wrap;
+    justify-content: space-evenly;
+    width: 100%;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    transform: none;
+    border-width: 1px 0 0;
+    border-radius: 0;
+    /* More of the panel's colour than on a wide screen: the bar lies over the map's busiest part. */
+    background: var(--c-year-menu-bg);
+  }
+
+  /* The periods take a row of their own, above the buttons. */
+  #map-dock #menu_container #year-switcher,
+  #map-dock #menu_container.menu--lateral #year-switcher {
+    flex: 1 0 100%;
+    order: -1;
+    justify-content: center;
+    padding: 2px 0 4px;
+  }
+
+  #map-dock #infobar {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    /* A little over half the screen: the rest shows the map, with the chosen channel brought into it. */
+    max-height: 55vh;
+    max-height: 55dvh;
+    padding: 0 1rem 1rem;
+    border-top: 1px solid rgba(var(--c-fg-raw), 0.15);
+    border-left: 0;
+    border-radius: 14px 14px 0 0;
+    overscroll-behavior: contain;
+    transition: none;
+  }
+
+  /* The channel's name and the button that closes the sheet stay in view while its content scrolls. */
+  .infobar-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: .8rem 3rem .4rem 0;
+    background: var(--c-sidebar-bg);
+  }
+
+  .infobar-close {
+    top: .3rem;
+    right: -.5rem;
+  }
+
+  #node_picture img {
+    max-height: 40px;
+  }
+
+  .infobar-sep {
+    margin-top: .25em;
+  }
+
   .export-topnav--map {
     max-width: calc(100vw - 20px);
   }
 
   .export-topnav--map .export-crumbs {
     display: none;
+  }
+
+  /* The Contents menu as wide as the screen, under the top bar, scrolling inside itself when it is long. */
+  .export-topnav--map .export-contents-menu {
+    position: fixed !important;
+    inset: 64px 10px auto 10px !important;
+    width: auto;
+    max-height: calc(100vh - 180px);
+    overflow-y: auto;
+    transform: none !important;
+  }
+}
+
+/* A phone on its side: the controls as a row at the bottom left. */
+@media screen and (max-height: 500px) and (min-width: 641px) {
+
+  #map-dock #menu_container,
+  #map-dock #menu_container.menu--lateral {
+    top: auto;
+    bottom: 8px;
+    left: 8px;
+    /* Room is kept for the channel's panel on the right: the periods go above the buttons when both do not fit. */
+    flex-wrap: wrap-reverse;
+    width: fit-content;
+    max-width: calc(100vw - 336px);
+    transform: none;
+  }
+
+  #map-dock #menu_container.menu--lateral .ms-auto {
+    margin-top: 0;
+  }
+
+  #map-dock #menu_container .menu-credit {
+    display: none !important;
+  }
+}
+
+/* A fingertip anywhere (a tablet too): the lists' lines as tall as the main controls. */
+@media (pointer: coarse) {
+  .node-link {
+    min-height: var(--c-target-touch);
+    padding: .55em 0;
+  }
+}
+
+/* ── Reduced motion ──────────────────────────────────────────────────────────
+   The panels appear and go without sliding; the map's own transitions (a change of period or of layout, the
+   camera's move to a chosen channel) are cut in graph.js. */
+@media (prefers-reduced-motion: reduce) {
+
+  #menu_container,
+  #infobar,
+  #graph-info-bar,
+  #graph-info-chips,
+  .year-btn,
+  .year-chevron {
+    transition: none !important;
   }
 }

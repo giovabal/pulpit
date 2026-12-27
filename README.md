@@ -100,7 +100,7 @@ Each analysis writes an *export*: a small web site that you open in your browser
 - **Files for other tools**: CSV, GEXF and GraphML, for Gephi, Cytoscape, R or Python.
 - **A methods record**: every option the run used and every value fixed in Pulpit's code, ready for a methods section.
 
-[Export formats](docs/export-formats.md) describes every file. Looking at an export needs no Pulpit, only a browser and an internet connection ([why a connection](docs/technology-stack.md#what-needs-an-internet-connection)).
+[Export formats](docs/export-formats.md) describes every file. Looking at an export needs no Pulpit, only a browser: no internet connection ([what does need one](docs/technology-stack.md#what-needs-an-internet-connection)).
 
 ---
 

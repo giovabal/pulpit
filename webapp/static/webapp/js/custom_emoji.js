@@ -2,8 +2,9 @@
    Loaded by the base template on every page.
 
    Elements with data-tgs-src hold a TGS file — gzipped Lottie JSON, Telegram's animated
-   sticker format — drawn with lottie-web, fetched from the CDN the first time a page shows
-   one. Until then, and for good without JavaScript or DecompressionStream, they keep their
+   sticker format — drawn with lottie-web, fetched (from Pulpit's own static files, the
+   vendor/ folder beside this script's app folder) the first time a page shows one. Until
+   then, and for good without JavaScript or DecompressionStream, they keep their
    fallback content: the emoji character, or a download link for a sticker. <video data-play>
    elements are webm emoji and stickers. Both animate only while on screen:
    data-play="loop" (the default) plays while visible, data-play="hover" only while the
@@ -14,7 +15,8 @@
 (function() {
     "use strict";
 
-    var LOTTIE_SRC = "https://cdn.jsdelivr.net/npm/lottie-web@5.13.0/build/player/lottie_light.min.js";
+    // This script is <static>/webapp/js/custom_emoji.js; the library is <static>/vendor/lottie-web/.
+    var LOTTIE_SRC = new URL("../../vendor/lottie-web/lottie_light.min.js", document.currentScript.src).href;
     var HOVER_TARGET = ".post-reaction, .reaction-pill, .custom-emoji-cell, .emoji-pack-preview, .bo-emoji-preview";
     var reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     var lottiePromise = null;

@@ -130,9 +130,19 @@ def reposition_isolated_nodes(graph_data: GraphData, main_component: set[str]) -
 # only when their map is written (copy_map_page), so an export holds no page it has no data for.
 SHARED_ASSETS: tuple[str, ...] = ("css", "js", "favicon.ico", "pulpit_logo.svg")
 
+# The libraries and fonts the pages load, so that an export asks no other host for anything: the folder
+# vendor.py writes (the web app serves the same files as /static/vendor/), copied as <export>/vendor/ with
+# each library's licence. What only the web app uses is left out.
+VENDOR_FOLDER = "vendor"
+VENDOR_NOT_IN_EXPORT: tuple[str, ...] = ("lottie-web",)
+
 
 def _map_src() -> str:
     return str(settings.BASE_DIR / "webapp_engine" / "map")
+
+
+def _vendor_src() -> str:
+    return str(settings.BASE_DIR / "webapp_engine" / "static" / VENDOR_FOLDER)
 
 
 def ensure_graph_root(root_target: str) -> None:
@@ -149,7 +159,11 @@ def ensure_graph_root(root_target: str) -> None:
 
 
 def copy_shared_assets(root_target: str) -> None:
-    """Copy (or refresh) :data:`SHARED_ASSETS` into the export folder, leaving its other files alone."""
+    """Copy (or refresh) :data:`SHARED_ASSETS` and the libraries into the export folder, leaving its other
+    files alone. The ``vendor/`` folder is replaced whole: its modules name one another by content hash, and
+    an export refreshed by a later version must not keep the modules of the earlier one. It is copied beside
+    its place and swapped in, and a copy that fails part-way is an error: without its libraries no page of the
+    export works, and an export being refreshed keeps the folder it had."""
     for name in SHARED_ASSETS:
         src = os.path.join(_map_src(), name)
         dst = os.path.join(root_target, name)
@@ -160,6 +174,23 @@ def copy_shared_assets(root_target: str) -> None:
                 shutil.copy2(src, dst)
         except OSError as e:
             logger.warning("Could not copy %s to %s: %s", name, root_target, e)
+    vendor = os.path.join(root_target, VENDOR_FOLDER)
+    incoming = vendor + ".incoming"
+    if not os.path.isdir(_vendor_src()):
+        # As for a shared asset that is not there: said, and what the export holds is left as it is.
+        logger.warning("Could not copy the libraries to %s: %s is missing", root_target, _vendor_src())
+        return
+    try:
+        if os.path.isdir(incoming):
+            shutil.rmtree(incoming)
+        shutil.copytree(_vendor_src(), incoming, ignore=shutil.ignore_patterns(*VENDOR_NOT_IN_EXPORT))
+        if os.path.isdir(vendor):
+            shutil.rmtree(vendor)
+        os.replace(incoming, vendor)
+    except OSError:
+        shutil.rmtree(incoming, ignore_errors=True)
+        logger.error("Could not copy the libraries (%s) to %s", VENDOR_FOLDER, root_target)
+        raise
 
 
 def copy_map_page(root_target: str, name: str) -> None:

@@ -1,5 +1,12 @@
 /* Shared accessibility primitives for the static export bundle.
-   Mirror lives at webapp/static/webapp/css/a11y.css. Keep in sync. */
+   The web app has its own, shorter copy (webapp/static/webapp/css/a11y.css): the focus indicator on Bootstrap's
+   controls and the reduced-motion rules below are the export's. */
+
+/* The colour of the focus indicator: the page's accent, at 3:1 or more on its background in both themes. The
+   maps set their own (graph.css). */
+:root {
+  --focus-ring: var(--accent, #4338ca);
+}
 
 .sr-only,
 .sr-only-focusable:not(:focus):not(:focus-within) {
@@ -32,13 +39,44 @@
 .skip-link:focus-visible {
   top: 8px;
   color: #fff;
-  outline: 2px solid var(--accent, #4338ca);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent, #4338ca);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* Bootstrap takes the outline off its own controls and draws a pale halo instead (its blue at a quarter or a
+   half opacity: under 3:1 on a light page, and on a dark one). The outline is put back on them. */
+.btn:focus-visible,
+.btn-close:focus-visible,
+.form-control:focus-visible,
+.form-select:focus-visible,
+.form-check-input:focus-visible,
+.form-range:focus-visible,
+.accordion-button:focus-visible,
+.nav-link:focus-visible,
+.dropdown-item:focus-visible,
+.page-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* No control loses its indicator: a page's own rule that takes the outline off a focused control (a hover
+   style reused for the focus) is overridden. */
+a[href]:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--focus-ring) !important;
+}
+
+/* A scroll box made reachable by the keyboard (page.js): the indicator inside its edge, where nothing clips it. */
+[data-scroll-region]:focus-visible {
+  outline-offset: -2px;
 }
 
 :focus:not(:focus-visible) {
@@ -47,7 +85,7 @@
 
 /* Keyboard-accessible heatmap cells (structural_similarity, consensus_matrix). */
 [role="grid"] [role="gridcell"]:focus-visible {
-  outline: 2px solid var(--accent, #4338ca);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -55,4 +93,27 @@
 [data-theme="dark"] .skip-link,
 [data-theme="dark"] .skip-link:focus {
   color: #0f0f12;
+}
+
+/* ── Reduced motion ────────────────────────────────────────────
+   For a reader whose system asks for less motion, nothing slides, fades or scrolls smoothly (Bootstrap's
+   dialogs and menus already comply; this covers the pages' own transitions). A spinner that stood still
+   would read as a page that hung: it keeps Bootstrap's slower turn. Charts and the maps' transitions are
+   cut in the scripts (a11y.js, graph.js). */
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .spinner-border,
+  .spinner-grow {
+    animation-duration: 1.5s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

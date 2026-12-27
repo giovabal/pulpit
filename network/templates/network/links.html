@@ -61,7 +61,7 @@
 </div>
 <p class="text-muted small" id="ln-channel-count">Loading…</p>
 <div class="table-responsive export-wide">
-  <table class="table table-hover table-sm sortable" id="ln-channels" aria-label="Outbound links per channel">
+  <table class="table table-hover table-sm sortable" id="ln-channels" data-row-filter="own" aria-label="Outbound links per channel">
     <caption class="sr-only">One row per observed channel: how often it links out, to how many sites, how diverse its platforms are and the shares of monetisation, mainstream and alternative links. Sort by clicking a column heading.</caption>
     <thead></thead>
     <tbody></tbody>
@@ -85,7 +85,7 @@
 </div>
 <p class="text-muted small" id="ln-site-count">Loading…</p>
 <div class="table-responsive export-wide">
-  <table class="table table-hover table-sm sortable" id="ln-sites" aria-label="Linked sites">
+  <table class="table table-hover table-sm sortable" id="ln-sites" data-row-filter="own" aria-label="Linked sites">
     <caption class="sr-only">One row per linked site: category, messages linking to it, channels, first and last link, and the labels linking to it most. Sort by clicking a column heading.</caption>
     <thead></thead>
     <tbody></tbody>
@@ -109,7 +109,7 @@
 </div>
 <p class="text-muted small" id="ln-pair-count">Loading…</p>
 <div class="table-responsive export-wide">
-  <table class="table table-hover table-sm sortable" id="ln-pairs" aria-label="Co-linking pairs">
+  <table class="table table-hover table-sm sortable" id="ln-pairs" data-row-filter="own" aria-label="Co-linking pairs">
     <caption class="sr-only">One row per pair of channels sharing linked sites: shared sites against the number expected by chance, q-value (and the q-value of the fixed-degree test when it was run) and the shared sites, rarest first. Sort by clicking a column heading.</caption>
     <thead></thead>
     <tbody></tbody>
