@@ -2,9 +2,10 @@
 
 There is no browser in the test suite, so these read the files. They cover the places where a name anyone
 may type (a label group's) or a value of an export's data files (which, for a compared analysis, may come
-from someone else) is put into an HTML string.
+from someone else) is put into an HTML string, and what keeps the two maps answering at once on a large network.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from django.test import SimpleTestCase
 
 ROOT = Path(__file__).resolve().parent.parent
 MAP_JS = ROOT / "webapp_engine" / "map" / "js"
+SIGMA = ROOT / "webapp_engine" / "static" / "vendor" / "sigma"
 
 
 def _source(path: Path) -> str:
@@ -52,6 +54,154 @@ class ValuesInMarkupTests(SimpleTestCase):
         source = _source(ROOT / "runner" / "static" / "runner" / "js" / "token_builder.js")
         self.assertNotIn("""aria-label="Remove ' +""", source)
         self.assertIn('setAttribute("aria-label", "Remove " + meta.label)', source)
+
+
+class Map2dCostTests(SimpleTestCase):
+    """What keeps a control of the 2D map from costing a pass of sigma over every channel and every edge."""
+
+    def setUp(self) -> None:
+        self.source = _source(MAP_JS / "graph.js")
+
+    def _function(self, name: str) -> str:
+        start = self.source.index(f"\nfunction {name}(")
+        return self.source[start : self.source.index("\n}\n", start)]
+
+    def test_no_attribute_is_set_item_by_item(self) -> None:
+        # Each of these is an event on the graph, which sigma answers by reading that item again: a change of
+        # colouring made three per edge, and took a second on 75,000 edges.
+        for call in (
+            "setEdgeAttribute(",
+            "mergeEdgeAttributes(",
+            "updateEdgeAttribute(",
+            "replaceEdgeAttributes(",
+            "setNodeAttribute(",
+            "mergeNodeAttributes(",
+            "updateNodeAttribute(",
+            "replaceNodeAttributes(",
+            "removeEdgeAttribute(",
+            "removeNodeAttribute(",
+            "updateEdgeAttributes(",
+            "updateNodeAttributes(",
+            "dropNode(",
+            "dropEdge(",
+            "clearEdges(",
+        ):
+            self.assertNotIn(call, self.source, call)
+
+    def test_a_graph_is_built_away_from_sigma_and_handed_over_whole(self) -> None:
+        # Added to the graph sigma listens to, every channel and every edge is an event and a redraw of its own.
+        installed = self._function("install_graph")
+        for call in (".addNode(", ".addEdge("):
+            self.assertEqual(self.source.count(call), 1, call)
+            self.assertIn("next" + call, installed)
+        self.assertIn("var next = new Graph(", installed)
+        self.assertEqual(self.source.count("sigma_instance.setGraph("), 1)
+        self.assertLess(installed.index("next.addEdge("), installed.index("sigma_instance.setGraph(next);"))
+
+    def test_one_function_writes_the_edges(self) -> None:
+        painter = self._function("paint_edges")
+        self.assertIn("ints[edge_position[i] * stride + offset] = edge_rgba[i];", painter)
+        self.assertIn("program.invalidateBuffers();", painter)
+        self.assertEqual(self.source.count("invalidateBuffers();"), 1)
+        self.assertEqual(self.source.count("texture.updateEdge("), 1)
+        self.assertIn("texture.updateEdge(", painter)
+        # Sigma's own way, for a sigma that is not laid out as expected: one event for all the edges.
+        self.assertEqual(self.source.count("updateEachEdgeAttributes("), 1)
+        self.assertIn("graph.updateEachEdgeAttributes(", self._function("paint_edges_by_attribute"))
+        # Sigma rewrites its buffers when it places the edges again: they are painted over before that frame,
+        # and only then (a pass that moved the channels alone leaves the buffer as paint_edges left it).
+        start = self.source.index("sigma_instance.on('afterProcess', function() {")
+        handler = self.source[start : self.source.index("\n});\n", start)]
+        self.assertIn("program.bufferGeneration === edges_painted_generation) return;", handler)
+        self.assertLess(handler.index("map_edges();"), handler.index("paint_edges(true, true);"))
+        self.assertIn("edges_painted_generation = program.bufferGeneration;", painter)
+
+    def test_the_direct_writes_can_be_switched_off_and_check_what_they_rely_on(self) -> None:
+        self.assertIn("\nvar EDGE_WRITES_DIRECT = true;", self.source)
+        access = self._function("direct_edge_access")
+        self.assertIn("if (!EDGE_WRITES_DIRECT) return null;", access)
+        for name in ("edgeProgram", "edgeDataTexture", "edgePositions", "edgeData", "bufferGeneration", "ATTRIBUTES"):
+            self.assertIn(name, access)
+        self.assertIn("if (!edge_access) {", self._function("paint_edges"))
+
+    def test_the_vendored_sigma_keeps_its_edges_where_the_map_writes_them(self) -> None:
+        # The fields are sigma's own, not its interface: read in the source of this version. A new version is
+        # read again (.claude/rules/map-2d.md) before this number changes.
+        lock = json.loads(_source(ROOT / "vendor.lock.json"))
+        self.assertEqual(lock["npm"]["sigma"]["version"], "4.1.3")
+        built = "".join(_source(path) for path in sorted(SIGMA.glob("*.js")))
+        for name in (
+            "edgeProgram",
+            "edgeDataTexture",
+            "edgePositions",
+            "bufferGeneration",
+            "invalidateBuffers",
+            "resolveEdgeIds",
+            "a_color",
+            "updateEdge(",
+            "getIndex(",
+            "labelRenderedSizeThreshold",
+        ):
+            self.assertIn(name, built, name)
+
+    def test_no_style_is_computed_by_a_function(self) -> None:
+        # Sigma evaluates a style that has a function again for every item when the pointer enters or leaves a
+        # channel and when the camera starts or stops moving.
+        start = self.source.index("\n    styles: {")
+        styles = self.source[start : self.source.index("\n});\n", start)]
+        self.assertIn("borderColor: { attribute: 'ringColor'", styles)
+        self.assertNotIn("function", styles)
+        self.assertNotIn("=>", styles)
+
+    def test_sigma_is_told_which_channels_changed(self) -> None:
+        # A refresh with no list indexes and reads the whole graph again; so does a change of setting.
+        refreshes = re.findall(r"sigma_instance\.refresh\(([^\n]*)", self.source)
+        self.assertEqual(len(refreshes), 3)
+        for arguments in refreshes:
+            self.assertTrue(arguments.startswith("{ partialGraph: { nodes: "), arguments)
+        self.assertEqual(self.source.count("sigma_instance.setSetting("), 1)
+        self.assertIn("sigma_instance.setSetting(", self._function("set_label_threshold"))
+
+    def test_a_selection_writes_only_the_channels_whose_state_changes(self) -> None:
+        dimming = self._function("set_dimming")
+        self.assertIn("if (node_dim[i] === dim && !(dim && refade)) continue;", dimming)
+        self.assertIn("refresh_nodes(changed, false);", dimming)
+        self.assertIn("paint_edges(false);", dimming)
+        self.assertIn("set_dimming(kept);", self._function("select_node"))
+
+    def test_the_periods_are_read_ahead_only_on_a_small_map(self) -> None:
+        self.assertRegex(self.source, r"\nvar PRELOAD_MAX_CHANNELS = \d+;")
+        self.assertIn("periods_on_demand = pos.ids.length > PRELOAD_MAX_CHANNELS;", self.source)
+        self.assertIn("if (!periods_on_demand) return;", self._function("trim_period_cache"))
+        # Each file of a period is asked for once, and the positions are kept as typed arrays.
+        files = self._function("period_files")
+        self.assertIn("fetchJson(data_dir + 'channel_position.json').then(compact_positions)", files)
+        self.assertEqual(self.source.count("'channels.json'"), 1)
+        self.assertEqual(self.source.count("'communities.json'"), 1)
+
+    def test_what_arrives_for_a_period_no_longer_on_show_is_dropped(self) -> None:
+        # On a large map a period is read when it is asked for, so the reader can ask for another meanwhile.
+        self.assertIn("if (serial === transition_serial) animate_year_transition(", self._function("reload_graph"))
+        accessory = self._function("load_accessory")
+        self.assertLess(
+            accessory.index("if (data_dir !== current_data_dir) return;"),
+            accessory.index("_apply_accessory(results[0]"),
+        )
+        self.assertIn("if (period_fetches[data_dir] !== files) return;", self._function("preload_year"))
+        # No channel is selected on the period before while the next one is being read.
+        self.assertIn("if (animation_frame_id || !graph_loaded || !graph.hasNode(nodeId)) return false;", self.source)
+
+    def test_the_order_n_and_p_walk_is_kept_until_what_it_depends_on_changes(self) -> None:
+        ranked = self._function("ranked_nodes")
+        self.assertIn("var key = metric + '|' + current_data_dir + '|' + graph.order;", ranked)
+        # Not kept while a period is being put on the map: its channels still carry the period before's figures.
+        self.assertIn("var settled = graph_loaded && accessory_loaded;", ranked)
+        self.assertIn("if (rank_cache.key !== key || !rank_cache.settled) {", ranked)
+
+    def test_every_edge_is_drawn(self) -> None:
+        # Nothing thins or hides the edges of a large map: what that would buy is in the note, for the maintainer.
+        self.assertNotIn("hidden", self._function("paint_edges"))
+        self.assertNotIn("visibility", self._function("install_graph"))
 
 
 class Map3dCostTests(SimpleTestCase):

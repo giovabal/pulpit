@@ -196,6 +196,13 @@ Generated with `--graph-2d`. **Requires an HTTP server** — see [Opening the ou
 - **Click a node** — opens a detail panel with subscriber count, all computed measures, and direct links to the channel and to its detail page in the web interface
 - **Period navigator** — appears when the export has a timeline; step through its periods (years, quarters or months) with animated transitions (see [Workflow § Timeline export](workflow.md#timeline-see-how-the-network-changed-over-time))
 
+**On a large network** the controls answer at once: a change of colouring, of size, of style or of an edge option, a
+selection, a group filter repaint what changed without reading the whole network again, whatever its size. What still
+grows with the network is drawing its edges, all of which are drawn: the map hides them while it is dragged or zoomed
+and shows them again when it rests. With a timeline of at most twelve periods, a map of up to 2,000 channels reads
+its periods ahead, so that every transition starts at once; a larger map, or a longer timeline, reads a period when
+it is first shown, and the two next to it in the background.
+
 <figure>
 <img src="../webapp_engine/static/screenshot_16.jpg" alt="Structural 2D map">
 <figcaption><em>Details of the structural 2D map (fully opaque edges, vaporwave palette).</em></figcaption>

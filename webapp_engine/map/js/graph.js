@@ -4,7 +4,7 @@ import { layerBorder } from '@sigma/node-border';
 import { extremityArrow, pathCurved, pathLine, sdfCircle } from 'sigma/rendering';
 import { measure_label, strategy_label, layout_label, layout_long_label, LABELS_MODE_LABELS, THEME_LABELS } from './labels.js';
 import { ENV_DEPTH_KEY, envDepthLabel, groupLabelOf, inFilterGroup, initialMapTheme, isCompareDataDir, legendGroups, mergeColorings, periodDataDir, readTimeline, rememberMapTheme } from './utils.js';
-import { escHtml, fetchJson, fetchJsonOrNull, buildCommunityColorMaps, avgColor, makeEdgeWidthScale, arrMin, arrMax } from './utils.js';
+import { escHtml, fetchJson, fetchJsonOrNull, buildCommunityColorMaps, makeEdgeWidthScale, arrMin, arrMax } from './utils.js';
 
 // =============================================================================
 // Measure and strategy tooltips
@@ -39,12 +39,21 @@ function year_data_dir(year) {
 // Up to this many periods are all preloaded at startup; beyond it (a quarterly or monthly timeline) only
 // the full range is, and each period loads on demand with its neighbours prefetched.
 var PRELOAD_LIMIT = 12;
+// And only on a map of no more channels than this. Reading a period ahead is what makes its transition start
+// at once, and it is paid behind the loading dialog, before the map first shows: a period of a generated map
+// of 2,000 channels and 30,000 edges is 2.6 MB of JSON, twelve of them 31 MB; at 5,000 channels and 75,000
+// edges, 6.5 MB each and 78 MB. Above it the periods load on demand too, and only the whole range, the period
+// on show and its two neighbours are kept (trim_period_cache): a switch then waits for one period's files
+// (a quarter of a second more at 5,000 channels, read from the same machine).
+var PRELOAD_MAX_CHANNELS = 2000;
 var _period_labels = {}; // period key → display label
 var is_year_switch = false;
 var active_year = null;
 var animation_frame_id = null;
-var year_cache = {}; // data_dir → { pos, ch, comm }
-var year_cache_pend = {}; // data_dir → true while fetch is in flight
+var year_cache = {}; // data_dir → { pos, ch, comm }: the periods read ahead, pos as compact_positions keeps it
+var period_fetches = {}; // data_dir → { pos, ch, comm } promises: each file of a period is asked for once
+var periods_on_demand = false; // a map over PRELOAD_MAX_CHANNELS: see trim_period_cache
+var transition_serial = 0; // counts the period transitions, so that the end of one a later one replaced is dropped
 var year_sequence = []; // ['all', '2021', '2022', …] built by init_year_switcher
 var _year_switcher_inited = false;
 var layout_cache = {}; // '<algo>:<data_dir>' → position data
@@ -83,7 +92,7 @@ var EDGE_WEIGHT_MIN_SIZE = 0.5;
 var EDGE_WEIGHT_MAX_SIZE = 7.0;
 var EDGE_WEIGHT_BASE_SIZE = 2.5;
 
-// Curvature of every edge in the curved styles (see apply_edge_styles).
+// Curvature of every edge in the curved styles (see edge_path).
 // The curved path offsets the control point perpendicular to source→target, so
 // the same value lands a two-way tie's A→B and B→A on opposite arcs — they bow
 // apart and each direction reads as its own edge — while a one-way edge is a single
@@ -102,7 +111,7 @@ var NODE_BORDER_MIN_SIZE = 5;
 var MIN_EDGE_THICKNESS = 1.5;
 
 // An edge at the minimum thickness is drawn at this share of its colour's brightness, a thicker one
-// nearer its true colour (shaded_edge_color). Sigma 3 drew the soft rim of a translucent edge darker
+// nearer its true colour (edge_shade). Sigma 3 drew the soft rim of a translucent edge darker
 // than its core — on a thin edge the rim is all of it — and the styles' colours and opacities were
 // tuned on that look, which also keeps pale edges visible on the light canvases. Sigma 4 draws an
 // edge in its true colour throughout, so the shade is applied here, as the edges are drawn.
@@ -229,41 +238,33 @@ var THEMES = {
 // Sigma and graph instances
 // =============================================================================
 
-// The node attributes a theme sets: sigma's styles are fixed at construction, so what changes with
-// the theme (border, label and hover colours) is read from each node.
-function theme_node_attributes(theme) {
-    return {
-        borderSize: theme.nodeBorderSize,
-        borderColor: theme.nodeBorderColor,
-        labelColor: theme.labelColor,
-        hoverFill: theme.hoverFill,
-    };
-}
+// The thickness sigma gives an edge that has none of its own (sigma's size units; drawn at MIN_EDGE_THICKNESS).
+var EDGE_DEFAULT_SIZE = 0.5;
 
-// The colour an edge of a given size is drawn in: its own, shaded by THIN_EDGE_SHADE at the minimum
-// thickness and, with the square of the thickness, less the thicker it is (fitted on sigma 3's
-// rendering: 0.65 for its thinnest edge, 0.84 for one half as thick again).
-var _edge_color_parts = new Map(); // rgba() string → [r, g, b, alpha], colours repeating across edges
+// An edge between two channels takes the mean of their colours, darkened to this share.
+var EDGE_BLEND_DARKEN = 0.75;
 
-function shaded_edge_color(color, size) {
-    var parts = _edge_color_parts.get(color);
-    if (parts === undefined) {
-        var found = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)$/.exec(color || '');
-        parts = found ? [+found[1], +found[2], +found[3], found[4] === undefined ? 1 : +found[4]] : null;
-        _edge_color_parts.set(color, parts);
-    }
-    if (!parts) return color;
-    var thickness = Math.max(size || 0, MIN_EDGE_THICKNESS);
-    var shade = 1 - (1 - THIN_EDGE_SHADE) * Math.pow(MIN_EDGE_THICKNESS / thickness, 2);
-    return 'rgba(' + Math.round(parts[0] * shade) + ',' + Math.round(parts[1] * shade) + ',' +
-        Math.round(parts[2] * shade) + ',' + parts[3] + ')';
-}
+// What a channel and an edge are drawn in when the data file gives them no colour.
+var NODE_FILE_RGB = 0x808080;
+var EDGE_FILE_RGB = 0x484848;
+// And a channel whose group has no colour in the colouring on show.
+var NODE_GROUP_RGB = 0xcccccc;
+
+// The edges' colours, thicknesses, paths and arrowheads are written straight into the typed arrays sigma
+// uploads to the GPU (paint_edges), where sigma's own way is an attribute on each edge and a redraw of that
+// edge. Measured on a map of 5,000 channels and 75,000 edges, headless Chromium: one pass of attributes takes
+// 200 to 250 ms, and a change of colouring made three; the direct pass takes 1 to 3 ms. `false` draws the
+// edges sigma's way, which is also what happens by itself when sigma's arrays are not found where version
+// 4.1.3 keeps them (direct_edge_access): slower, the same picture.
+var EDGE_WRITES_DIRECT = true;
 
 // The curved path without its `spread`: sigma would otherwise bow a two-way tie's two edges itself,
 // half as far apart and on sides that depend on which edge was added first. Left alone, every edge
 // takes EDGE_CURVATURE and a direction always bows to the same side.
 var curved_path = Object.assign(pathCurved(), { spread: null });
 
+// The graph sigma draws. It is never edited item by item: install_graph builds the next one away from sigma
+// and hands it over whole.
 var graph = new Graph({ type: 'directed', multi: false });
 var sigma_instance = new Sigma(graph, el(app_settings.container), {
     settings: {
@@ -292,14 +293,17 @@ var sigma_instance = new Sigma(graph, el(app_settings.container), {
         // Self-loops get no path of their own: every edge pays the vertex cost of the heaviest path.
         edges: { paths: [pathLine(), curved_path], extremities: [extremityArrow()] },
     },
+    // Every value is read from an attribute, none computed by a function: sigma evaluates a style with a
+    // function again for every channel each time the pointer enters or leaves one, or the camera starts or
+    // stops moving. What a theme, a size or a selection changes is written on the channel (node_attributes).
     styles: {
         nodes: [
             DEFAULT_STYLES.nodes, {
                 color: { attribute: 'color', defaultValue: '#333' },
                 size: { attribute: 'size', defaultValue: 2 },
-                borderColor: function(attributes) {
-                    return attributes.size >= NODE_BORDER_MIN_SIZE ? attributes.borderColor : attributes.color;
-                },
+                // The channels are drawn in the order of the data file, the later above the earlier (install_graph).
+                zIndex: { attribute: 'zIndex', defaultValue: 0 },
+                borderColor: { attribute: 'ringColor', defaultValue: 'transparent' },
                 labelFont: 'bold sans-serif',
                 labelSize: 12,
                 labelColor: { attribute: 'labelColor', defaultValue: '#ffffff' },
@@ -309,12 +313,12 @@ var sigma_instance = new Sigma(graph, el(app_settings.container), {
                 backdropPadding: HOVER_PADDING,
             },
         ],
+        // Read only when the edges are drawn sigma's way (paint_edges_by_attribute); written directly, the
+        // edges carry no attribute and sigma's defaults are painted over.
         edges: [
             DEFAULT_STYLES.edges, {
-                // An edge's `color` as shaded for its `size`: kept in step by draw_edge_colors.
                 color: { attribute: 'drawnColor', defaultValue: '#484848' },
-                size: { attribute: 'size', defaultValue: 0.5 },
-                // Set per edge by apply_edge_styles: 'curved' or 'straight', with or without an arrowhead.
+                size: { attribute: 'size', defaultValue: EDGE_DEFAULT_SIZE },
                 path: { attribute: 'path', defaultValue: 'curved' },
                 head: { attribute: 'head', defaultValue: 'none' },
                 curvature: EDGE_CURVATURE,
@@ -322,6 +326,480 @@ var sigma_instance = new Sigma(graph, el(app_settings.container), {
         ],
     },
 });
+
+// =============================================================================
+// What the map shows
+// The channels and the edges of the period on show are kept in arrays, by index. What a control changes — a
+// colour, a size, which channels are faded — is written there, and from there to sigma: the attributes of
+// the channels that changed (refresh_nodes), the edges in one pass over typed arrays (paint_edges). No
+// attribute is set edge by edge on the graph: each such call is an event that sigma answers by drawing that
+// edge again.
+// =============================================================================
+
+var node_ids = []; // channel index → id, in the order the channels are drawn (the graph's)
+var node_index = new Map(); // id → channel index
+var node_records = []; // → its record of channels.json (name, measures, groups): read where it is, never copied
+var node_attrs = []; // → what sigma draws it from: see node_attributes
+var node_rgb = new Uint32Array(0); // → its own colour, 0xRRGGBB: its group's, or the data file's
+var node_dim = new Uint8Array(0); // → 1 while a selection or a group filter leaves it faded
+var node_fade = app_settings.fade_color; // the fade colour the faded channels were given
+var edge_source = new Uint32Array(0); // edge index → channel index of the citing channel; edges in the graph's order
+var edge_target = new Uint32Array(0); // → of the cited one
+var edge_weight = new Float64Array(0);
+var edge_file_rgb = new Uint32Array(0); // → the colour the data file gives it, 0xRRGGBB
+var edge_size = new Float64Array(0); // → its thickness, in sigma's size units (size_edges)
+var edge_rgba = new Uint32Array(0); // → its colour as drawn, packed as sigma packs one (compute_edge_colors)
+var edge_slot = new Int32Array(0); // → its row in sigma's edge data texture
+var edge_position = new Int32Array(0); // → its place in sigma's edge program
+var edges_mapped = false; // whether the two arrays above are of the graph on show
+var edges_painted_generation = -1; // sigma's count of rewrites of its edge buffer, as paint_edges left it
+var edges_painted_program = null; // and the edge program it counted them on (sigma makes another after a lost context)
+var edge_width_scale = null; // weight → thickness for the period on show, made when first asked for
+// Until a colouring is applied the edges are drawn in the data file's colours, then in their two channels'.
+var edges_from_file = true;
+// The edges were last coloured by a selection or a group filter: one between two channels left in colour
+// takes its own colour, even when the edges are plain, the others the fade colour. A repaint of the edges
+// alone (theme, plain edges, opacity) ends it and leaves the channels as they are, as the map always did.
+var edges_highlighted = false;
+
+var _rgb_css = new Map(); // 0xRRGGBB → 'rgb(r,g,b)': a few colours shared by every channel
+var _rgba_css = new Map(); // packed colour → 'rgba(r,g,b,a)', for edges drawn sigma's way
+
+function rgb_css(rgb) {
+    var css = _rgb_css.get(rgb);
+    if (css === undefined) {
+        css = 'rgb(' + (rgb >> 16 & 255) + ',' + (rgb >> 8 & 255) + ',' + (rgb & 255) + ')';
+        _rgb_css.set(rgb, css);
+    }
+    return css;
+}
+
+// 'r,g,b' as the data files write a colour → 0xRRGGBB, `fallback` when there is none.
+function file_rgb(text, fallback) {
+    var m = text ? /(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(text) : null;
+    return m ? (+m[1] & 255) << 16 | (+m[2] & 255) << 8 | (+m[3] & 255) : fallback;
+}
+
+function hex_rgb(hex) {
+    var parts = hex_to_rgb_parts(hex);
+    return parts[0] << 16 | parts[1] << 8 | parts[2];
+}
+
+// An alpha as sigma stores one: a byte, its lowest bit kept for sigma's own use.
+function alpha_byte(alpha) {
+    return (alpha * 255 | 0) & 0xfe;
+}
+
+// What sigma draws a channel from. `ringColor` is the colour of its border ring: the theme's from
+// NODE_BORDER_MIN_SIZE up, the channel's own below (no ring), so it follows the size, the colour and the theme.
+function node_attributes(x, y, size, color, label, theme) {
+    return {
+        x: x,
+        y: y,
+        size: size,
+        color: color,
+        ringColor: size >= NODE_BORDER_MIN_SIZE ? theme.nodeBorderColor : color,
+        label: label,
+        labelColor: theme.labelColor,
+        hoverFill: theme.hoverFill,
+    };
+}
+
+function ring_color(attributes, theme) {
+    return attributes.size >= NODE_BORDER_MIN_SIZE ? theme.nodeBorderColor : attributes.color;
+}
+
+function current_theme() { return THEMES[active_theme] || THEMES.dark; }
+
+// Tell sigma which channels changed: their attributes were written in place (no event per attribute), and
+// sigma reads them again, in time proportional to their number. `resized`: a size changed, so sigma also
+// places the labels again.
+function refresh_nodes(ids, resized) {
+    if (!ids.length) return;
+    try {
+        sigma_instance.refresh({ partialGraph: { nodes: ids }, skipIndexation: !resized, schedule: true });
+    } catch (err) {
+        // Sigma has not placed these channels yet (it places nothing while its WebGL context is lost) and
+        // refuses to redraw one in place: it reads them when it next places them all.
+        sigma_instance.refresh({ partialGraph: { nodes: ids }, skipIndexation: false, schedule: true });
+    }
+}
+
+// The same for every channel after a step of a transition (positions, sizes), drawn in this frame. The edges
+// follow by themselves: sigma draws an edge from its two channels' places.
+function redraw_nodes() {
+    sigma_instance.refresh({ partialGraph: { nodes: node_ids }, skipIndexation: false, schedule: false });
+}
+
+// Fade every channel that `kept` (one byte per channel) leaves out, and the edges with them; null fades none.
+// Only the channels whose state changes are written. `edges_stay_highlighted`: see the group filter.
+function set_dimming(kept, edges_stay_highlighted) {
+    var theme = current_theme();
+    var fade = app_settings.fade_color;
+    // Channels faded under another theme are faded again in this one's colour.
+    var refade = !!kept && fade !== node_fade;
+    var changed = [];
+    node_fade = fade;
+    for (var i = 0; i < node_ids.length; i++) {
+        var dim = kept && !kept[i] ? 1 : 0;
+        if (node_dim[i] === dim && !(dim && refade)) continue;
+        node_dim[i] = dim;
+        var attributes = node_attrs[i];
+        attributes.color = dim ? fade : rgb_css(node_rgb[i]);
+        attributes.ringColor = ring_color(attributes, theme);
+        changed.push(node_ids[i]);
+    }
+    edges_highlighted = !!kept || !!edges_stay_highlighted;
+    is_graph_completely_rendered = !kept;
+    refresh_nodes(changed, false);
+    paint_edges(false);
+}
+
+// The share of its colour's brightness an edge of a given thickness is drawn at: THIN_EDGE_SHADE at the
+// minimum thickness and, with the square of the thickness, nearer 1 the thicker it is (fitted on sigma 3's
+// rendering: 0.65 for its thinnest edge, 0.84 for one half as thick again).
+function edge_shade(size) {
+    var thickness = Math.max(size || 0, MIN_EDGE_THICKNESS);
+    return 1 - (1 - THIN_EDGE_SHADE) * Math.pow(MIN_EDGE_THICKNESS / thickness, 2);
+}
+
+// The colour of every edge as it is drawn, into edge_rgba: its own colour — the mean of its two channels'
+// colours, darkened (or the data file's colour until a colouring is applied), the theme's grey when the edges
+// are plain, the fade colour when a selection or a filter leaves one of its channels out — at the edges'
+// opacity, shaded for its thickness. Whole numbers at each step, as the colours were when they were strings.
+function compute_edge_colors() {
+    var count = edge_source.length;
+    if (edge_rgba.length !== count) edge_rgba = new Uint32Array(count);
+    var alpha = alpha_byte(edge_opacity);
+    var fade = /(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(node_fade) || [0, 128, 128, 128, 1];
+    var fade_alpha = alpha_byte(fade[4] === undefined ? 1 : +fade[4]);
+    var plain = hex_to_rgb_parts(current_theme().defaultEdgeColor);
+    var shade = 0;
+    var shaded_size = NaN;
+    for (var i = 0; i < count; i++) {
+        var s = edge_source[i];
+        var t = edge_target[i];
+        var r, g, b;
+        var a = alpha;
+        if (edges_highlighted && (node_dim[s] | node_dim[t])) {
+            r = +fade[1];
+            g = +fade[2];
+            b = +fade[3];
+            a = fade_alpha;
+        } else if (!edges_highlighted && !colored_edges) {
+            r = plain[0];
+            g = plain[1];
+            b = plain[2];
+        } else if (edges_from_file) {
+            var c = edge_file_rgb[i];
+            r = c >> 16 & 255;
+            g = c >> 8 & 255;
+            b = c & 255;
+        } else {
+            var cs = node_rgb[s];
+            var ct = node_rgb[t];
+            r = Math.round(((cs >> 16 & 255) + (ct >> 16 & 255)) / 2 * EDGE_BLEND_DARKEN);
+            g = Math.round(((cs >> 8 & 255) + (ct >> 8 & 255)) / 2 * EDGE_BLEND_DARKEN);
+            b = Math.round(((cs & 255) + (ct & 255)) / 2 * EDGE_BLEND_DARKEN);
+        }
+        // The edges mostly share one thickness: the shade is worked out when it changes.
+        if (edge_size[i] !== shaded_size) {
+            shaded_size = edge_size[i];
+            shade = edge_shade(shaded_size);
+        }
+        edge_rgba[i] = (a << 24 | Math.round(b * shade) << 16 | Math.round(g * shade) << 8 | Math.round(r * shade)) >>> 0;
+    }
+}
+
+// The thickness of every edge, into edge_size: from its weight when the weights are shown; else sigma's thin
+// default or, with arrows, a uniform width at which an arrowhead reads (it scales with its edge's thickness).
+function size_edges() {
+    if (!show_edge_weight) {
+        edge_size.fill(show_edge_arrows ? EDGE_WEIGHT_BASE_SIZE : EDGE_DEFAULT_SIZE);
+        return;
+    }
+    // The scale sorts the weights: it is made once for the period on show, and given them already in order (a
+    // typed array sorts 300,000 weights in 20 ms where the scale's own sort takes 140, and then has nothing to do).
+    if (!edge_width_scale) {
+        var ordered = Float64Array.from(edge_weight).sort();
+        edge_width_scale = makeEdgeWidthScale(ordered, EDGE_WEIGHT_MIN_SIZE, EDGE_WEIGHT_MAX_SIZE, EDGE_WEIGHT_BASE_SIZE);
+    }
+    for (var i = 0; i < edge_size.length; i++) edge_size[i] = edge_width_scale(edge_weight[i]);
+}
+
+// The path and the arrowhead every edge takes. The curved styles (dark, light) bow every edge — a two-way
+// tie's two directions land on opposite arcs and separate, a one-way edge is a single arc. The straight
+// styles (minimal, print) draw every edge as a straight line, so a two-way tie's two edges superpose, by
+// design. The arrows toggle adds an arrowhead at the cited channel.
+function edge_path() { return current_theme().curveEdges ? 'curved' : 'straight'; }
+
+function edge_head() { return show_edge_arrows ? 'arrow' : 'none'; }
+
+// Where sigma 4.1.3 keeps what it draws of the edges, or null when this sigma is not laid out that way: one
+// entry of `STRIDE` numbers per edge in its edge program's buffer, the colour among them, and one row per edge
+// in its edge data texture (thickness, path, arrowhead). These are sigma's own fields, not its interface:
+// `webapp_engine/tests_map_js.py` reads the vendored library for them, and a sigma without them is drawn
+// through its attributes instead.
+function direct_edge_access() {
+    if (!EDGE_WRITES_DIRECT) return null;
+    var program = sigma_instance.edgeProgram;
+    var internals = sigma_instance.internals;
+    var texture = internals && internals.edgeDataTexture;
+    if (!program || !texture || !Array.isArray(sigma_instance.edgePositions) || !Array.isArray(internals.edgeData)) return null;
+    if (!(program.ints instanceof Uint32Array) || typeof program.bufferGeneration !== 'number') return null;
+    if (typeof program.invalidateBuffers !== 'function' || typeof program.resolveEdgeIds !== 'function') return null;
+    if (typeof texture.getIndex !== 'function' || typeof texture.updateEdge !== 'function') return null;
+    // The colour's place in an entry: a number per float of the attributes before it, one for four bytes.
+    var offset = 0;
+    var color_offset = -1;
+    (program.ATTRIBUTES || []).forEach(function(attribute) {
+        if (attribute.name === 'a_color') color_offset = offset;
+        offset += attribute.type === WebGL2RenderingContext.FLOAT ? attribute.size : 1;
+    });
+    if (color_offset < 0 || offset !== program.STRIDE) return null;
+    return { color_offset: color_offset };
+}
+
+var edge_access = direct_edge_access();
+if (EDGE_WRITES_DIRECT && !edge_access && typeof console !== 'undefined' && console.warn) {
+    console.warn('Pulpit map: this sigma does not keep its edges where 4.1.3 does; they are drawn through their attributes, more slowly.');
+}
+
+// Where sigma put each edge of the graph on show: its row in the data texture and its place in the program.
+function map_edges() {
+    var texture = sigma_instance.internals.edgeDataTexture;
+    var positions = sigma_instance.edgePositions;
+    var count = edge_source.length;
+    if (edge_slot.length !== count) {
+        edge_slot = new Int32Array(count);
+        edge_position = new Int32Array(count);
+    }
+    var i = 0;
+    graph.forEachEdge(function(key) {
+        var slot = texture.getIndex(key);
+        var position = slot < 0 ? undefined : positions[slot];
+        edge_slot[i] = slot;
+        edge_position[i] = position === undefined ? -1 : position;
+        i++;
+    });
+}
+
+// What sigma's edge program calls the path and the arrowhead on show, for an edge and for a self-loop (which
+// has no path of its own and takes the program's first).
+function edge_shape_ids(is_loop) {
+    var like = sigma_instance.internals.edgeData[edge_slot[0]];
+    return sigma_instance.edgeProgram.resolveEdgeIds(Object.assign({}, like, { path: edge_path(), head: edge_head() }), is_loop, false);
+}
+
+// The one writer of the edges: every edge's colour and, with `shapes`, its thickness, path and arrowhead,
+// from the arrays above. One pass with no event, no string and no object per edge. `in_render`: called while
+// sigma is drawing a frame, which then shows it; otherwise a frame is asked for.
+function paint_edges(shapes, in_render) {
+    compute_edge_colors();
+    if (!edge_access) {
+        paint_edges_by_attribute();
+        return;
+    }
+    // Sigma has not placed this graph's edges yet: they are painted as soon as it has (the afterProcess handler).
+    if (!edges_mapped) return;
+    var count = edge_source.length;
+    var program = sigma_instance.edgeProgram;
+    var ints = program.ints;
+    var stride = program.STRIDE;
+    var offset = edge_access.color_offset;
+    var i;
+    for (i = 0; i < count; i++) {
+        if (edge_position[i] >= 0) ints[edge_position[i] * stride + offset] = edge_rgba[i];
+    }
+    if (shapes && count) {
+        var texture = sigma_instance.internals.edgeDataTexture;
+        var ids = edge_shape_ids(false);
+        var loop_ids = edge_shape_ids(true);
+        for (i = 0; i < count; i++) {
+            if (edge_slot[i] < 0) continue;
+            var shape = edge_source[i] === edge_target[i] ? loop_ids : ids;
+            texture.updateEdge(edge_slot[i], edge_size[i], shape.headLengthRatio, shape.tailLengthRatio, shape.pathId, shape.headId, shape.tailId);
+        }
+    }
+    program.invalidateBuffers();
+    edges_painted_generation = program.bufferGeneration;
+    edges_painted_program = program;
+    if (!in_render) sigma_instance.scheduleRender();
+}
+
+// The same through sigma's interface: an attribute per edge and one event for them all, which sigma answers
+// by reading every edge again.
+function paint_edges_by_attribute() {
+    var path = edge_path();
+    var head = edge_head();
+    var i = 0;
+    var write = function(_key, attributes) {
+        var packed = edge_rgba[i];
+        var css = _rgba_css.get(packed);
+        if (css === undefined) {
+            // Half a step above the byte, so that sigma's own rounding lands on it.
+            css = 'rgba(' + (packed & 255) + ',' + (packed >> 8 & 255) + ',' + (packed >> 16 & 255) + ',' + ((packed >>> 24) + 0.5) / 255 + ')';
+            _rgba_css.set(packed, css);
+        }
+        attributes.drawnColor = css;
+        attributes.size = edge_size[i];
+        attributes.path = path;
+        attributes.head = head;
+        i++;
+        return attributes;
+    };
+    try {
+        graph.updateEachEdgeAttributes(write, { attributes: ['drawnColor', 'size', 'path', 'head'] });
+    } catch (err) {
+        // Every attribute is written before sigma is told. With no edge placed yet (a graph installed while
+        // the WebGL context is lost) sigma refuses to repaint them, and reads them when it places the edges:
+        // that refusal is not an error of the map. Anything raised before the last edge is.
+        if (i < graph.size) throw err;
+    }
+}
+
+// Sigma rewrites its edge buffers from its own defaults whenever it places the edges again (a new graph, a
+// lost WebGL context): they are painted over before that frame is drawn. A pass that only moved the channels
+// leaves the buffer's count where paint_edges left it, and nothing is done.
+sigma_instance.on('afterProcess', function() {
+    if (!edge_access) return;
+    var program = sigma_instance.edgeProgram;
+    if (edges_mapped && program === edges_painted_program && program.bufferGeneration === edges_painted_generation) return;
+    map_edges();
+    edges_mapped = true;
+    paint_edges(true, true);
+});
+
+// From which size on screen a channel's label is drawn. Sigma reads the setting as it lays the labels out, but
+// its setSetting also indexes and reads the whole graph again (160 ms on a map of 5,000 channels and 75,000
+// edges): the value is written where sigma 4.1.3 keeps its settings, and sigma is told that one channel
+// changed, which is what makes it lay the labels out again.
+function set_label_threshold(value) {
+    var settings = sigma_instance.internals && sigma_instance.internals.settings;
+    if (edge_access && settings && 'labelRenderedSizeThreshold' in settings) {
+        settings.labelRenderedSizeThreshold = value;
+        refresh_nodes(node_ids.slice(0, 1), false);
+    } else {
+        sigma_instance.setSetting('labelRenderedSizeThreshold', value);
+    }
+}
+
+// One attribute object for every edge written directly: sigma reads nothing from it.
+var NO_EDGE_ATTRIBUTES = {};
+
+// channels.json's records by channel id.
+function records_by_id(ch_data) {
+    var records = {};
+    ch_data.nodes.forEach(function(n) { records[n.id] = n; });
+    return records;
+}
+
+// The size a channel is given when a period is put on the map: its inbound connections, scaled over the
+// period's channels. `ids` are the period's channels; the sizes come back in that order.
+function in_degree_sizes(ids, records) {
+    var values = ids.map(function(id) { return (records[id] || {}).in_deg || 0; });
+    var min = values.length ? arrMin(values) : 0;
+    var range = ((values.length ? arrMax(values) : 0) - min) || 1;
+    return values.map(function(value) { return 1.5 + (value - min) / range * 13.5; });
+}
+
+// A channel_position*.json file as it is kept: the channels' ids and positions and, for each edge, its two
+// channels by their place in that list (-1: not in it), its weight and its colour — typed arrays, with no
+// object per edge.
+function compact_positions(data) {
+    var nodes = data.nodes || [];
+    var edges = data.edges || [];
+    var ids = new Array(nodes.length);
+    var x = new Float64Array(nodes.length);
+    var y = new Float64Array(nodes.length);
+    var at = new Map();
+    for (var i = 0; i < nodes.length; i++) {
+        ids[i] = String(nodes[i].id);
+        x[i] = nodes[i].x;
+        y[i] = nodes[i].y;
+        at.set(ids[i], i);
+    }
+    var source = new Int32Array(edges.length);
+    var target = new Int32Array(edges.length);
+    var weight = new Float64Array(edges.length);
+    var rgb = new Uint32Array(edges.length);
+    for (var e = 0; e < edges.length; e++) {
+        var edge = edges[e];
+        var s = at.get(String(edge.source));
+        var t = at.get(String(edge.target));
+        source[e] = s === undefined ? -1 : s;
+        target[e] = t === undefined ? -1 : t;
+        weight[e] = +edge.weight || 0;
+        rgb[e] = file_rgb(edge.color, EDGE_FILE_RGB);
+    }
+    return { ids: ids, x: x, y: y, source: source, target: target, weight: weight, rgb: rgb };
+}
+
+// Put a graph on the map: the channels `ids`, in that drawing order, with their attributes, records, colours
+// and fading, and the edges of `positions` (as compact_positions keeps them; none while a period transition
+// runs). The graph is built away from sigma and handed over whole, for one pass of sigma over it: added to
+// the graph sigma listens to, every channel and every edge was an event, and a redraw of that item.
+function install_graph(ids, attrs, records, rgb, dim, positions) {
+    var next = new Graph({ type: 'directed', multi: false });
+    var index = new Map();
+    var i;
+    for (i = 0; i < ids.length; i++) {
+        // Its place in the drawing order. Without one sigma draws the channels in the order it holds them,
+        // and a channel the pointer has left goes to the end of that: it would be drawn above its neighbours
+        // from the next change of size or of layout on. The map always drew them in the data's order.
+        attrs[i].zIndex = i;
+        next.addNode(ids[i], attrs[i]);
+        index.set(ids[i], i);
+    }
+    var count = positions ? positions.source.length : 0;
+    var source = new Uint32Array(count);
+    var target = new Uint32Array(count);
+    var weight = new Float64Array(count);
+    var colors = new Uint32Array(count);
+    var kept = 0;
+    if (count) {
+        // An edge of the file names its channels by their place in the file's list.
+        var place = positions.ids.map(function(id) { return index.get(id); });
+        for (var e = 0; e < count; e++) {
+            var s = positions.source[e] < 0 ? undefined : place[positions.source[e]];
+            var t = positions.target[e] < 0 ? undefined : place[positions.target[e]];
+            if (s === undefined || t === undefined) continue;
+            try {
+                next.addEdge(ids[s], ids[t], edge_access ? NO_EDGE_ATTRIBUTES : {});
+            } catch (err) {
+                // A repeated pair: keep loading the rest, but surface the cause so schema mismatches don't hide silently.
+                if (typeof console !== 'undefined' && console.warn) console.warn('addEdge skipped', ids[s], '→', ids[t], err.message);
+                continue;
+            }
+            source[kept] = s;
+            target[kept] = t;
+            weight[kept] = positions.weight[e];
+            colors[kept] = positions.rgb[e];
+            kept++;
+        }
+        if (kept < count && typeof console !== 'undefined' && console.warn) console.warn((count - kept) + ' edges of the data file are not on the map (a channel that is not in it, or a repeated pair).');
+    }
+    node_ids = ids;
+    node_index = index;
+    node_attrs = attrs;
+    node_records = records;
+    node_rgb = rgb;
+    node_dim = dim;
+    edge_source = source.subarray(0, kept);
+    edge_target = target.subarray(0, kept);
+    edge_weight = weight.subarray(0, kept);
+    edge_file_rgb = colors.subarray(0, kept);
+    edge_size = new Float64Array(kept);
+    edge_width_scale = null;
+    edges_from_file = true;
+    edges_highlighted = false;
+    edges_mapped = false;
+    size_edges();
+    graph = next;
+    // Sigma reads the whole graph and draws it, here and now: the afterProcess handler paints the edges.
+    sigma_instance.setGraph(next);
+    if (!edge_access) paint_edges(true);
+}
 
 // =============================================================================
 // Theme application
@@ -358,22 +836,19 @@ function apply_theme(themeKey) {
         }
     }
 
-    // Live graph updates (only when data is loaded). The arrowheads are driven by the arrows
-    // toggle, not the theme, so they are left untouched here.
+    // Live graph updates (only when data is loaded): the channels' label, hover and ring colours, and the
+    // edges, which take the style's opacity and all curve in dark/light, all run straight in minimal/print.
+    // A channel a selection left faded keeps the colour it was faded in.
     if (graph_loaded) {
-        var node_attributes = theme_node_attributes(theme);
-        graph.nodes().forEach(function(id) {
-            graph.mergeNodeAttributes(id, node_attributes);
-        });
-        graph.edges().forEach(function(edgeId) {
-            var orig = graph.getEdgeAttribute(edgeId, 'originalColor');
-            if (!orig) return;
-            var parts = rgb_str_to_parts(orig);
-            var c = 'rgba(' + parts.join(',') + ',' + edge_opacity + ')';
-            graph.setEdgeAttribute(edgeId, 'originalColor', c);
-        });
-        apply_edge_styles(); // all edges curve in dark/light, all straight in minimal/print
-        refresh_edge_colors();
+        for (var i = 0; i < node_attrs.length; i++) {
+            var attributes = node_attrs[i];
+            attributes.labelColor = theme.labelColor;
+            attributes.hoverFill = theme.hoverFill;
+            attributes.ringColor = ring_color(attributes, theme);
+        }
+        refresh_nodes(node_ids, false);
+        edges_highlighted = false;
+        paint_edges(true);
     }
 
     // Sync the select element if apply_theme was called programmatically
@@ -395,18 +870,9 @@ function hex_to_rgb_parts(hex) {
     return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
 }
 
-function rgb_str_to_parts(s) {
-    var m = s.match(/(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
-    return m ? [+m[1], +m[2], +m[3]] : [128, 128, 128];
-}
-
-function avg_and_darken(c1, c2, factor) {
-    return avgColor(c1, c2, factor).map(Math.round);
-}
-
 
 // =============================================================================
-// Graph helpers (replaces sigma v1 graph.addMethod extensions)
+// Graph helpers
 // =============================================================================
 
 function structured_neighbors(nodeId) {
@@ -427,17 +893,19 @@ function structured_neighbors(nodeId) {
 // Infobar
 // =============================================================================
 
+// Two channels, by index, in the order of their names.
 function node_sort(x, y) {
-    return (x.label || '').localeCompare(y.label || '');
+    return (node_records[x].label || '').localeCompare(node_records[y].label || '');
 }
 
-function get_anchor(node) {
-    var color = node.originalColor || '#ccc';
+function get_anchor(i) {
+    var node = node_records[i];
+    var color = rgb_css(node_rgb[i]);
     var label = active_strategy ? groupLabelOf(node, active_strategy) : '';
     // A button, not a link: choosing it selects the channel on the map. The colour's group is said in words too.
-    return '<button type="button" class="node-link" data-node-id="' + escHtml(node.id) + '">' +
+    return '<button type="button" class="node-link" data-node-id="' + escHtml(node_ids[i]) + '">' +
         '<i class="bi bi-circle-fill" aria-hidden="true" style="color: ' + escHtml(color) + '" title="' + escHtml(label) + '"></i> ' +
-        escHtml(node.label || node.id) + (label ? '<span class="sr-only">, ' + escHtml(label) + '</span>' : '') + '</button>';
+        escHtml(node.label || node_ids[i]) + (label ? '<span class="sr-only">, ' + escHtml(label) + '</span>' : '') + '</button>';
 }
 
 function get_group(node) {
@@ -463,18 +931,18 @@ function get_group(node) {
 }
 
 function get_neighbors_list(id_list) {
-    var nodes = id_list.map(function(id) { return graph.getNodeAttributes(id); });
+    var nodes = id_list.map(function(id) { return node_index.get(id); });
     nodes.sort(node_sort);
-    return nodes.map(function(node) { return '<li>' + get_anchor(node) + '</li>'; });
+    return nodes.map(function(i) { return '<li>' + get_anchor(i) + '</li>'; });
 }
 
 function show_node_info(nodeId) {
-    var node = graph.getNodeAttributes(nodeId);
+    var node = node_records[node_index.get(String(nodeId))];
     // Extract the @username only when the URL is a real t.me/ link; otherwise
     // skip the prefix so we don't render gibberish like "@https://example.com/...".
     var tg_match = node.url ? /^https?:\/\/t\.me\/(.+)$/.exec(node.url) : null;
     var key = tg_match ? tg_match[1] : '';
-    el('node_label').textContent = node.label || node.id;
+    el('node_label').textContent = node.label || nodeId;
     var urlEl = el('node_url');
     urlEl.textContent = key ? '@' + key : '';
     urlEl.href = (node.url && /^https?:\/\//.test(node.url)) ? node.url : '#';
@@ -516,112 +984,47 @@ function show_node_info(nodeId) {
 // Community coloring
 // =============================================================================
 
+// Colour every channel by its group in `strategy`, and the edges by their two channels. Ends any fading.
 function apply_strategy_colors(strategy) {
     var colorMap = community_color_maps[strategy] || {};
-    graph.nodes().forEach(function(id) {
-        var n = graph.getNodeAttributes(id);
-        var label = groupLabelOf(n, strategy);
-        var rgb = (label && colorMap[label]) ? hex_to_rgb_parts(colorMap[label]) : [204, 204, 204];
-        var color = 'rgb(' + rgb.join(',') + ')';
-        graph.setNodeAttribute(id, 'color', color);
-        graph.setNodeAttribute(id, 'originalColor', color);
-    });
-    graph.edges().forEach(function(edgeId) {
-        var src = graph.getNodeAttributes(graph.source(edgeId));
-        var tgt = graph.getNodeAttributes(graph.target(edgeId));
-        var avg = avg_and_darken(rgb_str_to_parts(src.originalColor), rgb_str_to_parts(tgt.originalColor), 0.75);
-        var color = 'rgba(' + avg.join(',') + ',' + edge_opacity + ')';
-        graph.setEdgeAttribute(edgeId, 'originalColor', color);
-    });
+    var theme = current_theme();
+    var group_rgb = {}; // group label → 0xRRGGBB: each group's colour is read once
+    var changed = [];
+    for (var i = 0; i < node_ids.length; i++) {
+        var label = groupLabelOf(node_records[i], strategy);
+        var rgb = group_rgb[label];
+        if (rgb === undefined) {
+            rgb = (label && colorMap[label]) ? hex_rgb(colorMap[label]) : NODE_GROUP_RGB;
+            group_rgb[label] = rgb;
+        }
+        node_rgb[i] = rgb;
+        node_dim[i] = 0;
+        var attributes = node_attrs[i];
+        var color = rgb_css(rgb);
+        if (attributes.color === color) continue;
+        attributes.color = color;
+        attributes.ringColor = ring_color(attributes, theme);
+        changed.push(node_ids[i]);
+    }
+    refresh_nodes(changed, false);
+    edges_from_file = false;
     refresh_edge_colors();
     is_graph_completely_rendered = true;
 }
 
-// Sigma draws each edge in its `drawnColor`: its `color` as shaded for its thickness
-// (shaded_edge_color). Called wherever the edges' colours or sizes have changed, before the refresh.
-function draw_edge_colors() {
-    graph.forEachEdge(function(edge, attributes) {
-        var drawn = shaded_edge_color(attributes.color, attributes.size);
-        if (attributes.drawnColor !== drawn) graph.setEdgeAttribute(edge, 'drawnColor', drawn);
-    });
-}
-
+// Repaint the edges in their own colours: the colouring, the plain-edges toggle, the opacity or the theme
+// changed. Ends the highlighting a selection or a group filter put on the edges.
 function refresh_edge_colors() {
     if (!graph_loaded) return;
-    var theme = THEMES[active_theme] || THEMES.dark;
-    if (colored_edges) {
-        graph.edges().forEach(function(edgeId) {
-            var orig = graph.getEdgeAttribute(edgeId, 'originalColor');
-            if (orig) graph.setEdgeAttribute(edgeId, 'color', orig);
-        });
-    } else {
-        var grayParts = hex_to_rgb_parts(theme.defaultEdgeColor);
-        var grayColor = 'rgba(' + grayParts.join(',') + ',' + edge_opacity + ')';
-        graph.edges().forEach(function(edgeId) {
-            graph.setEdgeAttribute(edgeId, 'color', grayColor);
-        });
-    }
-    draw_edge_colors();
-    sigma_instance.refresh();
+    edges_highlighted = false;
+    paint_edges(false);
 }
 
-// Maps each edge's weight to a sigma `size` (line thickness) when the
-// "show edge weight" toggle is on. When weight is off the `size` attribute is
-// removed so edges render at sigma's thin default — pixel-identical to the
-// unweighted view — UNLESS arrows are on: an arrowhead scales with its edge's
-// thickness, so the thin default would make the heads
-// invisible; a uniform base width keeps them legible. Called after every
-// (re)build and whenever the weight or arrows toggle flips.
+// Give every edge its thickness, path and arrowhead again: the weight or arrows toggle flipped.
 function apply_edge_widths() {
     if (!graph_loaded) return;
-    if (!show_edge_weight) {
-        graph.edges().forEach(function(edgeId) {
-            if (show_edge_arrows) graph.setEdgeAttribute(edgeId, 'size', EDGE_WEIGHT_BASE_SIZE);
-            else graph.removeEdgeAttribute(edgeId, 'size');
-        });
-        draw_edge_colors();
-        sigma_instance.refresh();
-        return;
-    }
-    var weights = graph.edges().map(function(edgeId) { return graph.getEdgeAttribute(edgeId, 'weight') || 0; });
-    var scale = makeEdgeWidthScale(weights, EDGE_WEIGHT_MIN_SIZE, EDGE_WEIGHT_MAX_SIZE, EDGE_WEIGHT_BASE_SIZE);
-    graph.edges().forEach(function(edgeId) {
-        graph.setEdgeAttribute(edgeId, 'size', scale(graph.getEdgeAttribute(edgeId, 'weight') || 0));
-    });
-    draw_edge_colors();
-    sigma_instance.refresh();
-}
-
-// Re-derive every edge's `originalColor` alpha to the current edge_opacity (the
-// rgb is left as the active strategy / colored-edges state set it), then repaint.
-// Drives the opacity slider; the rest of the pipeline bakes edge_opacity in directly.
-function apply_edge_opacity() {
-    if (!graph_loaded) return;
-    graph.edges().forEach(function(edgeId) {
-        var orig = graph.getEdgeAttribute(edgeId, 'originalColor');
-        if (!orig) return;
-        var parts = rgb_str_to_parts(orig);
-        graph.setEdgeAttribute(edgeId, 'originalColor', 'rgba(' + parts.join(',') + ',' + edge_opacity + ')');
-    });
-    refresh_edge_colors();
-}
-
-// Give each edge its path and arrowhead from the active style. The curved styles
-// (dark/light) bow every edge — a two-way tie's two directions land on opposite
-// arcs and separate, a one-way edge is a single arc. The straight styles
-// (minimal/print) draw every edge as a straight line, so a two-way tie's two edges
-// superpose, by design. The arrows toggle adds a target arrowhead. Edges carry an
-// explicit `path` and `head`, which sigma's edge styles read, so flipping the
-// arrows toggle or switching style re-renders existing edges. Called after every
-// (re)build and whenever the arrows toggle or style changes.
-function apply_edge_styles() {
-    if (!graph_loaded) return;
-    var path = (THEMES[active_theme] || THEMES.dark).curveEdges ? 'curved' : 'straight';
-    var head = show_edge_arrows ? 'arrow' : 'none';
-    graph.forEachEdge(function(edge) {
-        graph.setEdgeAttribute(edge, 'path', path);
-        graph.setEdgeAttribute(edge, 'head', head);
-    });
+    size_edges();
+    paint_edges(true);
 }
 
 function maybe_apply_initial_colors() {
@@ -690,14 +1093,22 @@ function update_info_bar() {
 // =============================================================================
 
 function apply_node_size(metric) {
-    var vals = graph.nodes().map(function(id) { return graph.getNodeAttribute(id, metric) || 0; });
+    var count = node_ids.length;
+    var vals = new Array(count);
+    for (var i = 0; i < count; i++) vals[i] = node_records[i][metric] || 0;
     var minV = arrMin(vals);
     var range = (arrMax(vals) - minV) || 1;
-    graph.nodes().forEach(function(id) {
-        var val = graph.getNodeAttribute(id, metric) || 0;
-        graph.setNodeAttribute(id, 'size', 1.5 + (val - minV) / range * 13.5);
-    });
-    sigma_instance.refresh();
+    var theme = current_theme();
+    var changed = [];
+    for (i = 0; i < count; i++) {
+        var size = 1.5 + (vals[i] - minV) / range * 13.5;
+        var attributes = node_attrs[i];
+        if (attributes.size === size) continue;
+        attributes.size = size;
+        attributes.ringColor = ring_color(attributes, theme);
+        changed.push(node_ids[i]);
+    }
+    refresh_nodes(changed, true);
 }
 
 // =============================================================================
@@ -746,10 +1157,9 @@ function search(word, result_el) {
     var escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     var pattern = RegExp(escaped, 'i');
     var matches = [];
-    graph.nodes().forEach(function(id) {
-        var n = graph.getNodeAttributes(id);
-        if (pattern.test(n.label)) matches.push(n);
-    });
+    for (var i = 0; i < node_ids.length; i++) {
+        if (pattern.test(node_records[i].label)) matches.push(i);
+    }
     matches.sort(node_sort);
 
     // The count comes first, and is announced: a reader hears how long the list is before walking it.
@@ -771,44 +1181,26 @@ function search(word, result_el) {
 // Node selection
 // =============================================================================
 
+// Select a channel: its panel, and every channel but itself and its neighbours faded, with their edges.
 function select_node(nodeId) {
-    var neighbors = new Set(graph.neighbors(nodeId));
-    neighbors.add(nodeId);
+    var kept = new Uint8Array(node_ids.length);
+    graph.forEachNeighbor(nodeId, function(neighbor) { kept[node_index.get(neighbor)] = 1; });
+    kept[node_index.get(String(nodeId))] = 1;
     selected_node = nodeId;
     show_node_info(nodeId);
-    graph.nodes().forEach(function(id) {
-        graph.setNodeAttribute(id, 'color',
-            neighbors.has(id) ?
-            graph.getNodeAttribute(id, 'originalColor') :
-            app_settings.fade_color);
-    });
-    graph.edges().forEach(function(edgeId) {
-        var src = graph.source(edgeId);
-        var tgt = graph.target(edgeId);
-        graph.setEdgeAttribute(edgeId, 'color',
-            (neighbors.has(src) && neighbors.has(tgt)) ?
-            graph.getEdgeAttribute(edgeId, 'originalColor') :
-            app_settings.fade_color);
-    });
-    draw_edge_colors();
-    sigma_instance.refresh();
-    is_graph_completely_rendered = false;
+    set_dimming(kept);
 }
 
 function reset_colors() {
-    graph.nodes().forEach(function(id) {
-        graph.setNodeAttribute(id, 'color', graph.getNodeAttribute(id, 'originalColor'));
-    });
-    refresh_edge_colors();
-    is_graph_completely_rendered = true;
+    set_dimming(null);
 }
 
 function click_node(nodeId) {
     // Selection mutates node colours; an in-flight year/layout animation also
     // mutates colours and positions per frame, so let the animation finish
-    // first to avoid a visual race.
-    if (animation_frame_id || !graph.hasNode(nodeId)) return false;
-    if (!is_graph_completely_rendered) reset_colors();
+    // first to avoid a visual race. Nor while a period is being read (graph_loaded): the map still shows the
+    // period before, and its panel would stay open over the new one.
+    if (animation_frame_id || !graph_loaded || !graph.hasNode(nodeId)) return false;
     select_node(nodeId);
     return true;
 }
@@ -822,11 +1214,13 @@ function click_node(nodeId) {
 function ranked_nodes() {
     var metric = el('size-select').value || 'in_deg';
     var key = metric + '|' + current_data_dir + '|' + graph.order;
-    // An order read while a period is still being drawn is of the in-between graph: it is not kept.
-    var settled = graph_loaded && is_graph_completely_rendered;
+    // An order read while a period is still being put on the map is of the in-between graph, whose channels
+    // still carry the records of the period before: it is not kept.
+    var settled = graph_loaded && accessory_loaded;
     if (rank_cache.key !== key || !rank_cache.settled) {
-        var rows = graph.mapNodes(function(id, attributes) {
-            return { id: id, value: Number(attributes[metric]) || 0, label: attributes.label || id };
+        var rows = node_ids.map(function(id, i) {
+            var record = node_records[i];
+            return { id: id, value: Number(record[metric]) || 0, label: record.label || id };
         });
         rows.sort(function(a, b) { return (b.value - a.value) || a.label.localeCompare(b.label); });
         rank_cache = { key: key, ids: rows.map(function(row) { return row.id; }), settled: settled };
@@ -1011,60 +1405,51 @@ window.PulpitMap = {
 // Graph loading
 // =============================================================================
 
+// The three files of a period, each asked for once whoever needs it first (the graph, the selectors, the
+// read-ahead): they were fetched, and parsed, up to three times. The positions are kept compact.
+function period_files(data_dir) {
+    var files = period_fetches[data_dir];
+    if (!files) {
+        files = period_fetches[data_dir] = {
+            pos: fetchJson(data_dir + 'channel_position.json').then(compact_positions),
+            ch: fetchJson(data_dir + 'channels.json'),
+            comm: fetchJson(data_dir + 'communities.json'),
+        };
+        // A file that could not be read is asked for again the next time (and whoever waits for it is told).
+        var forget = function() { if (period_fetches[data_dir] === files) delete period_fetches[data_dir]; };
+        files.pos.catch(forget);
+        files.ch.catch(forget);
+        files.comm.catch(forget);
+    }
+    return files;
+}
+
 function get_data(data_dir) {
-    return Promise.all([
-        fetchJson(data_dir + 'channel_position.json'),
-        fetchJson(data_dir + 'channels.json'),
-    ]).then(function(results) {
-        var pos_data = results[0];
-        var ch_data = results[1];
+    var files = period_files(data_dir);
+    return Promise.all([files.pos, files.ch]).then(function(results) {
+        var pos = results[0];
         el('loading_message').innerHTML = 'Building graph…';
 
-        var measure_map = {};
-        ch_data.nodes.forEach(function(n) { measure_map[n.id] = n; });
+        var records = records_by_id(results[1]);
+        var sizes = in_degree_sizes(pos.ids, records);
+        var theme = current_theme();
+        var count = pos.ids.length;
+        var attrs = new Array(count);
+        var node_recs = new Array(count);
+        var rgb = new Uint32Array(count);
+        for (var i = 0; i < count; i++) {
+            var record = records[pos.ids[i]] || { id: pos.ids[i] };
+            node_recs[i] = record;
+            rgb[i] = file_rgb(record.color, NODE_FILE_RGB);
+            attrs[i] = node_attributes(pos.x[i], pos.y[i], sizes[i], rgb_css(rgb[i]), record.label, theme);
+        }
+        install_graph(pos.ids, attrs, node_recs, rgb, new Uint8Array(count), pos);
 
-        var inDegVals = pos_data.nodes.map(function(n) { return (measure_map[n.id] || {}).in_deg || 0; });
-        var minInDeg = arrMin(inDegVals);
-        var inDegRange = (arrMax(inDegVals) - minInDeg) || 1;
-
-        var _t = THEMES[active_theme] || THEMES.dark;
-        pos_data.nodes.forEach(function(pos) {
-            var m = measure_map[pos.id] || {};
-            var rgbColor = 'rgb(' + (m.color || '128,128,128') + ')';
-            graph.addNode(pos.id, Object.assign({}, m, theme_node_attributes(_t), {
-                id: pos.id,
-                x: pos.x,
-                y: pos.y,
-                size: 1.5 + ((m.in_deg || 0) - minInDeg) / inDegRange * 13.5,
-                color: rgbColor,
-                originalColor: rgbColor,
-            }));
-        });
-
-        var _op = edge_opacity;
-        pos_data.edges.forEach(function(e) {
-            var color = e.color ? 'rgba(' + e.color + ',' + _op + ')' : 'rgba(72,72,72,' + _op + ')';
-            var attrs = Object.assign({}, e, { color: color, originalColor: color, drawnColor: shaded_edge_color(color) });
-            delete attrs.source;
-            delete attrs.target;
-            delete attrs.id;
-            try {
-                graph.addEdge(e.source, e.target, attrs);
-            } catch (err) {
-                // Duplicate or otherwise invalid edge: keep loading the rest,
-                // but surface the cause so schema mismatches don't hide silently.
-                if (typeof console !== 'undefined' && console.warn) console.warn('addEdge skipped', e.source, '→', e.target, err.message);
-            }
-        });
-
-        sigma_instance.refresh();
         el('about_graph_stats').innerHTML =
-            graph.nodes().length + ' channels, ' +
-            graph.edges().length + ' connections';
+            graph.order + ' channels, ' +
+            graph.size + ' connections';
 
         graph_loaded = true;
-        apply_edge_styles();
-        apply_edge_widths();
         maybe_apply_initial_colors();
     });
 }
@@ -1115,10 +1500,10 @@ function load_accessory(data_dir) {
         return;
     }
 
-    Promise.all([
-        fetchJson(data_dir + 'channels.json'),
-        fetchJson(data_dir + 'communities.json'),
-    ]).then(function(results) {
+    var files = period_files(data_dir);
+    Promise.all([files.ch, files.comm]).then(function(results) {
+        // Files that arrive after another period was asked for are not that period's legend and selectors.
+        if (data_dir !== current_data_dir) return;
         _apply_accessory(results[0], results[1], prev_strategy, prev_size);
     }).catch(function(err) { console.error('load_accessory failed:', err); });
 }
@@ -1128,19 +1513,30 @@ function load_accessory(data_dir) {
 // =============================================================================
 
 function preload_year(data_dir) {
-    if (year_cache[data_dir] || year_cache_pend[data_dir]) return Promise.resolve();
-    year_cache_pend[data_dir] = true;
-    return Promise.all([
-        fetchJson(data_dir + 'channel_position.json'),
-        fetchJson(data_dir + 'channels.json'),
-        fetchJson(data_dir + 'communities.json'),
-    ]).then(function(results) {
-        delete year_cache_pend[data_dir];
+    if (year_cache[data_dir]) return Promise.resolve();
+    var files = period_files(data_dir);
+    return Promise.all([files.pos, files.ch, files.comm]).then(function(results) {
+        // Let go by trim_period_cache while it was being read: not kept.
+        if (period_fetches[data_dir] !== files) return;
         year_cache[data_dir] = { pos: results[0], ch: results[1], comm: results[2] };
     }).catch(function(err) {
-        delete year_cache_pend[data_dir];
         console.warn('preload_year failed for', data_dir, err);
     });
+}
+
+// On a map over PRELOAD_MAX_CHANNELS channels a period that is no longer the one on show, one of its two
+// neighbours or the whole range is let go, with its layouts: it is read again when the reader comes back.
+function trim_period_cache(year) {
+    if (!periods_on_demand) return;
+    var idx = year_sequence.indexOf(String(year));
+    var keep = {};
+    keep[base_data_dir] = true;
+    [idx - 1, idx, idx + 1].forEach(function(i) {
+        if (i >= 0 && i < year_sequence.length) keep[year_data_dir(year_sequence[i])] = true;
+    });
+    Object.keys(year_cache).forEach(function(dir) { if (!keep[dir]) delete year_cache[dir]; });
+    Object.keys(period_fetches).forEach(function(dir) { if (!keep[dir]) delete period_fetches[dir]; });
+    Object.keys(layout_cache).forEach(function(key) { if (!keep[key.slice(key.indexOf(':') + 1)]) delete layout_cache[key]; });
 }
 
 // =============================================================================
@@ -1180,7 +1576,8 @@ function update_year_buttons_active(year_str) {
 function _go_year(year) {
     if (year === active_year) return;
     update_year_buttons_active(year);
-    // Lazy timeline (more periods than PRELOAD_LIMIT): warm the neighbouring periods for prev / next.
+    // Lazy timeline (more periods than PRELOAD_LIMIT, or a large map): warm the neighbouring periods for prev / next.
+    trim_period_cache(year);
     var idx = year_sequence.indexOf(String(year));
     [idx - 1, idx + 1].forEach(function(i) {
         if (i > 0 && i < year_sequence.length) preload_year(year_data_dir(year_sequence[i]));
@@ -1290,108 +1687,102 @@ function _lerp(a, b, t) { return a + (b - a) * t; }
 function _ease(t) { return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t; }
 
 
-function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
+// Move the map from the period on show to another: `new_pos` its positions (as compact_positions keeps them),
+// `new_ch` its channels.json. The edges go, the channels of both periods glide to their new place and size,
+// those leaving go at once, those arriving grow from the centre; then the new period's edges are put on.
+function animate_year_transition(new_pos, new_ch, duration_ms) {
     if (animation_frame_id) {
         cancelAnimationFrame(animation_frame_id);
         animation_frame_id = null;
     }
+    var serial = ++transition_serial;
 
-    // Build lookup maps
-    var new_pos_map = {},
-        new_ch_map = {};
-    new_pos_data.nodes.forEach(function(n) { new_pos_map[n.id] = n; });
-    new_ch_data.nodes.forEach(function(n) { new_ch_map[n.id] = n; });
-
-    // Target sizes (in_deg-based, same formula as get_data)
-    var in_deg_vals = new_pos_data.nodes.map(function(n) { return (new_ch_map[n.id] || {}).in_deg || 0; });
-    var min_in_deg = in_deg_vals.length ? arrMin(in_deg_vals) : 0;
-    var in_deg_rng = ((in_deg_vals.length ? arrMax(in_deg_vals) : 0) - min_in_deg) || 1;
-    var target_size = {};
-    new_pos_data.nodes.forEach(function(n) {
-        target_size[n.id] = 1.5 + (((new_ch_map[n.id] || {}).in_deg || 0) - min_in_deg) / in_deg_rng * 13.5;
-    });
+    var new_records = records_by_id(new_ch);
+    // Target sizes (in_deg-based, same formula as get_data), in the order of new_pos.ids
+    var target_size = in_degree_sizes(new_pos.ids, new_records);
+    var new_place = new Map();
+    new_pos.ids.forEach(function(id, k) { new_place.set(id, k); });
 
     // Centre of current graph (spawn point for new nodes)
-    var old_ids = graph.nodes().slice();
+    var old_count = node_ids.length;
     var cx = 0,
         cy = 0;
-    if (old_ids.length) {
-        old_ids.forEach(function(id) {
-            cx += graph.getNodeAttribute(id, 'x');
-            cy += graph.getNodeAttribute(id, 'y');
-        });
-        cx /= old_ids.length;
-        cy /= old_ids.length;
+    var i;
+    if (old_count) {
+        for (i = 0; i < old_count; i++) {
+            cx += node_attrs[i].x;
+            cy += node_attrs[i].y;
+        }
+        cx /= old_count;
+        cy /= old_count;
     }
 
-    // Snapshot current positions and sizes
-    var snap = {};
-    old_ids.forEach(function(id) {
-        snap[id] = {
-            x: graph.getNodeAttribute(id, 'x'),
-            y: graph.getNodeAttribute(id, 'y'),
-            size: graph.getNodeAttribute(id, 'size'),
-        };
+    // The channels of the in-between graph, in drawing order: those of both periods as they are now, then
+    // those arriving, at the centre with size 0 so they can grow into place. `goal`: their place in new_pos.
+    var theme = current_theme();
+    var ids = [],
+        attrs = [],
+        records = [],
+        rgb = [],
+        dim = [],
+        goal = [],
+        snap = []; // current positions and sizes of the channels of both periods
+    for (i = 0; i < old_count; i++) {
+        var k = new_place.get(node_ids[i]);
+        if (k === undefined) continue; // departing
+        ids.push(node_ids[i]);
+        attrs.push(node_attrs[i]);
+        records.push(node_records[i]);
+        rgb.push(node_rgb[i]);
+        dim.push(node_dim[i]);
+        goal.push(k);
+        snap.push({ x: node_attrs[i].x, y: node_attrs[i].y, size: node_attrs[i].size });
+    }
+    var both = ids.length;
+    new_pos.ids.forEach(function(id, k) {
+        if (node_index.has(id)) return;
+        var record = new_records[id] || { id: id };
+        var color = file_rgb(record.color, NODE_FILE_RGB);
+        ids.push(id);
+        attrs.push(node_attributes(cx, cy, 0, rgb_css(color), record.label, theme));
+        records.push(record);
+        rgb.push(color);
+        dim.push(0);
+        goal.push(k);
     });
-
-    var old_only = old_ids.filter(function(id) { return !new_pos_map[id]; });
-    var both = old_ids.filter(function(id) { return !!new_pos_map[id]; });
-    var new_only = new_pos_data.nodes.map(function(n) { return n.id; }).filter(function(id) { return !graph.hasNode(id); });
 
     // Animate camera toward Sigma's "show everything" state: (0.5, 0.5, ratio=1).
     // This is valid under any normalization, so it never flies off-screen.
     var start_cam = sigma_instance.getCamera().getState();
     var target_cam = { x: 0.5, y: 0.5, ratio: 1, angle: 0 };
 
-    // Clear all edges in one bulk pass before touching nodes.
-    // clearEdges() is a single internal loop — far cheaper than letting dropNode()
-    // remove each incident edge one by one (O(degree) per node).
-    // After this call every dropNode() is O(1).
-    graph.clearEdges();
+    install_graph(ids, attrs, records, Uint32Array.from(rgb), Uint8Array.from(dim), null);
 
-    // Drop departing nodes — O(1) each because no edges remain.
-    old_only.forEach(function(id) { if (graph.hasNode(id)) graph.dropNode(id); });
-
-    // Add arriving nodes at the centre with size 0 so they can grow into place
-    var _yt = THEMES[active_theme] || THEMES.dark;
-    new_only.forEach(function(id) {
-        var m = new_ch_map[id] || {};
-        var c = 'rgb(' + (m.color || '128,128,128') + ')';
-        graph.addNode(id, Object.assign({}, m, theme_node_attributes(_yt), {
-            id: id,
-            x: cx,
-            y: cy,
-            size: 0,
-            color: c,
-            originalColor: c,
-        }));
-    });
-
-    var SKIP_ATTRS = { id: 1, x: 1, y: 1, size: 1, color: 1, originalColor: 1 };
     var start_ts = null;
 
     function step(ts) {
         if (!start_ts) start_ts = ts;
         var raw = duration_ms > 0 ? Math.min((ts - start_ts) / duration_ms, 1) : 1;
         var e = _ease(raw);
+        var theme_now = current_theme();
 
-        // Nodes in both years: glide to new position, adjust size
-        both.forEach(function(id) {
-            var s = snap[id],
-                n = new_pos_map[id],
-                sz = target_size[id] || s.size;
-            graph.setNodeAttribute(id, 'x', _lerp(s.x, n.x, e));
-            graph.setNodeAttribute(id, 'y', _lerp(s.y, n.y, e));
-            graph.setNodeAttribute(id, 'size', _lerp(s.size, sz, e));
-        });
-        // Nodes entering this year: grow from centre to their final position
-        new_only.forEach(function(id) {
-            var n = new_pos_map[id],
-                sz = target_size[id] || 2;
-            graph.setNodeAttribute(id, 'x', _lerp(cx, n.x, e));
-            graph.setNodeAttribute(id, 'y', _lerp(cy, n.y, e));
-            graph.setNodeAttribute(id, 'size', sz * e);
-        });
+        for (var j = 0; j < ids.length; j++) {
+            var a = attrs[j],
+                to = goal[j];
+            if (j < both) {
+                // Nodes in both years: glide to new position, adjust size
+                var s = snap[j];
+                a.x = _lerp(s.x, new_pos.x[to], e);
+                a.y = _lerp(s.y, new_pos.y[to], e);
+                a.size = _lerp(s.size, target_size[to] || s.size, e);
+            } else {
+                // Nodes entering this year: grow from centre to their final position
+                a.x = _lerp(cx, new_pos.x[to], e);
+                a.y = _lerp(cy, new_pos.y[to], e);
+                a.size = (target_size[to] || 2) * e;
+            }
+            a.ringColor = ring_color(a, theme_now);
+        }
 
         // Pan and zoom the camera gradually toward the new year's bounding box
         sigma_instance.getCamera().setState({
@@ -1401,7 +1792,7 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
             angle: 0,
         });
 
-        sigma_instance.refresh();
+        redraw_nodes();
 
         if (raw < 1) {
             animation_frame_id = requestAnimationFrame(step);
@@ -1410,31 +1801,22 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
             // Defer the remaining cleanup to the next frame so the last animation
             // frame is painted before any synchronous work blocks the thread.
             requestAnimationFrame(function() {
-                // Add the new year's edges (old edges were cleared before animation started)
-                new_pos_data.edges.forEach(function(edge) {
-                    if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) return;
-                    var col = edge.color ? 'rgba(' + edge.color + ',' + edge_opacity + ')' : 'rgba(72,72,72,' + edge_opacity + ')';
-                    var attrs = Object.assign({}, edge, { color: col, originalColor: col, drawnColor: shaded_edge_color(col) });
-                    delete attrs.source;
-                    delete attrs.target;
-                    delete attrs.id;
-                    try { graph.addEdge(edge.source, edge.target, attrs); } catch (err) { if (typeof console !== 'undefined' && console.warn) console.warn('addEdge skipped', edge.source, '→', edge.target, err.message); }
-                });
-
-                // Update node metadata (measures, communities, label, etc.)
-                graph.nodes().forEach(function(id) {
-                    var m = new_ch_map[id];
-                    if (!m) return;
-                    Object.keys(m).forEach(function(k) { if (!SKIP_ATTRS[k]) graph.setNodeAttribute(id, k, m[k]); });
-                });
+                // Another period was asked for in the meantime: this one's end is not for the map any more.
+                if (serial !== transition_serial) return;
+                // The channels take the new period's records (name, measures, groups) and its edges come on.
+                for (var j = 0; j < ids.length; j++) {
+                    var record = new_records[ids[j]];
+                    if (!record) continue;
+                    records[j] = record;
+                    attrs[j].label = record.label;
+                }
+                install_graph(ids, attrs, records, node_rgb, node_dim, new_pos);
 
                 el('about_graph_stats').innerHTML =
-                    graph.nodes().length + ' channels, ' + graph.edges().length + ' connections';
+                    graph.order + ' channels, ' + graph.size + ' connections';
                 announce((active_year === 'all' || active_year === null ? 'All periods' : (_period_labels[active_year] || active_year)) +
-                    ': ' + graph.nodes().length + ' channels, ' + graph.edges().length + ' connections.');
+                    ': ' + graph.order + ' channels, ' + graph.size + ' connections.');
                 graph_loaded = true;
-                apply_edge_styles();
-                apply_edge_widths();
                 maybe_apply_initial_colors();
             });
         }
@@ -1443,19 +1825,19 @@ function animate_year_transition(new_pos_data, new_ch_data, duration_ms) {
     animation_frame_id = requestAnimationFrame(step);
 }
 
-function animate_layout_transition(new_pos_data, duration_ms) {
+function animate_layout_transition(new_pos, duration_ms) {
     if (animation_frame_id) {
         cancelAnimationFrame(animation_frame_id);
         animation_frame_id = null;
     }
 
-    var new_pos_map = {};
-    new_pos_data.nodes.forEach(function(n) { new_pos_map[n.id] = n; });
+    var new_place = new Map();
+    new_pos.ids.forEach(function(id, k) { new_place.set(id, k); });
 
-    var snap = {};
-    graph.nodes().forEach(function(id) {
-        snap[id] = { x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') };
-    });
+    // The channels as they are now, and where each goes (-1: not in the layout, it stays).
+    var attrs = node_attrs;
+    var goal = node_ids.map(function(id) { var k = new_place.get(id); return k === undefined ? -1 : k; });
+    var snap = attrs.map(function(a) { return { x: a.x, y: a.y }; });
 
     var start_cam = sigma_instance.getCamera().getState();
     var target_cam = { x: 0.5, y: 0.5, ratio: 1, angle: 0 };
@@ -1465,20 +1847,18 @@ function animate_layout_transition(new_pos_data, duration_ms) {
         if (!start_ts) start_ts = ts;
         var raw = duration_ms > 0 ? Math.min((ts - start_ts) / duration_ms, 1) : 1;
         var e = _ease(raw);
-        graph.nodes().forEach(function(id) {
-            var s = snap[id],
-                n = new_pos_map[id];
-            if (!s || !n) return;
-            graph.setNodeAttribute(id, 'x', _lerp(s.x, n.x, e));
-            graph.setNodeAttribute(id, 'y', _lerp(s.y, n.y, e));
-        });
+        for (var i = 0; i < attrs.length; i++) {
+            if (goal[i] < 0) continue;
+            attrs[i].x = _lerp(snap[i].x, new_pos.x[goal[i]], e);
+            attrs[i].y = _lerp(snap[i].y, new_pos.y[goal[i]], e);
+        }
         sigma_instance.getCamera().setState({
             x: _lerp(start_cam.x, target_cam.x, e),
             y: _lerp(start_cam.y, target_cam.y, e),
             ratio: _lerp(start_cam.ratio, target_cam.ratio, e),
             angle: 0,
         });
-        sigma_instance.refresh();
+        redraw_nodes();
         if (raw < 1) {
             animation_frame_id = requestAnimationFrame(step);
         } else {
@@ -1509,21 +1889,22 @@ function select_layout_option(algo) {
 function switch_layout(algo) {
     if (algo === active_layout || !graph_loaded) return;
     active_layout = algo;
-    var filename = algo === 'fa2' ? 'channel_position.json' : 'channel_position_' + algo + '.json';
     var cache_key = algo + ':' + current_data_dir;
     if (layout_cache[cache_key]) {
         animate_layout_transition(layout_cache[cache_key], motion_ms(600));
     } else {
-        fetchJson(current_data_dir + filename)
-            .then(function(data) {
-                layout_cache[cache_key] = data;
-                animate_layout_transition(data, motion_ms(600));
-            })
-            .catch(function(err) {
-                console.error('Failed to load layout', algo, err);
-                active_layout = 'fa2';
-                select_layout_option('fa2');
-            });
+        // The default layout is the period's own positions file, which is already read.
+        var positions = algo === 'fa2' ?
+            period_files(current_data_dir).pos :
+            fetchJson(current_data_dir + 'channel_position_' + algo + '.json').then(compact_positions);
+        positions.then(function(data) {
+            layout_cache[cache_key] = data;
+            animate_layout_transition(data, motion_ms(600));
+        }).catch(function(err) {
+            console.error('Failed to load layout', algo, err);
+            active_layout = 'fa2';
+            select_layout_option('fa2');
+        });
     }
 }
 
@@ -1533,6 +1914,7 @@ function reload_graph(data_dir) {
         animation_frame_id = null;
     }
 
+    transition_serial++;
     is_year_switch = true;
     current_data_dir = data_dir;
     graph_loaded = false;
@@ -1544,16 +1926,16 @@ function reload_graph(data_dir) {
     selected_node = null;
 
     var yc = year_cache[data_dir];
+    // A file that arrives after another period was asked for is not put on the map.
+    var serial = transition_serial;
 
     if (active_layout === 'fa2') {
         if (yc) {
             animate_year_transition(yc.pos, yc.ch, motion_ms(700));
         } else {
-            Promise.all([
-                fetchJson(data_dir + 'channel_position.json'),
-                fetchJson(data_dir + 'channels.json'),
-            ]).then(function(results) {
-                animate_year_transition(results[0], results[1], motion_ms(700));
+            var files = period_files(data_dir);
+            Promise.all([files.pos, files.ch]).then(function(results) {
+                if (serial === transition_serial) animate_year_transition(results[0], results[1], motion_ms(700));
             }).catch(function(err) {
                 console.error('reload_graph fetch failed for', data_dir, err);
             });
@@ -1563,13 +1945,14 @@ function reload_graph(data_dir) {
         var pos_p = layout_cache[lc_key] ?
             Promise.resolve(layout_cache[lc_key]) :
             fetchJson(data_dir + 'channel_position_' + active_layout + '.json')
-            .then(function(d) { layout_cache[lc_key] = d; return d; });
+            .then(function(d) { layout_cache[lc_key] = compact_positions(d); return layout_cache[lc_key]; });
         var ch_p = yc ?
             Promise.resolve(yc.ch) :
-            fetchJson(data_dir + 'channels.json');
+            period_files(data_dir).ch;
         Promise.all([pos_p, ch_p]).then(function(results) {
-            animate_year_transition(results[0], results[1], motion_ms(700));
+            if (serial === transition_serial) animate_year_transition(results[0], results[1], motion_ms(700));
         }).catch(function() {
+            if (serial !== transition_serial) return;
             console.error('reload_graph: layout', active_layout, 'not available for', data_dir, '— falling back to FA2');
             active_layout = 'fa2';
             select_layout_option('fa2');
@@ -1618,20 +2001,27 @@ document.addEventListener('DOMContentLoaded', function() {
             if (!timeline) return;
             init_year_switcher(timeline);
             var years = readTimeline(timeline).periods.filter(function(y) { return y.has_graph; });
-            var dirs = [base_data_dir];
-            if (years.length <= PRELOAD_LIMIT) dirs = dirs.concat(years.map(function(y) { return year_data_dir(y.key); }));
             var labels = {};
             labels[base_data_dir] = 'All periods';
             years.forEach(function(y) { labels[year_data_dir(y.key)] = y.label; });
-            var total = dirs.length,
-                done = 0;
-            return Promise.all(dirs.map(function(dir) {
-                return preload_year(dir).then(function() {
-                    done++;
-                    el('loading_message').textContent = (labels[dir] || 'All periods') + ' (' + done + ' / ' + total + ')';
-                });
-            }));
-        });
+            // Whether the periods are read ahead depends on the size of the whole range's map.
+            return period_files(base_data_dir).pos.then(function(pos) {
+                periods_on_demand = pos.ids.length > PRELOAD_MAX_CHANNELS;
+                var dirs = [base_data_dir];
+                if (years.length <= PRELOAD_LIMIT && !periods_on_demand) dirs = dirs.concat(years.map(function(y) { return year_data_dir(y.key); }));
+                var total = dirs.length,
+                    done = 0;
+                return Promise.all(dirs.map(function(dir) {
+                    return preload_year(dir).then(function() {
+                        done++;
+                        el('loading_message').textContent = (labels[dir] || 'All periods') + ' (' + done + ' / ' + total + ')';
+                    });
+                }));
+            });
+        })
+        // The whole range's positions could not be read: get_data says so, and the dialog closes when it has
+        // (closed before it finished opening, a static dialog stays up).
+        .catch(function() {});
 
     // Keep spinner open until both the graph and all year caches are ready
     Promise.all([graph_promise, years_promise])
@@ -1720,45 +2110,25 @@ document.addEventListener('DOMContentLoaded', function() {
 
     el('labels-select').addEventListener('change', function() {
         var thresholds = { 'always': 0, 'on_size': 8, 'never': Infinity };
-        sigma_instance.setSetting('labelRenderedSizeThreshold', thresholds[this.value]);
+        set_label_threshold(thresholds[this.value]);
         update_info_bar();
     });
 
     el('group-select').addEventListener('change', function() {
         var v = this.value;
         if (v === '') {
-            graph.nodes().forEach(function(id) {
-                graph.setNodeAttribute(id, 'color', graph.getNodeAttribute(id, 'originalColor'));
-            });
-            graph.edges().forEach(function(edgeId) {
-                graph.setEdgeAttribute(edgeId, 'color', graph.getEdgeAttribute(edgeId, 'originalColor'));
-            });
-            draw_edge_colors();
-            sigma_instance.refresh();
-            is_graph_completely_rendered = true;
+            // Every channel back in its colour, and every edge in its own: also when the edges are plain,
+            // until the edges are next repainted (set_dimming's second argument), as the map always did.
+            set_dimming(null, true);
             update_info_bar();
             return;
         }
-        var toKeep = new Set();
-        graph.nodes().forEach(function(id) {
-            var label = active_strategy ? groupLabelOf(graph.getNodeAttributes(id), active_strategy) : '';
-            if (inFilterGroup(community_strategy_data[active_strategy], label, v)) toKeep.add(id);
-        });
-        graph.nodes().forEach(function(id) {
-            graph.setNodeAttribute(id, 'color',
-                toKeep.has(id) ? graph.getNodeAttribute(id, 'originalColor') : app_settings.fade_color);
-        });
-        graph.edges().forEach(function(edgeId) {
-            var src = graph.source(edgeId);
-            var tgt = graph.target(edgeId);
-            graph.setEdgeAttribute(edgeId, 'color',
-                (toKeep.has(src) && toKeep.has(tgt)) ?
-                graph.getEdgeAttribute(edgeId, 'originalColor') :
-                app_settings.fade_color);
-        });
-        draw_edge_colors();
-        sigma_instance.refresh();
-        is_graph_completely_rendered = false;
+        var kept = new Uint8Array(node_ids.length);
+        for (var i = 0; i < node_ids.length; i++) {
+            var label = active_strategy ? groupLabelOf(node_records[i], active_strategy) : '';
+            if (inFilterGroup(community_strategy_data[active_strategy], label, v)) kept[i] = 1;
+        }
+        set_dimming(kept);
         update_info_bar();
     });
 
@@ -1779,13 +2149,12 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     el('edge-arrows-toggle').addEventListener('change', function() {
         show_edge_arrows = this.checked;
-        apply_edge_styles();
-        apply_edge_widths(); // also refreshes; gives edges a visible width so arrowheads read
+        apply_edge_widths(); // the arrowheads, and a visible width so that they read
         update_info_bar();
     });
     el('edge-opacity-slider').addEventListener('input', function() {
         edge_opacity = parseFloat(this.value);
-        apply_edge_opacity();
+        refresh_edge_colors();
     });
 
     var extra_layouts = window.EXTRA_LAYOUTS || [];
