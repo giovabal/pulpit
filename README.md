@@ -163,6 +163,19 @@ Pulpit is a Python web application built on Django. The libraries, databases and
 
 ---
 
+## Limits
+
+Pulpit shows what is in the data you collected, as far as Telegram records it. Before you read a map, know where that stops.
+
+- **It is built for networks of a few thousand channels and a few tens of thousands of ties**: a movement, a milieu, a country's scene, not a whole platform. Several analyses compare every pair of channels, the maps draw every tie in your browser, and everything runs on one computer. The figures quoted across the documentation were measured on networks of a few hundred to a few thousand channels; larger ones are outside what Pulpit was designed for.
+- **The results are only as good as the data.** Pulpit analyses what was collected. A channel that belongs to your subject and is not in the project yet, or a channel whose messages are only partly downloaded, shows up as missing ties, and a missing tie moves the scores of everything around it. A map made too early describes your collection, not the network.
+- **Completeness and closure take time.** Collecting is slow on purpose, to stay within Telegram's limits: hours for dozens of channels with years of daily posts ([where the time goes](docs/workflow.md#where-a-crawls-time-goes)). And a project goes round more than once: collect, look at whom your channels cite, decide who belongs, label, collect again; [The environment](docs/environment.md) and the [Boundary](docs/boundary.md) page are made for this. The network is ready to be read when another round no longer changes it. For anything beyond a small trial, count that work in days or weeks, not in an afternoon.
+- **Every score depends on where you drew the boundary.** Which channels are in the study is your decision, and Pulpit ranks them among themselves: important *in this milieu, in these dates*, never important on Telegram ([why, and how to check it](docs/network-measures.md#every-score-is-boundary-relative)).
+- **A tie is a citation, not a route.** Telegram credits every forward to its original author, so Pulpit sees who cites whom and never through whom a post travelled ([what the measures cover](docs/network-measures.md#what-this-catalogue-covers)). It sees only what Telegram still showed when you collected: a post deleted or a channel closed before that is not there. A text or a picture copied without forwarding is invisible unless you switch on [near-copies](docs/configuration.md#near-copies-as-edges) or [image copies](docs/image-copies.md).
+- **The figures are evidence, not verdicts.** A community, a role, a coordination tie or a p-value tells you where to look. Why two channels behave alike is settled by reading them, and each analysis page says what its tests assume and where they fail.
+
+---
+
 ## Disclaimer
 
 Pulpit is intended for academic research, investigative journalism, and analytical work on publicly accessible Telegram channels. It was written with the aim of complying with applicable laws and with [Telegram's Terms of Service](https://telegram.org/tos) as they stood at the time of development.
