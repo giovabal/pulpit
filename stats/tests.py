@@ -1,3 +1,4 @@
+import datetime
 import json
 
 from django.test import TestCase
@@ -640,6 +641,53 @@ class ActivityPanelsTests(TestCase):
         split = self.get("share-rate-history-data", split=self.nation.pk)
         self.assertEqual([chart["title"] for chart in split["charts"]], ["all own posts", "median of active channels"])
         self.assertEqual([chart["lines"][0]["values"] for chart in split["charts"]], [[4.7], [4.7]])
+
+    def _read(self, message, days):
+        """Date the last reading of *message* so many days after its publication."""
+        message.refresh_from_db()
+        read_at = message.date + datetime.timedelta(days=days)
+        Message.objects.filter(pk=message.pk).update(stats_refreshed_at=read_at)
+
+    def test_counts_read_before_they_settle(self):
+        from stats.series import READ_EARLY_SHARE, SETTLED_AFTER_DAYS, Facts, Scope
+
+        channel = self.channel()
+        early, settled, stored_early = (self.post(channel, 5, views=10) for _ in range(3))
+        self._read(early, SETTLED_AFTER_DAYS - 1)
+        self._read(settled, SETTLED_AFTER_DAYS)
+        # Never refreshed: read the day it was stored.
+        stored_early.refresh_from_db()
+        Message.objects.filter(pk=stored_early.pk).update(_created=stored_early.date + datetime.timedelta(days=3))
+        self.post(channel, 5)  # no view count: nothing was read
+        self.post(channel, 7, views=10)  # stored years later
+        facts = Facts(Scope([channel.pk]))
+        self.assertEqual(READ_EARLY_SHARE.whole(facts, ["2024-05", "2024-06", "2024-07"]), [0.6667, None, 0.0])
+        self.assertEqual(self.get("provisional-months-data")["months"], ["2024-05"])
+
+    def test_a_month_is_provisional_above_a_tenth_of_its_posts(self):
+        german, other = self.channel(self.germany), self.channel()
+        for month, posts in ((5, 10), (6, 9)):
+            first, *_others = [self.post(german, month, views=10) for _ in range(posts)]
+            self._read(first, 2)
+        self.post(other, 6, views=10)  # settled: a tenth of June's posts were read early, not more
+        self.assertEqual(self.get("provisional-months-data")["months"], [])
+        scoped = self.get("provisional-months-data", filter=self.germany.pk)  # one label's channels
+        self.assertEqual((scoped["months"], scoped["days"], scoped["share"]), (["2024-06"], 45, 0.1))
+        self.assertEqual(scoped["refresh_from"], "2024-06-01")
+
+    def test_the_dates_of_the_refresh_that_settles_them(self):
+        from stats.series import refresh_dates
+
+        months = ["2026-11", "2026-12"]
+        for today, expected in (
+            # Nothing is old enough yet; then part of it; then all of it.
+            (datetime.date(2026, 12, 10), ("2026-11-01", None, "2027-01-24")),
+            (datetime.date(2027, 1, 1), ("2026-11-01", "2026-11-17", "2027-02-14")),
+            (datetime.date(2027, 2, 14), ("2026-11-01", "2026-12-31", None)),
+        ):
+            with self.subTest(today=today):
+                self.assertEqual(tuple(refresh_dates(months, today).values()), expected)
+        self.assertEqual(set(refresh_dates([], datetime.date(2027, 1, 1)).values()), {None})
 
     def test_every_panel_answers_with_and_without_a_split(self):
         from stats.series import PANELS

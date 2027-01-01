@@ -32,6 +32,7 @@ refresh_messages_stats = false
 fix_holes = true
 fix_missing_media = false
 retry_lost_messages = false
+search_wayback = false
 retry_references = false
 force_retry_unresolved_references = false
 

@@ -398,6 +398,12 @@
   align-items: flex-end;
 }
 
+.ops-advice {
+  margin: .5rem 0 0;
+  font-size: .78rem;
+  color: var(--muted);
+}
+
 .ops-param {
   display: flex;
   flex-direction: column;

@@ -151,7 +151,7 @@
     <i class="bi bi-clock-history" aria-hidden="true"></i>
     <span class="ch-history-heading">History</span>
     <span class="ch-history-note">
-      {% if channel_history.since %}{{ channel_history.changes|length }} change{{ channel_history.changes|length|pluralize }} recorded since {{ channel_history.since|date:"N j, Y" }}, last checked {{ channel_history.checked|date:"N j, Y" }}{% else %}similar channels{% endif %}
+      {% if channel_history.since %}{{ channel_history.changes|length }} change{{ channel_history.changes|length|pluralize }} recorded since {{ channel_history.since|date:"N j, Y" }}, last checked {{ channel_history.checked|date:"N j, Y" }}{% elif channel_history.similar or channel_history.listed_by %}similar channels{% else %}archived copies{% endif %}
     </span>
   </summary>
   <div class="ch-history-body">
@@ -181,21 +181,18 @@
     {% endif %}
 
     {% if channel_history.subscribers %}
+    {% with subscribers=channel_history.subscribers %}
     <section class="ch-history-section" aria-labelledby="ch-history-subscribers">
       <h2 class="ch-history-title" id="ch-history-subscribers">Subscribers</h2>
-      <table class="stats-table ch-history-table ch-history-table--counts">
-        <thead><tr><th scope="col">First seen</th><th scope="col">Last seen</th><th scope="col">Subscribers</th></tr></thead>
-        <tbody>
-          {% for row in channel_history.subscribers reversed %}
-          <tr>
-            <td class="ch-history-when"><time datetime="{{ row.first_seen|date:'c' }}">{{ row.first_seen|date:"N j, Y" }}</time></td>
-            <td class="ch-history-when"><time datetime="{{ row.last_seen|date:'c' }}">{{ row.last_seen|date:"N j, Y" }}</time></td>
-            <td>{{ row.count }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+      {% if subscribers.points %}
+      <p class="ch-history-lede">{{ subscribers.first.count }} on {{ subscribers.first.first_seen|date:"N j, Y" }}, {{ subscribers.last.count }} on {{ subscribers.last.last_seen|date:"N j, Y" }}. Read at each crawl, not every day; the scale does not start at zero, so that small changes show.</p>
+      <div class="chart-canvas-wrap chart-canvas-wrap--sm"><canvas id="ch-subscriber-chart"></canvas></div>
+      {{ subscribers.points|json_script:"ch-subscriber-points" }}
+      {% else %}
+      <p class="ch-history-empty">{{ subscribers.last.count }} at every crawl so far, last read {{ subscribers.last.last_seen|date:"N j, Y" }}. A chart is drawn once the count changes.</p>
+      {% endif %}
     </section>
+    {% endwith %}
     {% endif %}
 
     {% if channel_history.similar %}
@@ -225,6 +222,18 @@
       <ul class="ch-history-list">
         {% for holder in channel_history.listed_by %}
         <li><a href="{{ holder.get_absolute_url }}">{{ holder }}</a></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    {% if channel_history.archived %}
+    <section class="ch-history-section" aria-labelledby="ch-history-archived">
+      <h2 class="ch-history-title" id="ch-history-archived">Archived copies</h2>
+      <p class="ch-history-lede">Where the Internet Archive's Wayback Machine keeps a copy of this channel's public pages, taken before a crawl found the channel lost. Only the link and its date are kept here: the copy itself was not read, and one taken after the last crawl that reached the channel may already show Telegram's notice.</p>
+      <ul class="ch-history-list">
+        {% for copy in channel_history.archived %}
+        <li><a href="{{ copy.capture_url }}" target="_blank" rel="noopener noreferrer">{{ copy.get_kind_display }}</a> <span class="ch-history-muted">captured {{ copy.captured_at|date:"N j, Y" }}</span></li>
         {% endfor %}
       </ul>
     </section>
@@ -746,6 +755,7 @@
     new bootstrap.Popover(el);
   });
 </script>
+{% if channel_history.subscribers.points %}<script src="{% vstatic 'webapp/js/subscriber_chart.js' %}"></script>{% endif %}
 <script src="{% vstatic 'webapp/js/post_replies.js' %}"></script>
 <script src="{% vstatic 'webapp/js/post_album.js' %}"></script>
 <script src="{% vstatic 'webapp/js/post_lightbox.js' %}"></script>

@@ -42,6 +42,7 @@
   --chart-fill: rgba(67, 56, 202, .08);
   --chart-grid: #ece9e3;
   --chart-label: #78716c;
+  --chart-provisional: rgba(120, 113, 108, .16);
   /* Diverging tints (more / fewer than expected), validated for CVD in both themes. */
   --div-pos: #4338ca;
   --div-neg: #c2410c;
@@ -102,6 +103,7 @@
   --chart-fill: rgba(129, 140, 248, .14);
   --chart-grid: #2a2a31;
   --chart-label: #c7c1bb;
+  --chart-provisional: rgba(199, 193, 187, .16);
   --div-pos: #6366f1;
   --div-neg: #ea580c;
   /* semantic — lift backgrounds toward dark, keep accents readable */
@@ -1223,6 +1225,14 @@ body {
 .chart-split-canvas {
   position: relative;
   height: 420px;
+}
+
+/* Under a chart whose last months were read too early to compare (webapp/js/provisional.js). */
+.chart-provisional-note {
+  margin: 0;
+  padding: 0 1rem .75rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
 }
 
 /* ---------- Panel tables (contact info) ---------- */
@@ -2631,15 +2641,15 @@ body {
   margin: 0;
 }
 
-/* The tables end on a value in prose, not a number; the counts table keeps the numeric last column. */
+/* The table ends on a value in prose, not a number. */
 .stats-table.ch-history-table td {
   vertical-align: top;
   word-break: normal;
   overflow-wrap: anywhere;
 }
 
-.stats-table.ch-history-table:not(.ch-history-table--counts) th:last-child,
-.stats-table.ch-history-table:not(.ch-history-table--counts) td:last-child {
+.stats-table.ch-history-table th:last-child,
+.stats-table.ch-history-table td:last-child {
   text-align: left;
   font-family: inherit;
 }

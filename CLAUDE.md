@@ -67,7 +67,8 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `crawler/degrees.py` — the stored `Channel.in_degree` / `out_degree`: distinct citing / cited channels. `[crawler-degrees]`
 - `crawler/reference_resolver.py`, `crawler/mention_backfill.py` — `t.me/` links and `@handles` → `Channel` rows (`message_references` is the single parser); `backfill_mentions` for posts stored before handles were read. `[references]`
 - `crawler/custom_emoji.py` — custom emoji packs, spans and reactions; the emoji pages and Manage → Emoji. `[custom-emoji]`
-- `crawler/history.py` — the history of what Telegram only shows as it is now (channel states, subscriber counts, similar channels, lost dates, message versions); never read by the graph pipeline. `[history]`
+- `crawler/history.py` — the history of what Telegram only shows as it is now (channel states, subscriber counts, similar channels, lost dates, message versions, first counts); never read by the graph pipeline. `[history]`
+- `crawler/wayback.py` — `--search-wayback`: the link and date of the Wayback Machine's capture of a lost post or a lost channel's page; the capture is never read. `[history]`
 - `crawler/commenting_channels.py` — channels commenting as themselves get a `Channel` row; crawl- and graph-neutral. `[commenting-channels]`
 - `crawler/image_hash.py` — perceptual hashes of stored pictures (`hash_media`, `--hash-images`). `[image-copies]`
 - `crawler/coverage.py` — the `Channel.history_coverage` intervals: the days whose required messages are stored. `[models]`
@@ -125,6 +126,7 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `webapp/commenters.py` — commenter accounts, their automatic flags and reviews; every audience figure goes through `audience_replies`. `[commenters]`
 - `webapp/audience/` — the Audience page: participation, breadth, overlap, retention, channel commenters; aggregates only. `[audience]`
 - `stats/series.py`, `stats/split.py` — the home charts' figures (`PANELS`) and their *Split by*. `[stats]`
+- `stats/settling.py` — at what age a post's views, shares and reactions have settled: the calibration's `counts` check. `[calibration]`
 - `webapp_engine/middleware.py` (`WebAccessMiddleware`) — Enforces `WEB_ACCESS` policy: `ALL` (no login, so only requests made on this computer are answered: `is_this_computer`), `OPEN` (staff required for `/operations/` and `/manage/`), `PROTECTED` (login required everywhere; staff required for `/operations/` and `/manage/`). Django admin's own auth handles `/admin/` in non-`ALL` modes.
 - `webapp/context_processors.py` — Exposes `WEB_ACCESS` to all templates.
 - `webapp/login_throttle.py` — five wrong passwords for an account from one address pause its logins there for 15 minutes; a backend first in `AUTHENTICATION_BACKENDS`, so the admin's login is covered too.

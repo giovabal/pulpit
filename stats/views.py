@@ -111,6 +111,24 @@ class ReactionRateHistoryDataView(_PanelView):
     url_name = "reaction-rate-history-data"
 
 
+class ProvisionalMonthsDataView(View):
+    """The months of the page's scope whose posts' counts were read too early (``stats.series.provisional_months``),
+    which the home page marks on the charts of those counts, and the dates of a refresh that settles them
+    (``stats.series.refresh_dates``), which the Operations page advises."""
+
+    def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> JsonResponse:
+        facts = series.Facts(series.Scope(_scoped_in_target_channels(request).values("pk")))
+        months = series.provisional_months(facts, global_month_spine())
+        return JsonResponse(
+            {
+                "months": months,
+                "days": series.SETTLED_AFTER_DAYS,
+                "share": series.PROVISIONAL_SHARE,
+                **series.refresh_dates(months, timezone.localdate()),
+            }
+        )
+
+
 class ReactionsHistoryDataView(_PanelView):
     """Reactions: stacked by the most used emoji over the whole scope; every reaction, by label, when split."""
 

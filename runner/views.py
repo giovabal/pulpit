@@ -119,6 +119,7 @@ class OperationsView(View):
             "CRAWL_FIX_HOLES": settings.CRAWL_FIX_HOLES,
             "CRAWL_FIX_MISSING_MEDIA": settings.CRAWL_FIX_MISSING_MEDIA,
             "CRAWL_RETRY_LOST_MESSAGES": settings.CRAWL_RETRY_LOST_MESSAGES,
+            "CRAWL_SEARCH_WAYBACK": settings.CRAWL_SEARCH_WAYBACK,
             "CRAWL_RETRY_REFERENCES": settings.CRAWL_RETRY_REFERENCES,
             "CRAWL_FORCE_RETRY_UNRESOLVED_REFERENCES": settings.CRAWL_FORCE_RETRY_UNRESOLVED_REFERENCES,
             "CRAWL_DOWNLOAD_IMAGES": settings.TELEGRAM_CRAWLER_DOWNLOAD_IMAGES,
@@ -820,6 +821,7 @@ TASK_ARG_SPECS: dict[str, list[tuple]] = {
         ("bool_explicit", "fix_holes", "--fix-holes", "--no-fix-holes"),
         ("bool_explicit", "fix_missing_media", "--fix-missing-media", "--no-fix-missing-media"),
         ("bool_explicit", "retry_lost_messages", "--retry-lost-messages", "--no-retry-lost-messages"),
+        ("bool_explicit", "search_wayback", "--search-wayback", "--no-search-wayback"),
         ("bool_explicit", "retry_references", "--retry-references", "--no-retry-references"),
         (
             "bool_explicit",
@@ -1039,6 +1041,7 @@ TASK_DEFAULT_SPECS: dict[str, list[tuple]] = {
         ("fix_holes", "messages.fix_holes", "bool"),
         ("fix_missing_media", "messages.fix_missing_media", "bool"),
         ("retry_lost_messages", "messages.retry_lost_messages", "bool"),
+        ("search_wayback", "messages.search_wayback", "bool"),
         ("retry_references", "messages.retry_references", "bool"),
         ("force_retry_unresolved_references", "messages.force_retry_unresolved_references", "bool"),
         ("in_degrees", "degrees.in_degrees", "bool"),

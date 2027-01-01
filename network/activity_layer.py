@@ -90,6 +90,24 @@ FIXED_PARAMETERS: tuple[FixedParameter, ...] = (
         "channels with views: with fewer, one channel is a tenth of them or more.",
         source="stats/series.py: CONCENTRATION_MIN_CHANNELS",
     ),
+    FixedParameter(
+        name="Days after which a post's counts have settled",
+        value=series.SETTLED_AFTER_DAYS,
+        scope="activity",
+        affects="A post whose views, shares and reactions were last read from Telegram less than this many days after "
+        "it was published was read too early: the months the Activity page marks as provisional, and the part of such "
+        "posts in activity_monthly.csv. The counts themselves are left as they were read.",
+        source="stats/series.py: SETTLED_AFTER_DAYS",
+    ),
+    FixedParameter(
+        name="Posts read too early that make a month provisional",
+        value=series.PROVISIONAL_SHARE,
+        scope="activity",
+        affects="The Activity page marks a month as provisional on the charts of views, shares and reactions when "
+        "more than this part of its posts had their counts read too early. It marks the month and leaves nothing out.",
+        source="stats/series.py: PROVISIONAL_SHARE",
+        note="A convention.",
+    ),
 )
 
 #: The cards' figures in the totals table: ``(header, figure of card_figures)``.
@@ -136,6 +154,7 @@ SERIES_HEADERS: dict[str, str] = {
     "reactions_per_1000_views_median": "Reactions per 1000 views median",
     "shares_per_1000_views": "Shares per 1000 views",
     "shares_per_1000_views_median": "Shares per 1000 views median",
+    "counts_read_early_share": "Counts read early share",
 }
 MONTHLY_HEADERS: list[str] = ["Month", "Label group", "Label", *SERIES_HEADERS.values()]
 REACTION_HEADERS: list[str] = ["Month", "Emoji", "Reactions"]
@@ -170,8 +189,10 @@ def _number(value: Any, decimals: int) -> Any:
     return int(value) if value.is_integer() and decimals <= 1 else round(value, decimals)
 
 
-def _all_series() -> list[tuple[series.Series, series.Panel]]:
-    return [(one, panel) for panel in series.PANELS for one in panel.series]
+def _all_series() -> list[tuple[series.Series, str]]:
+    """Every figure of the files, with the first month it is given for."""
+    drawn = [(one, panel.first_month) for panel in series.PANELS for one in panel.series]
+    return [*drawn, *((one, "") for one in series.FILE_SERIES)]
 
 
 #: How a series is made when it is not a count: empty, not 0, in a month without a message.
@@ -189,13 +210,13 @@ def _whole_series(facts: series.Facts, spine: list[str]) -> dict[str, list[Any]]
     a month without a message, where the home page's unsplit mean reads 0."""
     counts = series.MESSAGES.whole(facts, spine)
     whole: dict[str, list[Any]] = {}
-    for one, panel in _all_series():
-        months = panel.months(spine)
+    for one, first_month in _all_series():
+        months = [month for month in spine if month >= first_month]
         by_month = dict(zip(months, one.whole(facts, months), strict=True))
         values = [by_month.get(month) for month in spine]
         if one.combine in _NOT_COUNTS:
             values = [value if count else None for value, count in zip(values, counts, strict=True)]
-        whole[one.key] = _blank_before(values, spine, panel.first_month, one.decimals)
+        whole[one.key] = _blank_before(values, spine, first_month, one.decimals)
     return whole
 
 
@@ -203,10 +224,10 @@ def _split_series(split: LabelSplit, facts: series.Facts, spine: list[str]) -> d
     """``{"lines": [{"label", "kind"}], "series": {key: [values per line]}}`` of one split."""
     lines: list[dict[str, str]] = []
     by_series: dict[str, list[list[Any]]] = {}
-    for one, panel in _all_series():
+    for one, first_month in _all_series():
         drawn = one.lines(facts, split)
         lines = [{"label": line["label"], "kind": line["kind"]} for line in drawn]
-        by_series[one.key] = [_blank_before(line["values"], spine, panel.first_month, one.decimals) for line in drawn]
+        by_series[one.key] = [_blank_before(line["values"], spine, first_month, one.decimals) for line in drawn]
     return {"lines": lines, "series": by_series}
 
 
@@ -335,10 +356,16 @@ def compute_activity(
                 "split_y_label": panel.split_y_label or panel.y_label,
                 "percent": panel.percent,
                 "stacked": panel.stacked,
+                "growing": panel.growing,
                 "series": [{"key": one.key, "label": one.label} for one in panel.series],
             }
             for panel in series.PANELS
         ],
+        "provisional": {
+            "months": series.provisional_months(facts, spine),
+            "days": series.SETTLED_AFTER_DAYS,
+            "share": series.PROVISIONAL_SHARE,
+        },
         "views": views,
         "emoji": series.emoji_series(scope, spine),
         "events": _events(spine),

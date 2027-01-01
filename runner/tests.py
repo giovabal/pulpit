@@ -507,6 +507,19 @@ class OperationsViewTests(TestCase):
         self.assertIn('value="0.0"', field)
         self.assertIn('max="0.99"', field)
 
+    def test_the_wayback_search_can_be_ticked_only_with_the_retry_of_lost_messages(self):
+        html = self.client.get(reverse("operations")).content.decode()
+        box = html.split('name="search_wayback"', 1)[1].split(">", 1)[0]
+        # The page greys the box out and leaves it out of the form until the box it names is ticked.
+        self.assertIn('data-requires-flag="retry_lost_messages"', box)
+        self.assertNotIn("checked", box)
+        self.assertIn('name="retry_lost_messages"', html)
+        # Ticked, both reach the command; a box that is not posted is sent as its --no- form.
+        ticked = _build_args("crawl_channels", FakePost(retry_lost_messages="on", search_wayback="on"))
+        self.assertIn("--search-wayback", ticked)
+        self.assertIn("--retry-lost-messages", ticked)
+        self.assertIn("--no-search-wayback", _build_args("crawl_channels", FakePost(retry_lost_messages="on")))
+
     def test_the_calibration_box_offers_pulpits_own_values_and_the_saved_ones(self):
         from webapp.models import Calibration
 
@@ -1316,6 +1329,7 @@ class BuildArgsGetChannelsTests(TestCase):
                 "--no-fix-holes",
                 "--no-fix-missing-media",
                 "--no-retry-lost-messages",
+                "--no-search-wayback",
                 "--no-retry-references",
                 "--no-force-retry-unresolved-references",
                 "--no-download-images",

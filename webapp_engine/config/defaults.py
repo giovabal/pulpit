@@ -41,6 +41,7 @@ CRAWL_DEFAULTS: dict = {
         "fix_holes": False,
         "fix_missing_media": False,
         "retry_lost_messages": False,
+        "search_wayback": False,
         "retry_references": False,
         "force_retry_unresolved_references": False,
     },

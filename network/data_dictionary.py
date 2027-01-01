@@ -1144,6 +1144,12 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
             "The median channel's shares per 1,000 views of its own posts; for a label, empty in a month in which "
             "fewer than five of its channels have a rate.",
         ),
+        (
+            r"counts_read_early_share",
+            "Fraction of the month's posts with a view count whose views, shares and reactions were last read less "
+            "than 45 days after the post was published (or the days the run's calibration sets: PARAMETERS.md), when "
+            "many were still to come. Above 0.1 the page marks the month as provisional: its views read low, its reactions per 1,000 views high.",
+        ),
     ),
     "activity_reactions": (
         (r"month", "The month, as YYYY-MM, in the installation's time zone."),

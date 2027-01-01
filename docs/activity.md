@@ -29,9 +29,37 @@ Every figure counts messages that still exist on Telegram, inside the periods in
 | **Reactions per 1,000 views** | How often a view turns into a reaction, on own posts only (forwards left out). **All own posts** takes them together; the **median of active channels** counts each channel once. An album is one post: Telegram puts its reactions on one message and views on all of them. Empty before January 2022, when Telegram had no reactions. |
 | **Shares per 1,000 views** | How often a view turns into a share, on own posts only. A share is Telegram's own count of how many times a post was forwarded: to channels, groups and private chats alike, monitored or not. It is the one figure here that reaches beyond the monitored channels, where *Forwards* counts only what they forward themselves. **All own posts** together, and the **median of active channels**; an album is one post. |
 
-**Read the latest months with care.** Posts keep gaining views for months, so the latest months of the views charts read low. Reactions come faster than views, so the latest months of the reaction rate read high. Shares, like views, keep growing after a post is published.
+**Views, shares and reactions keep growing** after a post is published, and each is stored as it was last read. The months where too many posts were read early are shaded as *provisional* on the charts of those counts: see [Counts read too early](#counts-read-too-early).
 
 **With a date window**, a channel that posted before the window is not new in it, and one that posts after it has not gone silent: both are read from the channel's whole in-target history.
+
+## Counts read too early
+
+A crawl reads a post's views, shares and reactions once, as it stores it. They stay as they were read until the post is refreshed (**Refresh message stats**), however old the post gets: a post stored at six days and never refreshed still shows, two years later, the views of its first six days. A month crawled as it went by therefore looks less viewed than a month crawled long after, and the difference says nothing about the channels.
+
+How much is missing depends on the age of the post when it was read. On a real corpus, what the median channel's own posts had at each age, of what its posts had at 90 to 180 days (590 to 710 channels):
+
+| Read after | Views | Shares | Reactions |
+| :-- | --: | --: | --: |
+| 0–3 days | 39% | 60% | 69% |
+| 3–7 days | 60% | 75% | 85% |
+| 14–21 days | 83% | 82% | 94% |
+| 30–45 days | 93% | 90% | 99% |
+| 45–60 days | 95% | 91% | 99% |
+
+Posts of that corpus read twice, which compares each post with itself, settle a little later for views and sooner for shares: 88% of the later views at 30–45 days and 90% at 45–60, with 94% and 98% of the shares and 98% and 99% of the reactions (44 and 49 channels). Reactions settle first, in two or three weeks; views take about six, and go on creeping up for months.
+
+Another corpus may settle sooner or later. [Calibration](calibration.md#counts-have-settled) measures it on your own posts, in seconds (`python manage.py calibrate --checks counts`), and a saved calibration sets another number of days for an export.
+
+Pulpit takes **45 days** as the age at which a count has settled, and shows what falls short of it:
+
+- a month with **more than a tenth** of its posts read too early is **provisional**: shaded on the charts of views, shares and reactions, and named under them. Its views read low; its reactions per 1,000 views read high, since reactions come faster. The tenth is a convention. Nothing is corrected or left out;
+- the Operations page names those months beside **Refresh message stats**, with the dates to refresh and the day from which the youngest posts are old enough;
+- an export's `activity_monthly.csv` gives the part of each month's posts read before that age, as `counts_read_early_share`.
+
+A refresh settles a month only once its posts are 45 days old: run sooner, it reads them too early again. It also marks as lost the posts deleted since, which takes their citations out of the network, so export the network first if it has to stay as it is. The posts of a channel that no longer answers keep the counts they have, and their month may stay provisional.
+
+None of this touches the map, the measures or the communities: they read no view, share or reaction count. The engagement scores of the [interesting messages](workflow.md#interesting-messages) do, and a post read too early scores low in them.
 
 ## Split by label
 
@@ -66,6 +94,8 @@ The export's totals table, and the home page's cards, by label:
 - **Messages**, **Media** (pictures, videos, audio, stickers, other), **Views** — a message counts under the label of its day.
 - **Replies** and **Commenters** — the comments stored under those messages, all of them, and the distinct accounts writing them, without bots and bulk posters: the replies of the accounts left out of the second are still in the first, so one divided by the other is not the Audience page's replies per commenter. An account commenting under several labels counts in each, so this column does not add up.
 - **Forwards** and **Mentions** — *inside* names another channel of the scope, *self* the channel itself, *outside* a stored channel that is not in the scope.
+
+*The figures this page quotes from a real corpus can be measured again: each has a script, listed in [validation/README.md](../validation/README.md) with the section it backs.*
 
 ---
 

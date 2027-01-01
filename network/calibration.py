@@ -6,7 +6,7 @@ how the random graphs carry the weights. The code that uses them runs on each pr
 evidence that they are *enough* was measured once. This module repeats those checks on the network at hand
 (``python manage.py calibrate``, Manage → Calibration) and says, for every value it can check, whether it holds.
 
-Six checks (:data:`CHECKS`), each a list of independent units of work (:func:`run_unit`) that
+Seven checks (:data:`CHECKS`), each a list of independent units of work (:func:`run_unit`) that
 :func:`calibrate` spreads over worker processes:
 
 ``rewiring``
@@ -26,6 +26,10 @@ Six checks (:data:`CHECKS`), each a list of independent units of work (:func:`ru
 ``flows``
     The label flows, on graphs whose ties follow the degrees alone with the labels left where they are, and on
     graphs in which labels keep to themselves and nothing else. Calibrates ``FLOW_REFERENCE_GRAPHS``.
+``counts``
+    Not about the network but about its posts: do they have, at the age their views, shares and reactions are taken
+    for settled, nearly what they have later (:mod:`stats.settling`)? Calibrates ``SETTLED_AFTER_DAYS``, which the
+    export's Activity page reads. Read once, on the whole range (:attr:`Check.per_network`).
 
 **Structure-free graphs.** The wiring is the data's, rewired (degrees kept, and the mutual ties with them in two
 of the four :data:`KINDS`). The weights are each channel's own, dealt again by a rule that is *not* the random
@@ -55,12 +59,14 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from network import community, community_stats, label_mixing, network_nulls
+from network.audience_layer import observed_channel_ids
 from network.robustness import null_model
 from network.robustness.attacks import parse_strategy
 from network.robustness.disparity_filter import SINGLE_TIES_DEFAULT, disparity_filter, has_uniform_weights
 from network.robustness.null_model import empirical_p, rewire_profile_preserving, upper_p, z_score
 from network.robustness.runner import strategy_r_indices
 from network.utils import DEAD_LEAVES_KEY, citation_count, dead_leaf_ids
+from stats import series, settling
 
 import networkx as nx
 import numpy as np
@@ -370,6 +376,21 @@ PARAMETERS: tuple[Parameter, ...] = (
         "in few of the random graphs: with too few graphs they are rough, and the flows read against them too.",
         check="flows",
     ),
+    Parameter(
+        key="settled_after_days",
+        name="Days for a post's counts to settle",
+        short="Days to settle",
+        holder=series,
+        constant="SETTLED_AFTER_DAYS",
+        function="Views, shares and reactions keep growing after a post is published, and stay as they were last "
+        "read. Counts read before this many days are read too early: an export's Activity page marks the "
+        "months with too many such posts as provisional. The home page and the Operations panel keep Pulpit's own "
+        "value.",
+        depends="How long a post goes on being read and shared differs from one audience to another. With too few "
+        "days, months whose counts are still short pass for settled.",
+        check="counts",
+        maximum=180,
+    ),
 )
 PARAMETERS_BY_KEY: dict[str, Parameter] = {parameter.key: parameter for parameter in PARAMETERS}
 #: Pulpit's own values: read when this module is first imported, before any calibration sets another.
@@ -481,6 +502,8 @@ class Check:
     question: str
     method: str
     parameters: tuple[str, ...] = ()
+    #: Whether it reads the network, and so each period's of a timeline. The posts' counts are read once.
+    per_network: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -536,6 +559,16 @@ CHECKS: tuple[Check, ...] = (
         "flow should be flagged. Then every tie keeps its status, inside a label or between two, and the rest "
         "is redrawn: among the ties that leave a label, no flow should be flagged.",
         parameters=("flow_reference_graphs",),
+    ),
+    Check(
+        key="counts",
+        title="Counts have settled",
+        question="Do posts have nearly all their views, shares and reactions at the age they are taken for settled?",
+        method="What posts have when read at each age is set against what they have at two to four times the value "
+        "in use: the same posts where their first counts were kept, a channel's other posts elsewhere. It reads "
+        "the posts, not the network: no effort changes it, and a timeline does not repeat it.",
+        parameters=("settled_after_days",),
+        per_network=False,
     ),
 )
 CHECKS_BY_KEY: dict[str, Check] = {check.key: check for check in CHECKS}
@@ -1206,6 +1239,11 @@ def _unit_flows(case: str, group_id: int | None, index: int) -> dict[str, Any]:
     return {"case": case, "groups": groups_read}
 
 
+def _unit_counts(scope: str, channel_ids: tuple[int, ...]) -> dict[str, Any]:
+    """The counts of some channels' posts at each age (:func:`stats.settling.read`)."""
+    return settling.read(scope, channel_ids, *_SHARED["dates"], int(series.SETTLED_AFTER_DAYS))
+
+
 _UNITS: dict[str, Callable[..., dict[str, Any]]] = {
     "rewiring": _unit_rewiring,
     "fits": _unit_fits,
@@ -1213,6 +1251,7 @@ _UNITS: dict[str, Callable[..., dict[str, Any]]] = {
     "baselines": _unit_baselines,
     "robustness": _unit_robustness,
     "flows": _unit_flows,
+    "counts": _unit_counts,
 }
 
 
@@ -1593,7 +1632,15 @@ def _units_of(check: str, graphs: Graphs, kinds: list[Kind], effort: Effort, set
             for index in range(effort.flow_graphs)
         )
         return units
+    if check == "counts":
+        return [("counts", scope, channel_ids) for scope, channel_ids in settings["posts"].parts()]
     raise ValueError(check)
+
+
+def posts_of(graph: nx.DiGraph, start: Any = None, end: Any = None) -> settling.Posts:
+    """The posts the ``counts`` check reads for an analysis: those of its observed channels between its dates, as
+    its Activity page counts them, and those of every channel collected."""
+    return settling.Posts.of(observed_channel_ids(graph), start, end)
 
 
 def _label_groups(cited: nx.DiGraph, dead: frozenset[str]) -> list[int]:
@@ -1621,6 +1668,7 @@ def calibrate(
     robustness_nulls: int = 20,
     robustness_sample: int = 500,
     robustness_attacks: Sequence[str] = ROBUSTNESS_ATTACKS,
+    posts: settling.Posts | None = None,
     progress: Callable[[str], None] | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
@@ -1629,7 +1677,8 @@ def calibrate(
     ``weight_classes`` are the numbers of weight classes the modularity check tries (the one in use always);
     ``optimisers`` the modularity optimisers it tests (:data:`MODULARITY_OPTIMISERS`); with ``block_models``
     the fits check also reads the stochastic block models (``sbm_fits``; slow). The ``robustness_*``
-    arguments are the analysis' run options of the same names. ``progress`` receives lines for the log,
+    arguments are the analysis' run options of the same names. ``posts`` are those the counts check reads
+    (:func:`posts_of`; without them it is skipped). ``progress`` receives lines for the log,
     ``checkpoint`` the payload after every check, so that a calibration that is stopped keeps what it finished.
     """
     level = EFFORTS[effort]
@@ -1663,7 +1712,10 @@ def calibrate(
     testable = graphs.full.number_of_nodes() >= 3 and sum(1 for u, v in graphs.full.edges() if u != v) >= 2
     for key in list(selected):
         reason = None
-        if not testable:
+        if key == "counts":
+            if posts is None or not posts.parts():
+                reason = "There are no posts to read."
+        elif not testable:
             reason = "The network has fewer than three channels or two ties."
         elif key == "flows" and not label_groups:
             reason = "No partition label group has two labels among the channels of the network."
@@ -1738,7 +1790,10 @@ def calibrate(
         "coefficients": coefficients,
         "modularity_graph": "detection" if "detection" in named else "full",
         "robustness": settings["robustness"],
+        # Two dates and no Posts: a worker reads this before Django is set up, and that class imports the models.
+        "dates": (posts.start, posts.end) if posts is not None else (None, None),
     }
+    settings["posts"] = posts  # for the units only: the channels' ids have no place in what is kept
 
     with _workers(shared, jobs) as run:
         for key in selected:
@@ -1764,6 +1819,8 @@ def calibrate(
                 read = _read_baselines(results)
             elif key == "robustness":
                 read = _read_robustness(results, settings["robustness"])
+            elif key == "counts":
+                read = settling.summarise(results, int(series.SETTLED_AFTER_DAYS))
             else:
                 read = _read_flows(results)
             read["seconds"] = round(time.time() - began, 1)
@@ -1858,6 +1915,10 @@ def combine_parameters(whole: list[dict[str, Any]], periods: Sequence[dict[str, 
         return whole
     combined = []
     for row in whole:
+        known = PARAMETERS_BY_KEY.get(row["key"])
+        if known is not None and not CHECKS_BY_KEY[known.check].per_network:
+            combined.append(row)  # read once, on the whole range
+            continue
         read = [(WHOLE_RANGE, row)]
         for period in checked:
             read.extend((period["label"], other) for other in period["parameters"] if other["key"] == row["key"])
@@ -1866,10 +1927,9 @@ def combine_parameters(whole: list[dict[str, Any]], periods: Sequence[dict[str, 
             combined.append(row)  # its check was not run on any network
             continue
         verdict = next(name for name in _PARAMETER_ORDER if name in verdicts)
-        parameter = PARAMETERS_BY_KEY.get(row["key"])
         suggested = _suggested_together(
             [other.get("suggested") for _label, other in read if other["verdict"] == "raise"],
-            more_is_safer=parameter is None or parameter.more_is_safer,
+            more_is_safer=known is None or known.more_is_safer,
         )
         parts = []
         for name, wording in (
@@ -1907,6 +1967,8 @@ def calibrate_timeline(
     *,
     step: str,
     window: int | None = None,
+    checks: str | Sequence[str] | None = None,
+    posts: settling.Posts | None = None,
     progress: Callable[[str], None] | None = None,
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
     **settings: Any,
@@ -1918,12 +1980,15 @@ def calibrate_timeline(
     whole range's (:func:`calibrate`) with three additions: ``timeline`` (``step``, ``window``), ``periods`` (one
     entry per period: its key and label, then either its own payload or ``skipped_reason``) and
     ``range_parameters`` (the whole range's own conclusions); ``parameters`` becomes what the parameters need
-    across all the networks (:func:`combine_parameters`). ``settings`` are :func:`calibrate`'s; ``checkpoint``
+    across all the networks (:func:`combine_parameters`). A check that does not read the network
+    (:attr:`Check.per_network`) is run on the whole range only. ``settings`` are :func:`calibrate`'s; ``checkpoint``
     receives the payload after every check of every network.
     """
     say = progress or (lambda _line: None)
     started = time.time()
     done: list[dict[str, Any]] = []
+    selected = parse_checks(checks)
+    by_period = [key for key in selected if CHECKS_BY_KEY[key].per_network]
 
     def together(range_payload: dict[str, Any], current: dict[str, Any] | None = None) -> dict[str, Any]:
         entries = [*done, *([current] if current else [])]
@@ -1941,10 +2006,17 @@ def calibrate_timeline(
             checkpoint(payload)
 
     say(f"{WHOLE_RANGE}: {whole.facts['nodes']} channels, {whole.facts['ties']} ties")
-    range_payload = calibrate(whole, progress=say, checkpoint=lambda partial: keep(together(partial)), **settings)
+    range_payload = calibrate(
+        whole,
+        checks=selected,
+        posts=posts,
+        progress=say,
+        checkpoint=lambda partial: keep(together(partial)),
+        **settings,
+    )
     for key, label, graphs in periods:
         entry: dict[str, Any] = {"key": key, "label": label, "graph": dict(graphs.facts) if graphs else None}
-        reason = too_small(graphs)
+        reason = too_small(graphs) if by_period else "Nothing to check by period: the posts are read once."
         if reason:
             say(f"\n{label}: {reason}")
             done.append({**entry, "skipped_reason": reason})
@@ -1953,6 +2025,7 @@ def calibrate_timeline(
         say(f"\n{label}: {graphs.facts['nodes']} channels, {graphs.facts['ties']} ties")
         result = calibrate(
             graphs,
+            checks=by_period,
             progress=lambda line, label=label: say(f"[{label}] {line}"),
             checkpoint=lambda partial, entry=entry: keep(together(range_payload, {**partial, **entry})),
             **settings,
@@ -1967,13 +2040,15 @@ def timeline_table(payload: dict[str, Any]) -> dict[str, Any] | None:
     for every parameter; ``None`` without a timeline."""
     if not payload.get("periods"):
         return None
-    headers = ["Network", "Channels", "Ties", *(parameter.short for parameter in PARAMETERS), "Note"]
+    listed = [parameter for parameter in PARAMETERS if CHECKS_BY_KEY[parameter.check].per_network]
+    headers = ["Network", "Channels", "Ties", *(parameter.short for parameter in listed), "Note"]
     rows, verdicts = [], []
 
     def add(label: str, graph: dict[str, Any] | None, parameters: list[dict[str, Any]] | None, note: str = "") -> None:
-        by_key = {row["key"]: row for row in parameters or []}
+        keys = {parameter.key for parameter in listed}
+        by_key = {row["key"]: row for row in parameters or [] if row["key"] in keys}
         cells = []
-        for parameter in PARAMETERS:
+        for parameter in listed:
             row = by_key.get(parameter.key)
             if row is None:
                 cells.append(None)
@@ -2150,6 +2225,63 @@ def _flows_conclusion(rows: list[dict[str, Any]], reference_graphs: int) -> dict
     }
 
 
+def _at_age(step: dict[str, Any], figures: Sequence[str] = settling.FIGURES, *, interval: bool = False) -> str:
+    """What posts have at an age, in words: ``95% of the views, 91% of the shares``."""
+    parts = []
+    for figure in figures:
+        read = step["figures"][figure]
+        if read["low"] is not None:
+            between = f" ({read['low']:.0%}–{read['high']:.0%})" if interval else ""
+            parts.append(f"{read['share']:.0%}{between} of the {figure}")
+    return ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1] if parts else ""
+
+
+def _counts_conclusion(read: dict[str, Any]) -> dict[str, Any]:
+    """Whether the age at which counts are taken for settled is late enough, on the reading judged."""
+    value, row = read["value"], read["rows"][read["judged"]]
+    at = next(step for step in row["steps"] if step["current"])
+    channels = at["figures"]["views"]["channels"]
+    # A post read twice is set against its own last reading, however late.
+    late = f"at {read['late_from']} " + ("days or later" if row["way"] == "twice" else f"to {read['late_to']} days")
+    source = f"{settling.SCOPES[row['scope']]}, {settling.WAYS[row['way']]}"
+    ages = f"Read at {at['from']} to {at['to']} days"
+    nine = f"{read['settled_at']:.0%}"
+    if at["figures"]["views"]["low"] is None:
+        return {
+            "verdict": "unclear",
+            "suggested": None,
+            "detail": f"Too few channels to tell ({channels}): a channel needs posts read at {at['from']} to "
+            f"{at['to']} days and others, or the same ones, read {late}. Crawls and refreshes at other ages add them.",
+        }
+    if at["verdict"] == "unclear":
+        return {
+            "verdict": "unclear",
+            "suggested": None,
+            "detail": f"{ages} posts have {_at_age(at, interval=True)} they have {late}. {nine} is asked for, and "
+            f"{channels} channels do not tell on which side of it they are ({source}).",
+        }
+    if at["verdict"] == "holds":
+        # Only where each post is compared with itself: by posts of different ages a real corpus seemed settled at
+        # 30 days, when its posts read twice had 88% of their views.
+        earliest = settling.enough_from(row["steps"], value) if row["way"] == "twice" else None
+        sooner = f" {earliest} days would do here." if earliest is not None and earliest < value else ""
+        return {
+            "verdict": "holds",
+            "suggested": None,
+            "detail": f"{ages} posts have {_at_age(at)} they have {late} ({channels} channels: {source}).{sooner}",
+        }
+    short = [figure for figure, found in at["figures"].items() if found["verdict"] == "raise"]
+    later = [step for step in row["steps"] if step["from"] > value]
+    enough = next((step["from"] for step in later if step["verdict"] == "holds"), None)
+    not_enough = max([value, *(step["from"] for step in later if step["verdict"] == "raise")])
+    return {
+        "verdict": "raise",
+        "suggested": enough if enough is not None and enough > not_enough else f"{MORE_THAN}{not_enough}",
+        "detail": f"{ages} posts have only {_at_age(at, short)} they have {late}, where {nine} is asked for "
+        f"({channels} channels: {source}).",
+    }
+
+
 def _conclusions(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """What the checks run so far say of each parameter, and of each test."""
     checks = payload["checks"]
@@ -2165,6 +2297,8 @@ def _conclusions(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[di
             conclusion = _fits_conclusion(parameter, read["rows"])
         elif parameter.check == "modularity":
             conclusion = _classes_conclusion(parameter, read["rows"])
+        elif parameter.check == "counts":
+            conclusion = _counts_conclusion(read)
         else:
             reference = payload["effort"]["flow_reference_graphs"] or label_mixing.FLOW_REFERENCE_GRAPHS
             conclusion = _flows_conclusion(read["rows"], reference)
@@ -2388,6 +2522,44 @@ def tables(payload: dict[str, Any]) -> list[dict[str, Any]]:
             ],
             [row["verdict"] for row in checks["flows"]["rows"]],
             "Graphs with at least one flow flagged (q < 0.05) where none should be. The target is 5%.",
+        )
+    if "counts" in checks:
+        read = checks["counts"]
+        # The reading judged at every age, then the others at the value in use.
+        order = [read["judged"], *(place for place in range(len(read["rows"])) if place != read["judged"])]
+        rows, verdicts = [], []
+        for place in order:
+            row = read["rows"][place]
+            for step in row["steps"]:
+                if place != read["judged"] and not step["current"]:
+                    continue
+                cells = []
+                for figure in settling.FIGURES:
+                    found = step["figures"][figure]
+                    between = "" if found["low"] is None else f" ({found['low']:.0%}–{found['high']:.0%})"
+                    cells.append(None if found["share"] is None else f"{found['share']:.0%}{between}")
+                rows.append(
+                    (
+                        settling.SCOPES[row["scope"]].capitalize(),
+                        settling.WAYS[row["way"]],
+                        f"{step['from']}–{step['to']} days" + (" *" if step["current"] else ""),
+                        step["figures"]["views"]["channels"],
+                        *cells,
+                    )
+                )
+                verdicts.append(step["verdict"] if step["figures"]["views"]["channels"] else None)
+        add(
+            "counts",
+            "Counts have settled",
+            ("Posts of", "Reading", "Age when read", "Channels", "Views", "Shares", "Reactions"),
+            rows,
+            verdicts,
+            f"What the median channel's posts have when read at each age, of what they have at {read['late_from']} to "
+            f"{read['late_to']} days (or later, for the posts read twice), with the 95% interval. Settled: "
+            f"{read['settled_at']:.0%} or more, with less than {read['ruled_out']:.0%} ruled out. The first reading is "
+            f"the one judged: the first with enough channels at the value in use ({settling.ENOUGH_CHANNELS['twice']} "
+            f"for posts read twice, {settling.ENOUGH_CHANNELS['ages']} for posts of different ages), or the nearest to "
+            "it; the others are given at that value. * the value in use.",
         )
     return listed
 

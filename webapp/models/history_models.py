@@ -6,6 +6,9 @@ away. Each table here holds one of those as a run of observations: a row is a va
 and last time the crawler saw it, so a value that does not change costs one row however often it
 is checked, and a change is dated between the ``last_seen`` of one row and the ``first_seen`` of
 the next. The rows are written by ``crawler.history``; nothing here is read by the graph pipeline.
+
+``WaybackLookup`` is of another kind: not what Telegram showed, but where a public archive keeps a
+copy of what Telegram no longer shows (``crawler.wayback``).
 """
 
 from typing import ClassVar
@@ -118,3 +121,75 @@ class MessageVersion(models.Model):
 
     def __str__(self) -> str:
         return f"Version of message {self.message_id} seen {self.seen_at:%Y-%m-%d}"
+
+
+class MessageFirstCounts(models.Model):
+    """A post's views, shares and reactions as first read, kept when a refresh replaces them.
+
+    ``Message`` holds the counts of the last reading alone. With the first beside it, the post has been
+    read at two ages, which is what tells how long its counts keep growing. Only a post first read while
+    its counts could still grow has a row (``crawler.history.FIRST_COUNTS_MAX_AGE``), and the row is
+    never rewritten: ``read_at`` is the reading before the first refresh this version saw.
+    """
+
+    message = models.OneToOneField(
+        "webapp.Message", on_delete=models.CASCADE, primary_key=True, related_name="first_counts"
+    )
+    read_at = models.DateTimeField()
+    views = models.PositiveBigIntegerField(null=True, blank=True)
+    forwards = models.PositiveBigIntegerField(null=True, blank=True)
+    reactions = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        verbose_name_plural = "message first counts"
+
+    def __str__(self) -> str:
+        return f"Counts of message {self.message_id} read {self.read_at:%Y-%m-%d}"
+
+
+class WaybackLookup(models.Model):
+    """What the Wayback Machine answered for the address of a lost post, or of a lost channel.
+
+    One row per address asked: a post's (``t.me/<handle>/<id>``), or, with no ``message``, a
+    channel's page (``t.me/<handle>``) or its preview (``t.me/s/<handle>``). ``captured_at`` and
+    ``capture_url`` are those of the capture kept, the one the archive took while Telegram still
+    served the post or the channel as far as the crawls can tell; both are empty when it holds
+    none, and the row then only dates the question (``searched_at``), so that it is not asked at
+    every run. A capture is known by its address and its date: nothing of its content is read.
+    """
+
+    POST = "post"
+    PAGE = "page"
+    PREVIEW = "preview"
+    KIND_CHOICES: ClassVar[list[tuple[str, str]]] = [
+        (POST, "Post"),
+        (PAGE, "Channel page"),
+        (PREVIEW, "Channel preview"),
+    ]
+
+    channel = models.ForeignKey("webapp.Channel", on_delete=models.CASCADE, related_name="wayback_lookups")
+    message = models.ForeignKey(
+        "webapp.Message", on_delete=models.CASCADE, null=True, blank=True, related_name="wayback_lookups"
+    )
+    kind = models.CharField(max_length=8, choices=KIND_CHOICES)
+    address = models.CharField(max_length=300)
+    searched_at = models.DateTimeField()
+    captured_at = models.DateTimeField(null=True, blank=True)
+    capture_url = models.URLField(max_length=500, blank=True)
+
+    class Meta:
+        ordering: ClassVar[list[str]] = ["channel_id", "kind", "id"]
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["message"], condition=models.Q(message__isnull=False), name="webapp_wayback_message_unique"
+            ),
+            models.UniqueConstraint(
+                fields=["channel", "kind"],
+                condition=models.Q(message__isnull=True),
+                name="webapp_wayback_channel_kind_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        found = f"captured {self.captured_at:%Y-%m-%d}" if self.captured_at else "no capture"
+        return f"{self.address}: {found}"

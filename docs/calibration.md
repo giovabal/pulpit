@@ -2,7 +2,7 @@
 
 *Do the values fixed in Pulpit's code hold on your network?*
 
-Several results of an analysis rest on values that are fixed in the code: how many swap attempts turn a rewired network into a random one, how many seeded fits make a reported partition reproducible, how the random networks carry the weights. The code that uses them runs on each project's own data, so the random networks of your analysis are built from your network. But the evidence that those values are *enough* was measured once, on one real corpus. A network of another size, density or share of mutual ties may need more.
+Several results of an analysis rest on values that are fixed in the code: how many swap attempts turn a rewired network into a random one, how many seeded fits make a reported partition reproducible, how the random networks carry the weights. The code that uses them runs on each project's own data, so the random networks of your analysis are built from your network. But the evidence that those values are *enough* was measured once, on one real corpus. A network of another size, density or share of mutual ties may need more. One more value is about the posts and not the network: the age at which their views, shares and reactions have settled.
 
 A calibration repeats the checks on the network at hand and says, for each value it can check, whether it holds. The check itself changes nothing: it reads the network, computes, and reports. What it finds can then be **saved** as a set of values under a name, and **chosen for an analysis** in place of Pulpit's own.
 
@@ -21,6 +21,7 @@ Run it from **Manage → Calibration** (`/manage/calibration/`) or from a termin
 | Louvain: seeded fits (`LOUVAIN_RUNS`) | 50 | The same for Louvain. | Partitions are reproducible |
 | SBM: seeded fits (`SBM_FIT_RESTARTS`) | 30 | Every stochastic block model, the assortative one included, is fitted this many times and reports the fit with the shortest description length. | Partitions are reproducible, on request |
 | Label flows: reference graphs (`FLOW_REFERENCE_GRAPHS`) | 200 | The ties each label is expected to send to each other label are the mean over this many rewirings. | Label flows |
+| Days for a post's counts to settle (`SETTLED_AFTER_DAYS`) | 45 | Views, shares and reactions last read before this many days are read too early: an export's [Activity page](activity.md#counts-read-too-early) marks the months with too many such posts as provisional. | Counts have settled |
 
 The page lists them with Pulpit's own values, which are read from the code. An analysis uses those unless a [saved calibration](#saved-calibrations) is chosen for it. The values an analysis read are recorded in its export's [`PARAMETERS.md`](export-formats.md#parametersmd--the-parameters-of-the-run).
 
@@ -44,13 +45,14 @@ python manage.py calibrate --like-export my_export         # the network that ex
 python manage.py calibrate --timeline-step year            # the whole range and the network of every year
 python manage.py calibrate --timeline-step quarter --timeline-window 12   # 12-month windows, one per quarter
 python manage.py calibrate --checks modularity --weight-classes 1,3,8
+python manage.py calibrate --checks counts                 # only the posts' counts: seconds
 python manage.py calibrate --checks fits --block-models     # also the number of fits of the block models
 python manage.py calibrate --calibration "Spring corpus"    # check a saved calibration's values
 ```
 
 | Option | What it does |
 | :----- | :----------- |
-| `--checks` | Comma-separated: `rewiring`, `fits`, `modularity`, `baselines`, `robustness`, `flows`, or `ALL` (default). |
+| `--checks` | Comma-separated: `rewiring`, `fits`, `modularity`, `baselines`, `robustness`, `flows`, `counts`, or `ALL` (default). |
 | `--effort` | `quick`, `standard` (default) or `thorough`: how many graphs each check reads ([the numbers](#the-efforts)). More graphs tell smaller deviations apart. |
 | `--jobs N` | Worker processes. Default: half the processors, at most 8. |
 | `--like-export NAME` | Build the network with the options the export `exports/NAME/` was made with. |
@@ -97,7 +99,7 @@ What each effort computes. The last two rows are why a verdict on the label flow
 | Reference graphs of the label flows | 40 | 50 | the analysis' own, 200 |
 | Permutations of the label flows | 1,000 | 2,000 | the analysis' own, 10,000 |
 
-The robustness null is tested against as many random networks as `--robustness-null` asks, at every effort.
+The robustness null is tested against as many random networks as `--robustness-null` asks, at every effort. The posts' counts are all read at every effort.
 
 ---
 
@@ -170,6 +172,27 @@ The figure is the share of graphs with at least one flow flagged (q < 0.05). The
 
 Below the thorough effort the check uses fewer reference graphs and permutations than an analysis, to stay within minutes: the verdict is then about the number it used, which the row gives, not about the 200 of an analysis nor about a saved calibration's value. The row gives the reference graphs; the permutations matter as much, since they set the smallest p a flow can reach — 0.002 with the 1,000 of the quick effort, 0.001 with the 2,000 of the standard one, 0.0002 with the 10,000 of an analysis. After the correction over every tested flow, a q under 0.05 then needs several flows at that floor at once where the group has many: with about 220 tested flows, nine of them at the quick effort and five at the standard one, against one in an analysis. On a label group with many labels a *calibrated* at those efforts says less than it seems; run the thorough one. The table's intervals say how much the graphs it read can tell.
 
+### Counts have settled
+
+A post's views, shares and reactions stay as they were last read, and read too soon they are short ([Activity over time § Counts read too early](activity.md#counts-read-too-early)). This check asks the project's own posts whether those read at the age Pulpit takes for settled, 45 days, have nearly what posts have later. It reads the posts, not the network: no random graph is drawn, no effort changes it, and a timeline does not repeat it.
+
+Only a channel's own posts are read, since a forward shows its source's views. What they have at each age is set against what they have at two to four times the value (90 to 180 days for 45), in two ways:
+
+| Reading | What is compared | |
+| :------ | :--------------- | :-- |
+| **The same post read twice** | A post's first counts with its last ones, read at 90 days or later and at least 30 days after the first. | The better of the two: each post is compared with itself. It needs posts refreshed since Pulpit keeps [their first counts](workflow.md#what-changes-on-telegram). |
+| **Posts of different ages** | A channel's posts read at one age with its other posts read late. | Any project can be read this way. A channel whose audience grows or shrinks moves the figure too. |
+
+Each channel gives one figure for each age: the median post for views, the mean for shares and reactions, which are mostly zeros on a small channel. It counts at an age with five posts there, and, when different posts are compared, twenty read late. The **median channel** is judged, with the 95% interval of a median, which assumes nothing of how the channels are spread (Thompson 1936).
+
+The value **holds** when the median channel's posts have 90% or more of their later views, shares and reactions, with less than 80% ruled out by the interval. It is **too low** when the interval rules 90% out for any of the three. The value suggested is the next age tested that holds, or *more than N* when none does. In between, the channels **cannot tell**. When posts read twice show that an earlier age would do as well, the row says so and suggests nothing: waiting longer is never wrong, only slower.
+
+**Whose posts.** First those of the analysis' channels, between its dates, as its Activity page counts them; then those of every channel collected, in the target or not. A reading is judged when enough channels have posts at the value's age (30 for posts read twice, 100 for posts of different ages); the first one that has them is taken, and when none has, the one nearest to it. The choice looks at the number of channels, never at what they say. The table gives the reading judged at every age, and the others at the value in use.
+
+On a real corpus, with the first counts taken from older copies of its database, 49 channels with posts read twice had 90% of their later views at 45 to 60 days (87–92%), 98% of the shares and 99% of the reactions, and 88% of the views at 30 to 45 days: 45 days held there, with little to spare.
+
+**What backs it.** No published measure of how fast Telegram's counts settle was found (a search of January 2027). The 90% and 80%, the ages and the numbers of channels are conventions of Pulpit's, not values from the literature. Elsewhere things go faster: on Twitter half of a post's impressions came within 80 minutes (Pfeffer, Matter & Sargsyan 2023).
+
 ---
 
 ## Reading the result
@@ -181,7 +204,7 @@ For a parameter:
 | **Holds** | The value is enough on this network. With a timeline: on every network where the check could tell, and the row names those where it could not. |
 | **Too low** | It is not. The suggested value is the smallest one tested that is, or *more than N* when none tested was: check again with a larger value. For the weight classes it is the alternative tested that reads closest to zero, which may be smaller than the value in use; for the label flows no value is suggested. |
 | **No value settles it** | For the fits only: more fits do not help. |
-| **Cannot tell** | Too few graphs or chains at this effort. Run a higher one. |
+| **Cannot tell** | Too few graphs or chains at this effort. Run a higher one. For the posts' counts: too few channels with posts read at both ages, which only later crawls and refreshes add. |
 | **Not checked** | The check was not run, or the network has nothing to check it on. |
 
 For a test:
@@ -214,15 +237,17 @@ Two limits. The note compares options, never data: a calibration made before a l
 
 ## Saved calibrations
 
-A saved calibration is a set of values for the seven parameters, kept under a name with a description. It is how a value the checks found too low gets used.
+A saved calibration is a set of values for the eight parameters, kept under a name with a description. It is how a value the checks found too low gets used.
 
-**Saving one.** On the Calibration page, under *Saved calibrations*, give it a name and a description, say which timeline it is for, and set the values. **Take the values of the result shown** fills them from the calibration run on the page: the suggested value where one was too low, the value checked elsewhere, and the run's timeline and window. Each value can be changed by hand, within its bounds (whole numbers from 1; up to 50 weight classes, 10,000 for the others). A saved calibration can be edited and deleted; it remembers the run its values were taken from.
+**Saving one.** On the Calibration page, under *Saved calibrations*, give it a name and a description, say which timeline it is for, and set the values. **Take the values of the result shown** fills them from the calibration run on the page: the suggested value where one was too low, the value checked elsewhere, and the run's timeline and window. Each value can be changed by hand, within its bounds (whole numbers from 1; up to 50 weight classes, 180 days, 10,000 for the others). A saved calibration can be edited and deleted; it remembers the run its values were taken from.
 
 **Using it.** In **Operations → Structural Analysis**, the *Calibration* box under *Edge weights* lists the saved calibrations. The first choice, **Pulpit's own values**, is what every analysis uses until you choose another. From a terminal:
 
 ```sh
 python manage.py structural_analysis --calibration "Spring corpus" --community-strategies LEIDEN_DIRECTED --html
 ```
+
+The days for a post's counts to settle are read by the export's Activity page. The home page and the Operations panel, which belong to no analysis, keep Pulpit's 45.
 
 The run reads the calibration's values in place of Pulpit's own, for the whole range and for every period of a timeline alike: a calibration is one set of values, with no separate ones for the periods. A name that is not saved stops the run. *Save as defaults* keeps the choice with the rest of the form.
 
@@ -234,7 +259,7 @@ python manage.py structural_analysis --calibration "Yearly" --confirm-calibratio
 
 The better answer is to check the values for the new timeline (*Values checked*, with that timeline) and save a calibration for it.
 
-**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description, the timeline the calibration was saved for (marked **Not this run's** when the run was told to go on with another) and the value of each of the seven parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description, the values, the timeline it was saved for and `saved_for_this_timeline` (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
+**What the export records.** `PARAMETERS.md` gains a *Calibration* topic among the run options, with the name, the description, the timeline the calibration was saved for (marked **Not this run's** when the run was told to go on with another) and the value of each of the eight parameters next to Pulpit's own. Among the *Fixed parameters*, each of them shows the value the run read, marked *Set by the run's calibration*. `summary.json` carries a `calibration` object with the name, the description, the values, the timeline it was saved for and `saved_for_this_timeline` (`null` for Pulpit's own). The export keeps this record whatever becomes of the saved calibration later.
 
 **Checking it.** Choose a saved calibration under *Values checked* (`calibrate --calibration NAME`) and the checks run with its values: the swap budget read is the saved one, the fits compared are as many as it says. Do this after saving, to confirm that the new values hold. Checking it with another timeline than its own asks nothing: that is how its values are tried on new networks.
 
@@ -274,6 +299,8 @@ If a test reads high and no parameter explains it, the random networks lose some
 - Guimerà, R., Sales-Pardo, M. & Amaral, L.A.N. (2004) "Modularity from fluctuations in random graphs and complex networks." *Physical Review E* 70, 025101. [doi:10.1103/PhysRevE.70.025101](https://doi.org/10.1103/PhysRevE.70.025101) — why a test of modularity needs random networks.
 - Good, B.H., de Montjoye, Y.-A. & Clauset, A. (2010) "Performance of modularity maximization in practical contexts." *Physical Review E* 81, 046106. [doi:10.1103/PhysRevE.81.046106](https://doi.org/10.1103/PhysRevE.81.046106) — many partitions of nearly the best modularity that disagree with one another.
 - Hennig, C. (2007) "Cluster-wise assessment of cluster stability." *Computational Statistics & Data Analysis* 52(1), 258–271. [doi:10.1016/j.csda.2006.11.025](https://doi.org/10.1016/j.csda.2006.11.025) — stability of a cluster across resampled data sets; here, across seeded fits.
+- Pfeffer, J., Matter, D. & Sargsyan, A. (2023) "The half-life of a tweet." *Proceedings of the International AAAI Conference on Web and Social Media* 17, 1163–1167. [doi:10.1609/icwsm.v17i1.22228](https://doi.org/10.1609/icwsm.v17i1.22228) — how fast a post's impressions come, on another platform.
+- Thompson, W.R. (1936) "On confidence ranges for the median and other expectation distributions for populations of unknown distribution form." *The Annals of Mathematical Statistics* 7(3), 122–128. [doi:10.1214/aoms/1177732502](https://doi.org/10.1214/aoms/1177732502) — the interval of a median read from the values' own order.
 - Hubert, L. & Arabie, P. (1985) "Comparing partitions." *Journal of Classification* 2, 193–218. [doi:10.1007/BF01908075](https://doi.org/10.1007/BF01908075) — the Adjusted Rand Index.
 
 *The figures this page quotes from simulations and from a real corpus can be measured again: each has a script, listed in [validation/README.md](../validation/README.md) with the section it backs.*

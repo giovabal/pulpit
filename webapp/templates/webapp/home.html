@@ -70,7 +70,7 @@
       </button>
       {% endif %}
     </div>
-    <div class="collapse" id="panel-{{ panel.id }}" data-chart-url="{{ panel.url }}">
+    <div class="collapse" id="panel-{{ panel.id }}" data-chart-url="{{ panel.url }}"{% if panel.growing %} data-growing{% endif %}>
       <div class="stats-panel-body">
         <div class="stats-spinner"><div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading…</span></div></div>
         <div class="chart-canvas-wrap chart-canvas-wrap--lg"><canvas></canvas></div>
@@ -126,7 +126,18 @@
 
 <script src="{% vstatic 'webapp/js/split_cards.js' %}"></script>
 <script src="{% vstatic 'webapp/js/split_charts.js' %}"></script>
+<script src="{% vstatic 'webapp/js/provisional.js' %}"></script>
 <script>
+  // The months whose counts were read too early: asked once, when the first chart of such counts opens.
+  var provisionalPromise = null;
+  function provisionalMonths() {
+    if (!provisionalPromise) {
+      provisionalPromise = fetchJson("{{ provisional_url|escapejs }}")
+        .catch(function () { provisionalPromise = null; return null; });
+    }
+    return provisionalPromise;
+  }
+
   // Events are best-effort: a failure must not block chart rendering.
   var eventsPromise = fetch("{% url 'events-data' %}")
     .then(function (r) { return r.ok ? r.json() : []; })
@@ -157,6 +168,10 @@
           renderReactionsChart(canvas, data, results[1]);
         } else {
           renderChart(canvas, data, results[1]);
+        }
+        // Marked once the chart is there: it does not wait for the mark.
+        if ('growing' in collapse.dataset) {
+          provisionalMonths().then(function (provisional) { PulpitProvisional.mark(wrap, provisional); });
         }
       }).catch(function () {
         spinner.classList.add('hidden');

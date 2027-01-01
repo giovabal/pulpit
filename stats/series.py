@@ -18,7 +18,8 @@ from typing import Any
 
 from django.db import models
 from django.db.models import Avg, Count, Max, Min, Sum
-from django.db.models.functions import TruncDate, TruncMonth
+from django.db.models.functions import Coalesce, TruncDate, TruncMonth
+from django.db.models.lookups import LessThan
 from django.utils import timezone
 
 from stats.split import LabelSplit, Line, top_share
@@ -38,6 +39,12 @@ SILENT_MONTHS = 3
 #: with views a month needs for the figure (with fewer, one channel is a tenth of them or more).
 TOP_CHANNELS_SHARE = 0.1
 CONCENTRATION_MIN_CHANNELS = 10
+#: Views, shares and reactions keep growing after a post is published, and a stored count is the one of the day it
+#: was last read: read at this age or later, little of it is missing (docs/activity.md § Counts read too early).
+#: ``stats.settling`` measures it on a project's own posts, and a saved calibration sets another for an export.
+SETTLED_AFTER_DAYS = 45
+#: A month is provisional when more than this part of its posts had their counts read before that age. A convention.
+PROVISIONAL_SHARE = 0.1
 #: Decimals of a share (a fraction from 0 to 1), and of every other mean, median and rate.
 SHARE_DECIMALS = 4
 
@@ -158,6 +165,64 @@ def reaction_rates(
     return post_rates(own_posts(messages, "month"), spine, typical_unit, 1)
 
 
+# ── The age of the counts ────────────────────────────────────────────────────────────────────────────────────
+
+
+class DaysBetween(models.Func):
+    """Days from the second moment to the first, in the database's own arithmetic: subtracting two dates through
+    Django calls back into Python for every row on SQLite."""
+
+    arity = 2
+    output_field = models.FloatField()
+    template = "(EXTRACT(EPOCH FROM (%(expressions)s)) / 86400.0)"
+    arg_joiner = " - "
+
+    def as_sqlite(self, compiler: Any, connection: Any, **extra: Any) -> tuple[str, Any]:
+        return self.as_sql(
+            compiler, connection, template="(julianday(%(expressions)s))", arg_joiner=") - julianday(", **extra
+        )
+
+    def as_mysql(self, compiler: Any, connection: Any, **extra: Any) -> tuple[str, Any]:
+        # TIMESTAMPDIFF counts from its first moment to its second.
+        template = "(-TIMESTAMPDIFF(SECOND, %(expressions)s) / 86400.0)"
+        return self.as_sql(compiler, connection, template=template, arg_joiner=", ", **extra)
+
+    def as_oracle(self, compiler: Any, connection: Any, **extra: Any) -> tuple[str, Any]:
+        template = "(CAST(%(expressions)s AS DATE))"
+        return self.as_sql(compiler, connection, template=template, arg_joiner=" AS DATE) - CAST(", **extra)
+
+
+def read_early() -> LessThan:
+    """Whether a post's counts were last read — by a refresh, else as it was stored — before they had settled."""
+    read_at = Coalesce("stats_refreshed_at", "_created")
+    return LessThan(DaysBetween(read_at, "date"), float(SETTLED_AFTER_DAYS))
+
+
+def provisional_months(facts: "Facts", spine: list[str]) -> list[str]:
+    """The months of *spine* in which too many posts had their counts read early (:data:`PROVISIONAL_SHARE`)."""
+    shares = READ_EARLY_SHARE.whole(facts, spine)
+    return [
+        month for month, share in zip(spine, shares, strict=True) if share is not None and share > PROVISIONAL_SHARE
+    ]
+
+
+def refresh_dates(months: list[str], today: datetime.date) -> dict[str, str | None]:
+    """When to refresh the posts of the provisional *months*: ``refresh_from`` … ``refresh_to`` are the days whose
+    posts are old enough *today* for a refresh to settle their counts (``refresh_to`` None when none is), and
+    ``settled_on`` the day from which the youngest of the others are (None when none is left)."""
+    if not months:
+        return {"refresh_from": None, "refresh_to": None, "settled_on": None}
+    first = datetime.date.fromisoformat(f"{months[0]}-01")
+    last = min(pd.Period(months[-1], freq="M").end_time.date(), today)
+    wait = datetime.timedelta(days=SETTLED_AFTER_DAYS)
+    old_enough = min(last, today - wait)
+    return {
+        "refresh_from": first.isoformat(),
+        "refresh_to": old_enough.isoformat() if old_enough >= first else None,
+        "settled_on": (last + wait).isoformat() if last > old_enough else None,
+    }
+
+
 # ── Channel-day rows: what the split lines are added up from ─────────────────────────────────────────────────
 
 
@@ -225,6 +290,16 @@ def _day_views(kind: Callable[[], models.Q] | None = None) -> Callable[[Facts], 
         )
 
     return rows
+
+
+def _day_read_early(facts: Facts) -> list[tuple]:
+    """``(channel, day, posts whose counts were read early, posts with a view count)`` rows."""
+    days = facts.by_day.filter(views__isnull=False).order_by().values("channel_id", "day")
+    return list(
+        days.annotate(early=Count("id", filter=read_early()), posts=Count("id")).values_list(
+            "channel_id", "day", "early", "posts"
+        )
+    )
 
 
 def _day_post_rates(figure: int) -> Callable[[Facts], list[tuple]]:
@@ -299,6 +374,7 @@ SOURCES: dict[str, Callable[[Facts], list[tuple]]] = {
     "own_views": _day_views(_own_q),
     "forwarded_views": _day_views(_forward_q),
     "reactions": _day_values(Sum("total_reactions")),
+    "read_early": _day_read_early,
     "reaction_rates": _day_post_rates(1),
     "share_rates": _day_post_rates(2),
     "first_posts": _channel_ends(0),
@@ -387,6 +463,17 @@ def _plain_kind_share(kind: str) -> Callable[[Facts, list[str]], list[Any]]:
         return [shares.get(month) for month in spine]
 
     return plain
+
+
+def _plain_read_early(facts: Facts, spine: list[str]) -> list[Any]:
+    rows = (
+        facts.by_month.filter(views__isnull=False)
+        .values("month")
+        .annotate(early=Count("id", filter=read_early()), posts=Count("id"))
+        .order_by()
+    )
+    shares = {row["month"].strftime("%Y-%m"): round(row["early"] / row["posts"], SHARE_DECIMALS) for row in rows}
+    return [shares.get(month) for month in spine]
 
 
 def _plain_channel_count(source: str, prepare: Any = None) -> Callable[[Facts, list[str]], list[Any]]:
@@ -530,6 +617,15 @@ SHARE_RATE = Series("shares_per_1000_views", "all own posts", "share_rates", "ra
 SHARE_RATE_MEDIAN = Series(
     "shares_per_1000_views_median", "median of active channels", "share_rates", "medians", _plain_post_rate(2, 1)
 )
+READ_EARLY_SHARE = Series(
+    "counts_read_early_share",
+    "posts read too early",
+    "read_early",
+    "ratios",
+    _plain_read_early,
+    _SHARE,
+    SHARE_DECIMALS,
+)
 
 
 # ── Panels ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -540,7 +636,8 @@ class Panel:
     """What the page draws together: ``series`` on one axis (``y_label``), one chart each when split by label
     (``split_y_label``, when the axis then reads differently). ``first_month`` leaves earlier months off.
     ``percent``: the series are fractions, drawn as percentages. ``stacked``: they are the parts of a whole,
-    stacked for the whole scope."""
+    stacked for the whole scope. ``growing``: they read counts that keep growing after a post is published
+    (views, shares, reactions), so the page marks their provisional months (:func:`provisional_months`)."""
 
     id: str
     title: str
@@ -553,6 +650,7 @@ class Panel:
     first_month: str = ""
     percent: bool = False
     stacked: bool = False
+    growing: bool = False
 
     def months(self, spine: list[str]) -> list[str]:
         return [month for month in spine if month >= self.first_month]
@@ -630,6 +728,7 @@ PANELS: tuple[Panel, ...] = (
         "views",
         (VIEWS,),
         "Sum of view counts across all messages posted by monitored channels each month.",
+        growing=True,
     ),
     Panel(
         "avg-involvement-history",
@@ -640,9 +739,9 @@ PANELS: tuple[Panel, ...] = (
         (VIEWS_PER_POST_MEAN, VIEWS_PER_POST_MEDIAN),
         "Views per post of monitored channels each month, read two ways: the mean of all posts, where channels "
         "that post a lot weigh more, and the median of active channels, where each channel counts once through "
-        "its own mean. Posts keep gaining views for months, so the latest months read low. Split by label, each "
-        "reading has its own chart.",
+        "its own mean. Split by label, each reading has its own chart.",
         split_y_label="views per post",
+        growing=True,
     ),
     Panel(
         "own-forwarded-views-history",
@@ -654,6 +753,7 @@ PANELS: tuple[Panel, ...] = (
         "The median channel's views per post each month, its own posts apart from the posts it forwards. Each "
         "channel counts once through its own mean of that kind of post.",
         split_y_label="median channel's views per post",
+        growing=True,
     ),
     Panel(
         "views-concentration-history",
@@ -666,6 +766,7 @@ PANELS: tuple[Panel, ...] = (
         f"carried by a few channels or spread. Given for the months with at least {CONCENTRATION_MIN_CHANNELS} "
         "channels with views.",
         percent=True,
+        growing=True,
     ),
     Panel(
         "reactions-history",
@@ -676,6 +777,7 @@ PANELS: tuple[Panel, ...] = (
         (REACTIONS,),
         "Total reactions to messages posted by monitored channels each month, broken down by the eight most-used "
         "emojis. Custom and sticker reactions are aggregated together under the 'custom' bucket.",
+        growing=True,
     ),
     Panel(
         "reaction-rate-history",
@@ -686,9 +788,10 @@ PANELS: tuple[Panel, ...] = (
         (REACTION_RATE, REACTION_RATE_MEDIAN),
         "How often a view turns into a reaction, on monitored channels' own posts (forwards left out, an album "
         "counted as one post): all own posts together, and the median channel. It starts in 2022, when Telegram "
-        "added reactions. Reactions come faster than views, so the latest months read high until their posts have "
-        "aged. Split by label, each reading has its own chart.",
+        "added reactions. Reactions come faster than views, so a provisional month reads high. Split by label, each "
+        "reading has its own chart.",
         first_month=REACTIONS_FIRST_MONTH,
+        growing=True,
     ),
     Panel(
         "share-rate-history",
@@ -701,9 +804,12 @@ PANELS: tuple[Panel, ...] = (
         "times a post was forwarded, to channels, groups and private chats alike, monitored or not. All own posts "
         "together, and the median channel; an album counts as one post. Split by label, each reading has its own "
         "chart.",
+        growing=True,
     ),
 )
 PANELS_BY_URL: dict[str, Panel] = {panel.url_name: panel for panel in PANELS}
+#: Figures an export's files give by month and no chart draws.
+FILE_SERIES: tuple[Series, ...] = (READ_EARLY_SHARE,)
 
 
 def split_charts(panel: Panel, facts: Facts, split: LabelSplit) -> list[dict[str, Any]]:

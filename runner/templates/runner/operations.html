@@ -203,6 +203,12 @@
                     <input type="checkbox" name="retry_lost_messages" {% if ad.CRAWL_RETRY_LOST_MESSAGES %}checked{% endif %}>Retry lost messages
                     <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
                        title="Re-fetch every message currently marked as lost. Messages Telegram returns are unmarked and their stats refreshed; the rest stay lost."></i>
+                    <i class="bi bi-sliders ops-tip ops-flag-param" data-bs-toggle="tooltip" data-bs-placement="top" title="Tunable: Search lost channels and messages in Wayback Machine"></i>
+                  </label>
+                  <label class="ops-flag">
+                    <input type="checkbox" name="search_wayback" data-requires-flag="retry_lost_messages" {% if ad.CRAWL_SEARCH_WAYBACK %}checked{% endif %}>Search lost channels and messages in Wayback Machine
+                    <i class="bi bi-info-circle ops-tip" data-bs-toggle="tooltip" data-bs-placement="top"
+                       title="Ask the Internet Archive's Wayback Machine for a capture of each post Telegram still does not return, and of the page and preview of each lost channel in the scope. Only the link and date of a capture are kept, shown on the post and in the channel's History; nothing of its content is read. One paced question per address, so many lost posts take long, and the archive learns which channels and posts you look for. Only applies when Retry lost messages is enabled."></i>
                   </label>
                   <label class="ops-flag">
                     <input type="checkbox" name="retry_references" {% if ad.CRAWL_RETRY_REFERENCES %}checked{% endif %}>Retry unresolved references
@@ -239,6 +245,7 @@
                     <input type="text" name="refresh_to" id="refresh_to" placeholder="YYYY-MM-DD" data-width="sm" data-requires-flag="refresh_messages_stats">
                   </div>
                 </div>
+                <p class="ops-advice" id="refresh-advice" data-url="{% url 'provisional-months-data' %}" role="status" hidden></p>
               </fieldset>
 
               <fieldset class="ops-fieldset">
@@ -1504,6 +1511,7 @@
 {% block extra_scripts %}
 <script src="{% vstatic 'runner/js/token_builder.js' %}"></script>
 <script src="{% vstatic 'runner/js/notify.js' %}"></script>
+<script src="{% vstatic 'webapp/js/provisional.js' %}"></script>
 {% if RESOURCE_MONITOR %}<script src="{% vstatic 'runner/js/resources.js' %}"></script>{% endif %}
 <script>
 // Shared helpers used by multiple IIFEs in this file. They live at script-top-level
@@ -2147,6 +2155,26 @@ function showToast(msg, type) {
       cb.addEventListener('change', syncLinkedInputs);
     });
   });
+
+  // Refresh message stats: which months were read too early, and the dates that settle them. Asked once, when
+  // the option is on.
+  (function () {
+    var advice = document.getElementById('refresh-advice');
+    var box = document.querySelector('[name="refresh_messages_stats"]');
+    if (!advice || !box) return;
+    var asked = false;
+    function show() {
+      advice.hidden = !box.checked || !advice.textContent;
+      if (!box.checked || asked) return;
+      asked = true;
+      fetchJson(advice.dataset.url).then(function (provisional) {
+        advice.textContent = PulpitProvisional.advice(provisional);
+        advice.hidden = !box.checked || !advice.textContent;
+      }).catch(function () { asked = false; });
+    }
+    box.addEventListener('change', show);
+    show();
+  })();
 
   // Enable "Save to database" checkbox only when the extra-terms textarea has content.
   var _extraTermsEl = document.getElementById('extra_terms_sc');

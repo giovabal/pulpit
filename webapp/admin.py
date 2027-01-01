@@ -19,6 +19,7 @@ from .models import (
     Label,
     LabelGroup,
     Message,
+    MessageFirstCounts,
     MessagePicture,
     MessageTag,
     MessageTagging,
@@ -29,6 +30,7 @@ from .models import (
     Project,
     SearchTerm,
     SimilarChannelList,
+    WaybackLookup,
 )
 
 
@@ -370,3 +372,20 @@ class MessageVersionAdmin(_CrawlHistoryAdmin):
     @admin.display(description="Text")
     def short_text(self, obj: MessageVersion) -> str:
         return obj.text[:100]
+
+
+@admin.register(MessageFirstCounts)
+class MessageFirstCountsAdmin(_CrawlHistoryAdmin):
+    date_hierarchy = "read_at"
+    list_display = ("message", "read_at", "views", "forwards", "reactions")
+    list_select_related = ("message", "message__channel")
+
+
+@admin.register(WaybackLookup)
+class WaybackLookupAdmin(_CrawlHistoryAdmin):
+    date_hierarchy = "searched_at"
+    list_display = ("address", "kind", "channel", "captured_at", "searched_at")
+    list_filter = ("kind", ("captured_at", admin.EmptyFieldListFilter))
+    search_fields = ("address", "channel__title", "channel__username")
+    list_select_related = ("channel",)
+    raw_id_fields = ("channel", "message")

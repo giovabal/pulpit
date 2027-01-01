@@ -139,6 +139,7 @@ Pre-populates the *1. Channels* fieldset of the Crawl Channels form. The CLI fla
 | `messages.fix_holes` | Scan per-channel message ID sequences for gaps and refetch missing messages | `false` |
 | `messages.fix_missing_media` | Re-download photos and videos that were never saved or are missing from disk | `false` |
 | `messages.retry_lost_messages` | Bulk-refetch every message currently marked `is_lost=True`; rows Telegram returns are unmarked (`--retry-lost-messages`) | `false` |
+| `messages.search_wayback` | Together with `messages.retry_lost_messages`, asks the Wayback Machine for a capture of each post still lost and of each lost channel's page, and keeps its link and date (`--search-wayback`; see [Workflow § Archived copies](workflow.md#archived-copies)) | `false` |
 | `messages.retry_references` | Re-attempt mentions (`t.me/` links and @handles) that could not be resolved in a previous run | `false` |
 | `messages.force_retry_unresolved_references` | Together with `messages.retry_references`, also retries references previously marked permanently unresolvable (`--force-retry-unresolved-references`) | `false` |
 

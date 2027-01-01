@@ -1859,7 +1859,8 @@ class Command(BaseCommand):
             help=(
                 "Run with the values of a saved calibration (Manage → Calibration) in place of Pulpit's own, for the "
                 "parameters a calibration checks: the swap attempts of the random networks, the weight classes of "
-                "mutual ties, the seeded fits of Leiden and Louvain, the reference graphs of the label flows. "
+                "mutual ties, the seeded fits of Leiden and Louvain, the reference graphs of the label flows, the days "
+                "after which a post's counts have settled. "
                 "PARAMETERS.md and summary.json record it. Without it, Pulpit's own values. See docs/calibration.md."
             ),
         )

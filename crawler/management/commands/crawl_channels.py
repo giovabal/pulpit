@@ -7,7 +7,7 @@ import re
 import shutil
 import sys
 from argparse import ArgumentParser, BooleanOptionalAction
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from time import sleep
 from typing import Any
@@ -17,7 +17,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import OperationalError, connection
 from django.db.models import Count, Exists, Max, Min, OuterRef, Q
 
-from crawler import history, waits
+from crawler import history, waits, wayback
 from crawler.channel_crawler import ChannelCrawler, user_account_fields
 from crawler.client import TelegramAPIClient
 from crawler.custom_emoji import resolve_custom_emoji
@@ -50,7 +50,7 @@ from telethon.sync import TelegramClient
 logger = logging.getLogger(__name__)
 
 
-from dataclasses import dataclass  # noqa: E402
+from dataclasses import dataclass, replace  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -84,6 +84,8 @@ class CrawlOptions:
     fix_holes: bool
     fix_missing_media: bool
     retry_lost_messages: bool
+    # With retry_lost_messages only: ask the Wayback Machine for what Telegram still does not return
+    search_wayback: bool
     retry_references: bool
     force_retry: bool
 
@@ -401,6 +403,9 @@ class Command(BaseCommand):
     _pause = PauseGate()
     # The run's Telegram client, while it has one.
     _api_client: TelegramAPIClient | None = None
+    # The run's questions to the Wayback Machine (--search-wayback); None once the archive stops answering.
+    _wayback: wayback.Wayback | None = None
+    _wayback_posts: wayback.Found | None = None
 
     def _checkpoint(self) -> None:
         """A pause, then the connection: between two channels or two steps of a phase that asks Telegram.
@@ -595,6 +600,17 @@ class Command(BaseCommand):
             help=(
                 "Re-fetch every message marked is_lost=True. Messages that come back are unmarked and "
                 "their stats refreshed; messages that Telegram still doesn't return stay lost."
+            ),
+        )
+        parser.add_argument(
+            "--search-wayback",
+            action=BooleanOptionalAction,
+            default=None,
+            help=(
+                "With --retry-lost-messages: ask the Internet Archive's Wayback Machine for a capture of each "
+                "post Telegram still does not return, and of the page and preview of each lost channel of the "
+                "scope. Only the link and date of a capture are kept; nothing of its content is read. One "
+                "paced question per address: it tells the archive which channels and posts are looked for."
             ),
         )
         parser.add_argument(
@@ -1058,6 +1074,117 @@ class Command(BaseCommand):
             logger.exception("retry_lost_messages failed for %s", channel)
             return
         printer.newline()
+
+    def _ask_wayback(
+        self,
+        channel: Channel,
+        printer: ProgressPrinter,
+        tally: wayback.Found,
+        ask: Callable[[wayback.Wayback], wayback.Found],
+    ) -> wayback.Found | None:
+        """Run one search of the Wayback Machine for *channel* and add what it asked and found to *tally*;
+        None when it did not run to its end.
+
+        The archive refusing, or failing several questions in a row, ends its searches for the run: what
+        was not asked is asked on the next one. Any other error costs this channel only. The questions
+        pause with the run (``PauseGate.checkpoint`` before each) but do not look after the connection to
+        Telegram, which they do not use: the next channel's turn does.
+        """
+        archive = self._wayback
+        if archive is None:
+            return None
+        try:
+            found = ask(archive)
+            tally.add(found)
+            return found
+        except wayback.WaybackUnavailable as error:
+            self._wayback = None
+            if error.partial is not None:
+                tally.add(error.partial)
+            printer.ensure_newline()
+            self.stdout.write(
+                self.style.WARNING(
+                    f"The Wayback Machine is not answering ({error}): no more questions to it in this run. "
+                    "What was not asked is asked on the next one."
+                )
+            )
+        except Exception as error:  # noqa: BLE001 - e.g. a database lock: the channel is asked again next run
+            printer.ensure_newline()
+            if _db_locked(error):
+                _recover_db_lock(self.stdout, self.style, action="asking the Wayback Machine", channel=channel)
+            else:
+                self.stdout.write(
+                    self.style.WARNING(f"Wayback Machine search failed for channel {channel.telegram_id}: {error}")
+                )
+                logger.exception("Wayback Machine search failed for %s", channel)
+        return None
+
+    def _wayback_tally(self) -> wayback.Found:
+        if self._wayback_posts is None:
+            self._wayback_posts = wayback.Found()
+        return self._wayback_posts
+
+    def _search_wayback_for_channel(
+        self, channel: Channel, index: int, total_channels: int, printer: ProgressPrinter
+    ) -> None:
+        """After the retry on Telegram: ask the Wayback Machine for the posts of *channel* still lost."""
+        if self._wayback is None or not channel.username:
+            return
+        if not Message.objects.filter(channel=channel, is_lost=True).exists():
+            return
+        prefix = f"[{index}/{total_channels}] [id={channel.id}] {channel} | "
+
+        def progress(asked: int, total: int, found: int) -> None:
+            printer.indented(f"asking the Wayback Machine … {asked}/{total} ({found} found)", prefix)
+
+        found = self._ask_wayback(
+            channel,
+            printer,
+            self._wayback_tally(),
+            lambda archive: wayback.search_lost_posts(
+                channel, archive, checkpoint=self._pause.checkpoint, progress=progress
+            ),
+        )
+        if found is not None and found.asked:
+            printer.newline()
+
+    def _search_wayback_for_lost_channels(self, opts: CrawlOptions, printer: ProgressPrinter) -> None:
+        """Ask the Wayback Machine for the page and the preview of each lost channel of the scope, and for
+        their lost posts, which the messages loop leaves out without --retry-lost-and-private. Ends the
+        run's search with its count."""
+        lost = (
+            self._build_crawl_qs(replace(opts, retry_lost_and_private=True)).filter(is_lost=True).exclude(username="")
+        )
+        if opts.ids_str:
+            lost = lost.filter(parse_id_ranges(opts.ids_str))
+        total = lost.count()
+        pages = wayback.Found()
+        if total and self._wayback is not None:
+            printer.announce(f"Asking the Wayback Machine for {total} lost channel{'' if total == 1 else 's'}")
+            for index, channel in enumerate(_iter_channels(lost.order_by("-id"), self._pause.checkpoint), start=1):
+                if self._wayback is None:
+                    break
+                printer.progress(f"[{index}/{total}] [id={channel.id}] {channel}")
+                self._ask_wayback(
+                    channel,
+                    printer,
+                    pages,
+                    lambda archive, ch=channel: wayback.search_lost_channel(
+                        ch, archive, checkpoint=self._pause.checkpoint
+                    ),
+                )
+                self._search_wayback_for_channel(channel, index, total, printer)
+            printer.ensure_newline()
+        posts = self._wayback_tally()
+        if not (posts.asked or pages.asked):
+            self.stdout.write("Wayback Machine: nothing new to ask.")
+            return
+        unanswered = posts.failed + pages.failed
+        left = f"; {unanswered} question{'' if unanswered == 1 else 's'} left for the next run" if unanswered else ""
+        self.stdout.write(
+            f"Wayback Machine: a capture for {posts.found} of the {posts.asked} lost posts asked "
+            f"and for {pages.found} of the {pages.asked} pages of lost channels asked{left}."
+        )
 
     def _refresh_channel(
         self,
@@ -1587,6 +1714,13 @@ class Command(BaseCommand):
         if environment_depth < 1:
             raise CommandError("--environment-depth must be a positive number of citation hops.")
 
+        retry_lost_messages = _resolve_optional_bool(options["retry_lost_messages"])
+        search_wayback = _resolve_optional_bool(options.get("search_wayback"))
+        if search_wayback and not retry_lost_messages:
+            raise CommandError(
+                "--search-wayback needs --retry-lost-messages: the archive is asked for what Telegram does not return."
+            )
+
         return CrawlOptions(
             get_channels_info=_resolve_optional_bool(options["get_channels_info"]),
             update_type_excluded_info=_resolve_optional_bool(options["update_type_excluded_info"]),
@@ -1601,7 +1735,8 @@ class Command(BaseCommand):
             refresh_to=_parse_date(options.get("refresh_to"), "--refresh-to"),
             fix_holes=_resolve_optional_bool(options["fix_holes"]),
             fix_missing_media=_resolve_optional_bool(options["fix_missing_media"]),
-            retry_lost_messages=_resolve_optional_bool(options["retry_lost_messages"]),
+            retry_lost_messages=retry_lost_messages,
+            search_wayback=search_wayback,
             retry_references=_resolve_optional_bool(options["retry_references"]),
             force_retry=_resolve_optional_bool(options["force_retry_unresolved_references"]),
             download_images=_resolve_optional_bool(options["download_images"]),
@@ -1992,6 +2127,8 @@ class Command(BaseCommand):
 
         opts = self._resolve_options(options)
         crawl_qs = self._build_crawl_qs(opts)
+        self._wayback = wayback.Wayback() if opts.search_wayback else None
+        self._wayback_posts = wayback.Found()
 
         # Locals kept for backward-compatibility with the rest of the (still-inlined)
         # crawl pipeline. Once that is split into per-phase helpers these can go.
@@ -2310,6 +2447,8 @@ class Command(BaseCommand):
 
                                 if retry_lost_messages:
                                     self._retry_lost_for_channel(channel, crawler, index, total_channels, printer)
+                                    if opts.search_wayback:
+                                        self._search_wayback_for_channel(channel, index, total_channels, printer)
 
                                 # Refresh per-channel interest scores once the
                                 # channel's messages have been updated (Suh 2010 /
@@ -2326,6 +2465,8 @@ class Command(BaseCommand):
 
                             printer.newline()
                             self._resolve_custom_emoji(crawler)
+                            if opts.search_wayback:
+                                self._search_wayback_for_lost_channels(opts, printer)
 
                         if retry_references:
                             # Streams the messages from an open cursor: pausable before, not during.

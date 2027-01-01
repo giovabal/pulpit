@@ -55,6 +55,7 @@ urlpatterns = [
         views.PanelView.as_view(url_name="share-rate-history-data"),
         name="share-rate-history-data",
     ),
+    path("data/provisional_months/", views.ProvisionalMonthsDataView.as_view(), name="provisional-months-data"),
     path("data/views_history/", views.ViewsHistoryDataView.as_view(), name="views-history-data"),
     path("data/reactions_history/", views.ReactionsHistoryDataView.as_view(), name="reactions-history-data"),
     path(

@@ -67,6 +67,55 @@ function _eventAnnotations(months, events) {
     return annotations;
 }
 
+// The panel's provisional months: those whose counts were read too early (activity.json, "provisional").
+function _provisionalMonths(panel) {
+    var provisional = _data.provisional;
+    return panel.growing && provisional ? provisional.months : [];
+}
+
+// One shaded band per provisional month, half a category on each side of it, behind the lines.
+function _provisionalBands(months, provisional, color) {
+    var bands = {};
+    provisional.forEach(function(month) {
+        var index = months.indexOf(month);
+        if (index === -1) return;
+        bands["provisional_" + month.replace("-", "_")] = {
+            type: "box",
+            xMin: index - 0.5,
+            xMax: index + 0.5,
+            backgroundColor: color,
+            borderWidth: 0,
+            drawTime: "beforeDatasetsDraw",
+        };
+    });
+    return bands;
+}
+
+// "2024-11, 2025-01 to 2025-03": runs of consecutive months, in order.
+function _monthRanges(months) {
+    var runs = [];
+    months.forEach(function(month) {
+        var number = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7));
+        var last = runs[runs.length - 1];
+        if (last && number === last.number + 1) {
+            last.to = month;
+            last.number = number;
+        } else {
+            runs.push({ from: month, to: month, number: number });
+        }
+    });
+    return runs.map(function(run) { return run.from === run.to ? run.from : run.from + " to " + run.to; }).join(", ");
+}
+
+// The same in words, under the panel's charts: what a shade alone would not tell.
+function _provisionalNote(holder, months) {
+    if (!months.length) return;
+    var provisional = _data.provisional;
+    holder.appendChild(_el("p", "activity-provisional",
+        "Provisional (shaded): " + _monthRanges(months) + ". More than " + Math.round(100 * provisional.share) +
+        "% of the posts had their counts read less than " + provisional.days + " days after they were published."));
+}
+
 function _line(label, values, color, extra) {
     var dataset = {
         label: label,
@@ -170,7 +219,14 @@ function _panel(panel, view) {
     if (!holder) return;
     holder.innerHTML = "";
     var theme = pulpitTheme();
-    var annotations = _eventAnnotations(_data.months, _data.events);
+    var provisional = _provisionalMonths(panel);
+    var annotations = Object.assign(_provisionalBands(_data.months, provisional, theme.band),
+        _eventAnnotations(_data.months, _data.events));
+    _drawPanel(holder, panel, view, theme, annotations);
+    _provisionalNote(holder, provisional);
+}
+
+function _drawPanel(holder, panel, view, theme, annotations) {
     if (!view.key) {
         // The whole network: the panel's readings on one chart; the reactions as the most used emoji, stacked.
         if (panel.id === REACTIONS_PANEL && _data.emoji && _data.emoji.length) {

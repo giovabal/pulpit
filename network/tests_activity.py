@@ -14,10 +14,10 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from network import activity_layer, data_dictionary, pages
+from network import activity_layer, calibration, data_dictionary, pages
 from network.graph_builder import build_graph
 from network.management.commands.structural_analysis import Command
-from stats.series import PANELS
+from stats.series import FILE_SERIES, PANELS
 from stats.split import ALL, LabelSplit, WholeScope
 from webapp.models import LabelGroup, Message, MessageReaction
 from webapp.test_helpers import attribute, make_channel, make_label
@@ -77,6 +77,22 @@ class ActivityFixture(TestCase):
 
 
 class ActivitySeriesTests(ActivityFixture):
+    def test_the_months_read_too_early_are_marked_and_counted(self) -> None:
+        for message in Message.objects.filter(date__month=7)[:2]:
+            read_at = message.date + datetime.timedelta(days=5)
+            Message.objects.filter(pk=message.pk).update(stats_refreshed_at=read_at)
+        result = self._activity()
+        self.assertEqual(result.payload["provisional"], {"months": ["2024-07"], "days": 45, "share": 0.1})
+        growing = {panel["id"] for panel in result.payload["panels"] if panel["growing"]}
+        self.assertIn("views-history", growing)
+        self.assertNotIn("messages-history", growing)
+        shares = [row["counts_read_early_share"] for row in self._rows(result, "monthly") if not row["label_group"]]
+        self.assertEqual(shares, [0, None, round(2 / 7, 4)])
+        drawn = {one["key"] for panel in result.payload["panels"] for one in panel["series"]}
+        self.assertNotIn("counts_read_early_share", drawn)  # in the files, on no chart
+        with calibration.applied({"settled_after_days": 5}):  # a saved calibration's days
+            self.assertEqual(self._activity().payload["provisional"], {"months": [], "days": 5, "share": 0.1})
+
     def test_the_whole_network_is_the_home_pages_own_series(self) -> None:
         result = self._activity()
         whole = result.payload["views"][0]
@@ -167,7 +183,7 @@ class ActivityNewSeriesTests(ActivityFixture):
     """Channels joining and going silent, what the posts are, messages per channel, shares and concentration."""
 
     def test_every_series_of_the_home_page_has_its_column(self) -> None:
-        keys = [one.key for panel in PANELS for one in panel.series]
+        keys = [one.key for panel in PANELS for one in panel.series] + [one.key for one in FILE_SERIES]
         self.assertEqual(list(activity_layer.SERIES_HEADERS), keys)
         for key, header in activity_layer.SERIES_HEADERS.items():
             self.assertEqual(data_dictionary.column_key(header), key)

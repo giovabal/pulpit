@@ -1,8 +1,9 @@
 """Reading the crawl history (``webapp.models.history_models``) for the channel page.
 
 ``channel_history(channel)`` gathers what was recorded of one channel: the changes between its
-consecutive states, its subscriber counts, the channels Telegram lists as similar to it and the
-channels that list it. ``None`` when nothing was recorded yet.
+consecutive states, its subscriber counts, the channels Telegram lists as similar to it, the
+channels that list it, and the copies the Wayback Machine holds of its pages once it is lost
+(``crawler.wayback``). ``None`` when nothing was recorded yet.
 """
 
 import datetime
@@ -11,7 +12,7 @@ from typing import Any
 
 from django.db.models import OuterRef, Subquery
 
-from webapp.models import Channel, ChannelState, SimilarChannelList
+from webapp.models import Channel, ChannelState, SimilarChannelList, WaybackLookup
 from webapp.utils.dates import fmt_ttl
 
 MISSING = "—"
@@ -138,15 +139,39 @@ def listed_by(channel: Channel) -> list[Channel]:
     return list(Channel.objects.filter(pk__in=holders).order_by("title"))
 
 
+def archived_copies(channel: Channel) -> list[WaybackLookup]:
+    """The captures the Wayback Machine holds of *channel*'s own pages, the page before the preview."""
+    order = {WaybackLookup.PAGE: 0, WaybackLookup.PREVIEW: 1}
+    rows = channel.wayback_lookups.filter(message__isnull=True, captured_at__isnull=False)
+    return sorted(rows, key=lambda row: order.get(row.kind, 2))
+
+
+def subscriber_history(channel: Channel) -> dict[str, Any] | None:
+    """The subscriber counts of *channel*: the ``first`` and the ``last`` one, and, once the count has changed, the
+    ``points`` of the page's chart (``webapp/js/subscriber_chart.js``), each count at the first and the last crawl that
+    saw it, in milliseconds as JavaScript dates are."""
+    rows = list(channel.subscriber_counts.order_by("first_seen", "id"))
+    if not rows:
+        return None
+    points = [
+        {"x": round(seen.timestamp() * 1000), "y": row.count}
+        for row in rows
+        for seen in sorted({row.first_seen, row.last_seen})
+    ]
+    return {"first": rows[0], "last": rows[-1], "points": points if len(rows) > 1 else []}
+
+
 def channel_history(channel: Channel) -> dict[str, Any] | None:
     """Everything recorded of *channel* over the crawls, for its page; None when there is nothing."""
     states = list(channel.states.order_by("first_seen", "id"))
-    subscribers = list(channel.subscriber_counts.order_by("first_seen", "id"))
+    subscribers = subscriber_history(channel)
     similar = similar_channels(channel)
     holders = listed_by(channel)
-    if not (states or subscribers or similar or holders):
+    archived = archived_copies(channel)
+    if not (states or subscribers or similar or holders or archived):
         return None
     return {
+        "archived": archived,
         "since": states[0].first_seen if states else None,
         "checked": states[-1].last_seen if states else None,
         "changes": state_changes(states),

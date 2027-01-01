@@ -12,6 +12,9 @@ run ends (``crawl_channels``, ``search_channels``: :func:`report`):
   (:class:`_FloodSleeps`); a longer one raises, and the crawler sleeps it out where
   ``TELEGRAM_IGNORE_FLOODWAIT`` is off (:func:`flood_wait`).
 
+A run that looks for lost posts in the Wayback Machine (``crawler.wayback``) also counts the time of its
+questions to the archive, their own pacing included (:func:`archive`).
+
 What is left of the run is Pulpit's own work: the database, the files, the processor.
 
 One tally for the process (:data:`tally`), started by the command. Nothing here may stop a crawl: a hook that
@@ -64,6 +67,9 @@ class Tally:
         self.flood_seconds = 0.0
         self.floods = 0
         self.slept_by_telethon = 0.0
+        #: Asking the Wayback Machine: the wait before each question and the archive's answer.
+        self.archive_seconds = 0.0
+        self.archive_requests = 0
 
     @property
     def answer_seconds(self) -> float:
@@ -72,8 +78,8 @@ class Tally:
 
     @property
     def counted(self) -> bool:
-        """Whether the run talked to Telegram at all."""
-        return bool(self.pacings or self.floods or self.telethon_seconds)
+        """Whether the run talked to Telegram, or to the archive, at all."""
+        return bool(self.pacings or self.floods or self.telethon_seconds or self.archive_requests)
 
 
 tally = Tally()
@@ -105,6 +111,17 @@ def flood_wait() -> Iterator[None]:
     finally:
         tally.flood_seconds += time.monotonic() - started
         tally.floods += 1
+
+
+@contextlib.contextmanager
+def archive() -> Iterator[None]:
+    """Around one question to the Wayback Machine, the wait before it included."""
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        tally.archive_seconds += time.monotonic() - started
+        tally.archive_requests += 1
 
 
 class _FloodSleeps(logging.Filter):
@@ -176,17 +193,21 @@ def report(paused: float = 0.0) -> str | None:
     """``Where the time went: 26 min 10 s pacing the requests to Telegram (1,256 waits), 2 min 30 s waiting
     for Telegram's answers, no flood wait, 2 min 8 s in Pulpit's own work.`` — ``None`` for a run that never
     talked to Telegram. ``paused`` is the time the run was paused from the Operations panel, which is none of
-    the others. Worded so that the panel's keyword colouring leaves the line plain."""
+    the others; a run that asked the Wayback Machine says for how long (``… asking the Wayback Machine
+    (N questions)``). Worded so that the panel's keyword colouring leaves the line plain."""
     if not tally.counted:
         return None
     total = time.monotonic() - tally.started
     answers = tally.answer_seconds
-    own = max(0.0, total - tally.pacing_seconds - answers - tally.flood_seconds - paused)
+    own = max(0.0, total - tally.pacing_seconds - answers - tally.flood_seconds - tally.archive_seconds - paused)
     parts = [
         f"{duration(tally.pacing_seconds)} pacing the requests to Telegram ({_count(tally.pacings, 'wait')})",
         f"{duration(answers)} waiting for Telegram's answers",
         f"{duration(tally.flood_seconds)} in flood waits ({tally.floods:,})" if tally.floods else "no flood wait",
     ]
+    if tally.archive_requests:
+        asked = _count(tally.archive_requests, "question")
+        parts.append(f"{duration(tally.archive_seconds)} asking the Wayback Machine ({asked})")
     if paused >= 1:
         parts.append(f"{duration(paused)} paused")
     parts.append(f"{duration(own)} in Pulpit's own work")

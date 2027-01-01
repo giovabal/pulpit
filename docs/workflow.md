@@ -173,10 +173,11 @@ The options panel is organized into four independent groups — each is its own 
 | :----- | :------------- |
 | **Get new messages** | On by default. Downloads messages published since the last crawl. Pulpit keeps, per channel, the dates it has already walked in full (`Channel.history_coverage`), and on each run also fetches — once — any required date not walked yet: required means inside the channel's in-target periods (every date for a *To inspect* channel, the environment window for an environment channel). So an in-target period added, started earlier, inserted between two others or extended, *To inspect* switched on, or a wider environment window all get their messages on the next run, walking back from the end of each missing stretch to its start; nothing needs to be flagged. An interrupted crawl keeps the dates it finished and resumes from there. |
 | **Fetch replies** | Fetch reply threads from linked discussion groups for posts that have replies — the comments the [Audience](audience.md) page measures. With *Get new messages* it fetches those of every post never asked: the new ones, and the older ones inside the channel's in-target periods that an earlier run left out. A channel that enters the target with a long stored history therefore takes one request for each of its posts with replies, hours for a large channel: the run can be paused or aborted, and the next one goes on from there. A post Telegram refuses is asked once. Each reply's sender is recorded with Telegram's bot flag; combine with *Refresh message stats* to re-fetch the replies of stored posts and fill it in for replies fetched before 0.30. |
-| **Refresh message stats** | Periodically re-fetch view counts, forward counts, and reactions for already-downloaded messages — and record the custom emoji and the hidden links and URL buttons of messages crawled before Pulpit kept them (see [Custom emoji](#custom-emoji), [Outbound links](outbound-links.md)). Messages that Telegram no longer returns are flipped to `is_lost=True` and stop counting toward charts, edge weights, and citation measures (they still appear in the message list when the *Lost messages* filter is set to *Include* or *Only*). A previously-lost message that Telegram returns again is automatically un-marked. The refresh also dates each disappearance and keeps the text of an edited post (see [What changes on Telegram](#what-changes-on-telegram)). Use the *Limit*, *From date*, and *To date* fields to restrict which messages are refreshed. |
+| **Refresh message stats** | Periodically re-fetch view counts, forward counts, and reactions for already-downloaded messages — and record the custom emoji and the hidden links and URL buttons of messages crawled before Pulpit kept them (see [Custom emoji](#custom-emoji), [Outbound links](outbound-links.md)). Messages that Telegram no longer returns are flipped to `is_lost=True` and stop counting toward charts, edge weights, and citation measures (they still appear in the message list when the *Lost messages* filter is set to *Include* or *Only*). A previously-lost message that Telegram returns again is automatically un-marked. The refresh also dates each disappearance and keeps the text of an edited post (see [What changes on Telegram](#what-changes-on-telegram)). Use the *Limit*, *From date*, and *To date* fields to restrict which messages are refreshed. With the option on, the panel names the months whose counts were read too early to compare and the dates that settle them (see [Activity over time § Counts read too early](activity.md#counts-read-too-early)). |
 | **Fix message holes** | Scan message ID sequences for gaps and fill them in. Can run without *Get new messages*. |
 | **Fix missing media** | Re-download photos, videos, audio (voice notes and audio files), stickers, custom emoji, and other media that were never saved or are missing from disk. Honors the toggles in the **Media types** sidebar — uncheck a type to skip it. A flood wait or a lost connection ends this pass, not the run, and the files left are tried on the next one. |
 | **Retry lost messages** | Re-fetch every message currently marked as lost. Messages that Telegram returns are unmarked and their stats refreshed; the rest stay lost. Useful after a transient outage or to clean up stale lost-flags accumulated by older refreshes that ran with a small date window. |
+| **Search lost channels and messages in Wayback Machine** | Available only with *Retry lost messages*. For each post Telegram still does not return, and for the page of each lost channel, ask the Internet Archive whether it holds a capture taken while the post or the channel was there, and keep its link and date. Off by default: it is slow where much was lost, and it tells the archive what you are looking for (see [Archived copies](#archived-copies)). |
 | **Retry unresolved references** | Re-attempt mentions (t.me/ links and @handles) that could not be resolved in a previous run. |
 
 **3. Refresh degrees** — recalculate citation counts (no Telegram connection needed).
@@ -246,12 +247,39 @@ Telegram shows a channel and its posts only as they are now: it keeps no record 
 | **Similar channels**: the list Telegram gives for each broadcast channel, in its order, with how many it says there are when it shows only the first ones | **Fetch recommended channels** |
 | **When a post disappeared**: the first refresh that found it missing | **Refresh message stats** |
 | **Edited texts**: every text a post was seen with, once a second one appears | **Refresh message stats**, and **Get new messages** when it walks dates already stored |
+| **First counts**: a post's views, shares and reactions as first read, if that was within 180 days of its publication, once a later reading replaces them | **Refresh message stats**, and **Get new messages** when it walks dates already stored |
+| **Archived copies**: where the Wayback Machine keeps a capture of a lost post, or of a lost channel's page | **Search lost channels and messages in Wayback Machine**, with **Retry lost messages** |
 
 A value that does not change is stored once, with the first and the last run that saw it. A change is therefore dated between two runs: the last that saw the old value and the first that saw the new one. The more often you crawl, the narrower the interval. For a missing post the earlier bound is its last refresh, or the day it was stored if it was never refreshed. For an edit Telegram also gives its own edit date, kept with the new text, but Telegram moves that date for other changes too, so it is not proof of an edit by itself.
 
 When Telegram restricts a channel it serves a notice in place of each post's text. A notice is never recorded as an edit, it takes back nothing stored of the post (its reactions, pin, edit date and fact-check stay as they were), and one text appearing on 20 or more posts of a channel in the same pass is treated as a notice whatever its wording. A post met again on a walk over stored dates keeps its stored text when Telegram serves a notice for it.
 
 The channel page shows all of this under **History**, and a post's earlier texts and the dates of its disappearance are in its details (see [Web interface § Channel detail](web-interface.md#channel-detail--channelid)). None of it enters the network analysis: the map, measures and exports read the stored posts as before. A refresh leaves an edited post's stored text as it was, and a walk over stored dates replaces it with the new one, as it always did; the earlier text is now kept either way.
+
+The first counts are not shown on the pages: they are in the admin (*Message first counts*). With the counts the post has now they give two readings of the same post at two ages, which is how [Calibration](calibration.md#counts-have-settled) tells how long counts take to settle on your own channels. Only posts refreshed from this version on have them.
+
+#### Archived copies
+
+What Telegram no longer shows may still be read in the Internet Archive's [Wayback Machine](https://web.archive.org/), which keeps captures of public `t.me` pages. With **Search lost channels and messages in Wayback Machine** (CLI: `--search-wayback`, with `--retry-lost-messages`) a crawl asks the archive, once Telegram has been asked again, for:
+
+- each post still lost, at its public address `t.me/<handle>/<id>`;
+- each lost channel of the crawl's scope, at its page `t.me/<handle>` and at its preview `t.me/s/<handle>`, which shows its last posts.
+
+Pulpit keeps the address and the date of one capture and shows it as a link: **Archived copy** in a lost post's details, **Archived copies** in a lost channel's History. It does not read the capture. Nothing of its text enters the database, the map or an export: the copy is for you to open, and to cite in place of an address that no longer answers.
+
+Which capture is kept:
+
+- **Of a post**, the one nearest to its publication, if it was taken before the refresh that found the post missing.
+- **Of a channel**, the last one before the crawl that found it lost. The archive only tells the capture nearest to a date, so this takes up to three questions for each page, and when a capture taken after the loss stands in the way the channel's first capture is kept instead.
+
+Read the dates next to the link. A capture taken after the last crawl that saw the post or the channel, and before the one that found it missing, may already show Telegram's notice in place of the content. A handle can also pass from one channel to another: a capture older than the post, or older than the date Telegram gives for the channel's creation, is not kept, and nothing else tells whose page a capture shows.
+
+What it costs, and what it tells:
+
+- **Time.** One question for each address, at least a second apart: a channel that lost thousands of posts takes hours. The run can be paused, and a search that is interrupted goes on with the next run. An address is asked once; one the archive held nothing of is asked again after 30 days, in case the archive lists a capture late.
+- **Refusals.** The archive may turn an unattended program away. The search then ends for that run, the crawl goes on, and the log says so.
+- **Disclosure.** This is the only crawl option that talks to a service other than Telegram. It tells the Internet Archive, from your network address, which channels and posts you are looking for; the questions are signed with Pulpit's name, version and repository address.
+- **Reach.** A channel without a public handle has no address to ask for, and private channels are not asked. Of a lost channel, only the two pages and the posts already marked lost are asked: its other stored posts would take one question each.
 
 ---
 
@@ -318,7 +346,7 @@ What rests on it:
 | Robustness z-scores | *Robustness* | The same, for each attack |
 | Community assignments (Leiden family, Louvain) | the map, every table | Whether other seeds would have reported the same communities |
 
-A result that compares nothing with random networks and picks no best fit — a channel measure, a count, a share, the Audience and Activity pages — needs no calibration.
+A result that compares nothing with random networks and picks no best fit — a channel measure, a count, a share, the Audience and Activity pages — needs no calibration. One mark on the Activity page does rest on a value a calibration checks: the age at which a post's views, shares and reactions have settled, before which a month is shaded as provisional ([Calibration § Counts have settled](calibration.md#counts-have-settled)).
 
 Calibrate again when the network has changed much: new channels, another scope or period, another edge weight, another timeline. A calibration is of one network, and one saved for a timeline asks before it is used with another. The **Analysis** page marks the exports that carry one of the first four results and whose network was not calibrated, with a link that opens the Calibration page on that export's options. See [Calibration](calibration.md).
 

@@ -51,9 +51,31 @@ class ChannelPageHistoryTests(TestCase):
         ):
             self.assertContains(response, text)
         page = response.context["channel_history"]
-        self.assertEqual([row.count for row in page["subscribers"]], [100, 150])
+        self.assertEqual([point["y"] for point in page["subscribers"]["points"]], [100, 150])
         self.assertEqual(page["changes"][0].after, _at(1))
         self.assertEqual(page["changes"][0].before, _at(8))
+
+    def test_the_subscriber_counts_are_a_chart_over_the_dates_of_the_crawls(self) -> None:
+        for day, count in ((1, 100), (3, 100), (8, 150), (9, 140)):
+            history.record_subscribers(self.channel, count, _at(day))
+        response = self.client.get(self.url)
+        # A count that stood still is drawn from the first crawl that saw it to the last.
+        points = [(_at(1), 100), (_at(3), 100), (_at(8), 150), (_at(9), 140)]
+        self.assertEqual(
+            response.context["channel_history"]["subscribers"]["points"],
+            [{"x": int(seen.timestamp() * 1000), "y": count} for seen, count in points],
+        )
+        for text in ('id="ch-subscriber-chart"', "ch-subscriber-points", "subscriber_chart.js", "140 on March 9, 2025"):
+            self.assertContains(response, text)
+        self.assertNotContains(response, '<th scope="col">Subscribers</th>')
+
+    def test_a_count_that_never_changed_is_a_sentence(self) -> None:
+        for day in (1, 8):
+            history.record_subscribers(self.channel, 100, _at(day))
+        response = self.client.get(self.url)
+        self.assertContains(response, "100 at every crawl so far, last read March 8, 2025")
+        self.assertNotContains(response, "ch-subscriber-chart")
+        self.assertNotContains(response, "subscriber_chart.js")
 
     def test_a_single_observation_says_nothing_changed(self) -> None:
         history.record_channel_state(self.channel, _at(1))

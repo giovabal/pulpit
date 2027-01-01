@@ -171,7 +171,8 @@ def export_options(name: str) -> dict[str, Any]:
 class Command(BaseCommand):
     help = (
         "Check, on this project's network, the values fixed in Pulpit's code: whether the random graphs settle, "
-        "whether the partitions are reproducible, and whether the tests read nothing where there is nothing. "
+        "whether the partitions are reproducible, whether the tests read nothing where there is nothing, and "
+        "whether the posts' counts have settled when they are taken for settled. "
         "See docs/calibration.md."
     )
 
@@ -422,6 +423,9 @@ class Command(BaseCommand):
             raise CommandError("--jobs takes a whole number from 1 up.")
 
         graph_options = self._graph_options(options)
+        if not any(calibration.CHECKS_BY_KEY[check].per_network for check in checks):
+            # Nothing asked for reads a period's network: none is built, and the run claims none.
+            graph_options.update(timeline_step="none", timeline_window=None)
         opts = self._analysis_options(graph_options)
         # Recorded as resolved: an option left at its default is written out, so that the run can be matched
         # with the exports made on the same networks (network_signature).
@@ -484,8 +488,9 @@ class Command(BaseCommand):
                 checks=checks,
                 options=recorded,
             )
-        # The database is not read again until a check ends: a connection left open for the length of one
-        # can be dropped by the server.
+        posts = calibration.posts_of(graph, opts.start_date, opts.end_date) if "counts" in checks else None
+        # This process does not read the database again until a check ends: a connection left open for the length
+        # of one can be dropped by the server.
         connections.close_all()
         beat = [time.time()]
 
@@ -517,6 +522,7 @@ class Command(BaseCommand):
             "robustness_null_model": opts.robustness_null_model,
             "robustness_nulls": opts.robustness_null,
             "robustness_sample": opts.robustness_sample,
+            "posts": posts,
             "progress": say,
             "checkpoint": keep,
         }

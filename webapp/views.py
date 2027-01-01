@@ -137,6 +137,7 @@ _MESSAGE_LIST_PREFETCH: tuple[str | Prefetch, ...] = (
     "channel__channel_labels__label__group",
     Prefetch("tag_links", queryset=TaggedMessage.objects.select_related("tagging__tag", "tagging__tagged_by")),
     "versions",
+    "wayback_lookups",
 )
 
 _CONTENT_TYPES = ["text", "image", "video", "sound", "sticker", "other"]
@@ -625,9 +626,13 @@ class HomeView(ListView):
                 "icon": panel.icon,
                 "url": reverse(panel.url_name) + filter_qs,
                 "description": panel.description,
+                "growing": panel.growing,
             }
             for panel in PANELS
         ]
+        # What marks the provisional months on the charts of growing counts: those of the scope, split or not.
+        scope_qs = f"?{urlencode({'filter': voice.pk})}" if voice is not None else ""
+        ctx["provisional_url"] = reverse("provisional-months-data") + scope_qs
         return ctx
 
 

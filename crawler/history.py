@@ -1,6 +1,6 @@
 """The history the crawler keeps of what Telegram only shows as it is now.
 
-Four records, written as a crawl goes and never read by the graph pipeline (models and their
+Five records, written as a crawl goes and never read by the graph pipeline (models and their
 reading in ``webapp.models.history_models``):
 
 - a channel's state — reachable or not, title, handles, description, Telegram's marks and
@@ -9,6 +9,8 @@ reading in ``webapp.models.history_models``):
   private / lost verdict (``mark_unreachable``);
 - the channels Telegram lists as similar to a channel (``record_similar_channels``);
 - the texts a post was seen with, once a second one shows up (``record_text_versions``);
+- a post's first views, shares and reactions, before a later reading replaces them
+  (``keep_first_counts``);
 - when a post was first found missing — ``Message.lost_at``, stamped by the refresh itself.
 
 Every channel record is a run of observations: an unchanged value moves its row's ``last_seen``,
@@ -25,9 +27,20 @@ from typing import Any
 from django.db.models import QuerySet
 from django.utils import timezone
 
-from webapp.models import Channel, ChannelState, ChannelSubscriberCount, MessageVersion, SimilarChannelList
+from webapp.models import (
+    Channel,
+    ChannelState,
+    ChannelSubscriberCount,
+    MessageFirstCounts,
+    MessageVersion,
+    SimilarChannelList,
+)
 
 logger = logging.getLogger(__name__)
+
+#: The oldest a post can be when read for its first counts to be kept: past it they hardly grow any more, and a
+#: refresh of a whole corpus would copy every old post's.
+FIRST_COUNTS_MAX_AGE = datetime.timedelta(days=180)
 
 ALIVE = ChannelState.ALIVE
 PRIVATE = ChannelState.PRIVATE
@@ -342,3 +355,26 @@ def record_text_versions(
             recorded += 1
     MessageVersion.objects.bulk_create(rows)
     return recorded
+
+
+def keep_first_counts(
+    message_pk: int,
+    *,
+    posted_at: datetime.datetime | None,
+    read_at: datetime.datetime | None,
+    views: int | None,
+    forwards: int | None,
+    reactions: int,
+) -> bool:
+    """Keep the counts a stored post holds, read at *read_at*, before a new reading replaces them.
+
+    The first ones only: a post that has a row keeps it. Returns whether the counts were worth keeping
+    (:data:`FIRST_COUNTS_MAX_AGE`, and a view count to compare).
+    """
+    if posted_at is None or read_at is None or views is None or read_at - posted_at > FIRST_COUNTS_MAX_AGE:
+        return False
+    MessageFirstCounts.objects.get_or_create(
+        message_id=message_pk,
+        defaults={"read_at": read_at, "views": views, "forwards": forwards, "reactions": reactions},
+    )
+    return True

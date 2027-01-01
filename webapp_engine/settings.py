@@ -470,6 +470,7 @@ CRAWL_REFRESH_MESSAGES_STATS = _crawl.messages.refresh_messages_stats
 CRAWL_FIX_HOLES = _crawl.messages.fix_holes
 CRAWL_FIX_MISSING_MEDIA = _crawl.messages.fix_missing_media
 CRAWL_RETRY_LOST_MESSAGES = _crawl.messages.retry_lost_messages
+CRAWL_SEARCH_WAYBACK = _crawl.messages.search_wayback
 CRAWL_RETRY_REFERENCES = _crawl.messages.retry_references
 CRAWL_FORCE_RETRY_UNRESOLVED_REFERENCES = _crawl.messages.force_retry_unresolved_references
 CRAWL_IN_DEGREES = _crawl.degrees.in_degrees

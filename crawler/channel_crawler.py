@@ -29,6 +29,7 @@ from webapp.models import (
     ChannelLabel,
     Message,
     MessageCustomReaction,
+    MessageFirstCounts,
     MessageReaction,
     MessageReply,
     Poll,
@@ -1076,6 +1077,7 @@ class ChannelCrawler:
                 fields["pending_forward_telegram_id"] = fwd_from_id.channel_id
 
         message = Message.objects.filter(channel=channel, telegram_id=telegram_message.id).first()
+        stored = message is not None
         if message is None:
             message = Message(channel=channel, telegram_id=telegram_message.id)
         elif message.date is not None and (telegram_message.message or "") != message.message:
@@ -1100,6 +1102,18 @@ class ChannelCrawler:
                 history.record_text_versions(
                     [change], with_versions=() if known_text is None else (message.pk,), channel=channel
                 )
+        if stored:
+            # The row takes the counts of now: the ones it held are kept if they are its first, and the new
+            # ones are dated as a refresh dates them.
+            history.keep_first_counts(
+                message.pk,
+                posted_at=message.date,
+                read_at=message.last_seen_alive,
+                views=message.views,
+                forwards=message.forwards,
+                reactions=message.total_reactions,
+            )
+            fields["stats_refreshed_at"] = timezone.now()
         for field, value in fields.items():
             setattr(message, field, value)
         message.missing_references = "|".join(self._named_references(message, telegram_message))
@@ -1271,6 +1285,10 @@ class ChannelCrawler:
         # The posts served with a text that is not the last one known, recorded once the pass is
         # over: one text standing in for many posts is a notice from Telegram, not that many edits.
         known_texts = history.latest_version_texts(Message.objects.filter(channel=channel))
+        # The posts whose first counts are kept already: one query for the channel instead of one a post.
+        with_first_counts = set(
+            MessageFirstCounts.objects.filter(message__channel=channel).values_list("message_id", flat=True)
+        )
         channel_reasons = history.restriction_texts(telegram_channel)
         text_changes: list[history.TextChange] = []
         try:
@@ -1314,6 +1332,9 @@ class ChannelCrawler:
                         "message",
                         "link_urls",
                         "_created",
+                        "date",
+                        "stats_refreshed_at",
+                        "total_reactions",
                     )
                     .first()
                 )
@@ -1358,6 +1379,15 @@ class ChannelCrawler:
                         old_val = msg_row.get(stat)
                         if old_val is not None and new_val < old_val:
                             update_kwargs.pop(stat)
+                    if msg_pk not in with_first_counts:
+                        history.keep_first_counts(
+                            msg_pk,
+                            posted_at=msg_row["date"],
+                            read_at=msg_row["stats_refreshed_at"] or msg_row["_created"],
+                            views=msg_row["views"],
+                            forwards=msg_row["forwards"],
+                            reactions=msg_row["total_reactions"],
+                        )
                     Message.objects.filter(pk=msg_pk).update(**update_kwargs)
                     updated += 1
                     visited_ids.add(telegram_message.id)

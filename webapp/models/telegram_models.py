@@ -932,6 +932,14 @@ class Message(TelegramBaseModel):
         """
         return self.stats_refreshed_at or self._created
 
+    @property
+    def archived_copy(self) -> "Any | None":
+        """The capture the Wayback Machine holds of this post, when a search found one.
+
+        Read from ``wayback_lookups.all()``, which the message lists prefetch (``crawler.wayback``).
+        """
+        return next((lookup for lookup in self.wayback_lookups.all() if lookup.capture_url), None)
+
 
 class MessageReaction(models.Model):
     """Aggregated reaction count for a single emoji on a single message."""

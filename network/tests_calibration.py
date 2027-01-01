@@ -17,6 +17,7 @@ from django.test import TestCase, override_settings, tag
 from network import calibration, community, label_mixing, parameters
 from network.management.commands import calibrate as calibrate_command
 from network.robustness import null_model
+from stats import series
 from webapp.models import Calibration, CalibrationRun, Message
 from webapp.test_helpers import attribute, label_group, make_channel, make_label
 from webapp_engine.test_runner import STARTS_PROCESSES
@@ -366,6 +367,7 @@ class ValuesTests(TestCase):
                 "louvain_runs": community.LOUVAIN_RUNS,
                 "sbm_fits": community.SBM_FIT_RESTARTS,
                 "flow_reference_graphs": label_mixing.FLOW_REFERENCE_GRAPHS,
+                "settled_after_days": series.SETTLED_AFTER_DAYS,
             },
         )
         self.assertEqual(calibration.in_use(), calibration.DEFAULTS)
@@ -591,7 +593,8 @@ class CalibrateTests(TestCase):
         self.assertEqual({row["case"] for row in rows}, {"degrees", "keeps"})
         self.assertEqual({row["group"] for row in rows}, {"Nation"})
         self.assertEqual({row["graphs"] for row in rows}, {TINY.flow_graphs})
-        self.assertIn(payload["parameters"][-1]["verdict"], ("holds", "unclear", "raise"))
+        graphs = next(row for row in payload["parameters"] if row["key"] == "flow_reference_graphs")
+        self.assertIn(graphs["verdict"], ("holds", "unclear", "raise"))
         self.assertEqual(payload["effort"]["flow_reference_graphs"], 8)
         self.assertEqual(label_mixing.FLOW_REFERENCE_GRAPHS, 200)
 
@@ -1085,7 +1088,8 @@ class TimelineTests(TestCase):
         self.assertTrue(all(len(row) == len(table["headers"]) for row in table["rows"]))
         self.assertEqual(table["headers"][-1], "Note")
         self.assertIn("No tie", table["rows"][1][-1])
-        self.assertEqual(table["rows"][1][3:-1], [None] * len(calibration.PARAMETERS))
+        by_network = [p for p in calibration.PARAMETERS if calibration.CHECKS_BY_KEY[p.check].per_network]
+        self.assertEqual(table["rows"][1][3:-1], [None] * len(by_network))
         self.assertIsNone(table["rows"][3][-1])  # a period that was checked needs no note
         self.assertIsNone(table["verdicts"][1])
         # A parameter no check was run for stays as the whole range's row has it.
@@ -1134,7 +1138,7 @@ class TimelineCommandTests(TestCase):
 
     def _run(self, **options: object) -> str:
         out = io.StringIO()
-        call_command("calibrate", stdout=out, stderr=out, jobs=1, effort="quick", checks="fits", **options)
+        call_command("calibrate", stdout=out, stderr=out, jobs=1, effort="quick", **{"checks": "fits", **options})
         return out.getvalue()
 
     def test_the_periods_of_the_timeline_are_checked(self) -> None:
@@ -1149,6 +1153,14 @@ class TimelineCommandTests(TestCase):
         self.assertEqual([bool(p.get("checks")) for p in periods], [True, True, False])
         self.assertTrue(periods[2]["skipped_reason"])  # one forward in the year: nothing to check
         self.assertEqual(periods[0]["graph"]["nodes"], 12)
+
+    def test_the_posts_alone_build_no_period(self) -> None:
+        with patch.object(calibrate_command.Command, "_period_graphs") as built:
+            self._run(checks="counts", timeline_step="year")
+        built.assert_not_called()
+        run = CalibrationRun.objects.get()
+        self.assertEqual((run.status, run.options["timeline_step"]), (CalibrationRun.DONE, "none"))
+        self.assertEqual(list(run.payload["checks"]), ["counts"])
 
     def test_without_a_timeline_the_whole_range_alone(self) -> None:
         self._run()

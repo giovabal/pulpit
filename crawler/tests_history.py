@@ -17,6 +17,7 @@ from webapp.models import (
     ChannelState,
     ChannelSubscriberCount,
     Message,
+    MessageFirstCounts,
     MessageVersion,
     SimilarChannelList,
 )
@@ -420,6 +421,47 @@ class RefreshHistoryTests(TestCase):
             self.crawler.refresh_message_stats(self.channel, MagicMock())
         self.assertEqual(MessageVersion.objects.count(), 2)
 
+    def _count(self, message: Message, **fields: Any) -> None:
+        Message.objects.filter(pk=message.pk).update(**fields)
+
+    def test_the_first_counts_outlive_the_refreshes(self) -> None:
+        message = self._store(6, "post")
+        stored = message.date + datetime.timedelta(days=2)
+        self._count(message, views=40, forwards=1, total_reactions=3, _created=stored)
+        self._refresh(_telegram_message(6, "post", views=90, forwards=4))
+        self._refresh(_telegram_message(6, "post", views=100, forwards=5))
+
+        first = MessageFirstCounts.objects.get()
+        self.assertEqual(
+            (first.message_id, first.read_at, first.views, first.forwards, first.reactions),
+            (message.pk, stored, 40, 1, 3),
+        )
+        message.refresh_from_db()
+        self.assertEqual(message.views, 100)
+
+    def test_a_post_refreshed_before_keeps_the_counts_of_that_refresh(self) -> None:
+        message = self._store(6, "post")
+        refreshed = message.date + datetime.timedelta(days=20)
+        self._count(message, views=70, stats_refreshed_at=refreshed)
+        self._refresh(_telegram_message(6, "post", views=90))
+        self.assertEqual(MessageFirstCounts.objects.values_list("read_at", "views").get(), (refreshed, 70))
+
+    def test_counts_first_read_late_or_never_are_not_kept(self) -> None:
+        old, uncounted = self._store(6, "old"), self._store(7, "uncounted")
+        late = old.date + history.FIRST_COUNTS_MAX_AGE + datetime.timedelta(days=1)
+        self._count(old, views=40, _created=late)
+        self._count(uncounted, views=None, _created=uncounted.date)
+        self._refresh(_telegram_message(7, "uncounted", views=9), _telegram_message(6, "old", views=90))
+        self.assertFalse(MessageFirstCounts.objects.exists())
+
+    def test_a_deleted_post_keeps_its_counts_where_they_are(self) -> None:
+        message = self._store(6, "post")
+        self._count(message, views=40, _created=message.date)
+        self._refresh()
+        message.refresh_from_db()
+        self.assertEqual((message.is_lost, message.views), (True, 40))
+        self.assertFalse(MessageFirstCounts.objects.exists())
+
     def test_a_missing_post_is_dated_and_a_recovered_one_cleared(self) -> None:
         gone = self._store(6, "gone")
         emptied = self._store(7, "emptied")
@@ -496,6 +538,20 @@ class GetMessageVersionTests(TestCase):
         )
         self.crawler.get_message(self.channel, _telegram_message(6, "second text"))
         self.assertEqual(self.message.versions.count(), 2)
+
+    def test_a_post_met_again_keeps_its_first_counts_and_dates_the_new_ones(self) -> None:
+        stored = self.message.date + datetime.timedelta(days=1)
+        Message.objects.filter(pk=self.message.pk).update(views=2, _created=stored)
+        self.crawler.get_message(self.channel, _telegram_message(6, "first text", views=50))
+        self.assertEqual(MessageFirstCounts.objects.values_list("read_at", "views").get(), (stored, 2))
+        self.message.refresh_from_db()
+        self.assertEqual(self.message.views, 50)
+        self.assertIsNotNone(self.message.stats_refreshed_at)
+
+    def test_a_new_post_has_no_first_counts_beside_its_own(self) -> None:
+        self.crawler.get_message(self.channel, _telegram_message(9, "brand new"))
+        self.assertFalse(MessageFirstCounts.objects.exists())
+        self.assertIsNone(Message.objects.get(telegram_id=9).stats_refreshed_at)
 
     def test_a_new_post_has_no_version(self) -> None:
         self.crawler.get_message(self.channel, _telegram_message(9, "brand new"))
