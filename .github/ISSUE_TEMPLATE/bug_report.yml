@@ -45,7 +45,7 @@ body:
     attributes:
       label: Pulpit version
       description: Manage → Maintenance shows it as "Installed version".
-      placeholder: "0.33"
+      placeholder: "0.34"
     validations:
       required: true
   - type: input
