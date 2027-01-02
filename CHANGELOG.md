@@ -1,4 +1,6 @@
 # Changelog
+## [0.35] - To be announced
+
 ## [0.34] - 2027-01-02
 *Exports that open with the network off and can be read on a phone, by keyboard and with a screen reader. Counts read too early, marked and calibrated. Lost posts looked for in the Wayback Machine. The coordination ties read against chance. A bug hunt in the Python code and an adversarial review of its fixes.*
 
