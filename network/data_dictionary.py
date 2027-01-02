@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 
 DATA_PAGE = "data.html"
 DATA_MD = "DATA.md"
+# The guide for AI assistants (``network.ai_guide``), and the one-line file that points Claude Code at it.
+GUIDE_MD = "AGENTS.md"
+CLAUDE_MD = "CLAUDE.md"
 ABOUT_SHEET = "About"
 
 METHODS_GROUP = "Methods and records"
@@ -55,6 +58,13 @@ FILES: tuple[tuple[str, str, str], ...] = (
         "(also shown as the Methods record page).",
     ),
     (DATA_MD, METHODS_GROUP, "This data dictionary, as plain text."),
+    (
+        GUIDE_MD,
+        METHODS_GROUP,
+        "A guide for AI assistants: which file answers which question, how to read the figures and what has to be "
+        "said beside them.",
+    ),
+    (CLAUDE_MD, METHODS_GROUP, "One line that points Claude Code at AGENTS.md."),
     (
         "summary.json",
         METHODS_GROUP,
@@ -630,8 +640,8 @@ TABLE_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ),
         (
             r"reciprocity",
-            "Share of the channel's citation partners that are mutual: it cites them and they cite it (Garlaschelli "
-            "& Loffredo 2004); empty for a channel without partners or one that is only cited.",
+            "Share of the channel's citation ties, in and out, that are returned: a mutual partner counts twice, once "
+            "each way (Garlaschelli & Loffredo 2004); empty for a channel without ties or one that is only cited.",
         ),
     ),
     "statistics": (
@@ -2073,7 +2083,7 @@ def dictionary(root: str, names: list[str]) -> list[dict[str, Any]]:
     return entries
 
 
-def _md_text(text: object) -> str:
+def md_text(text: object) -> str:
     """*text* as plain Markdown text of one line, safe inside a table cell: ``|`` and backticks escaped, a ``<``
     that would open a tag too."""
     folded = " ".join(str(text).split())
@@ -2081,7 +2091,7 @@ def _md_text(text: object) -> str:
     return re.sub(r"<(?=[A-Za-z/!?])", r"\\<", folded)
 
 
-def _md_code(text: object) -> str:
+def md_code(text: object) -> str:
     """*text* as a Markdown code span of one line, safe inside a table cell whatever it holds."""
     folded = " ".join(str(text).split())
     longest = max((len(run) for run in re.findall(r"`+", folded)), default=0)
@@ -2091,7 +2101,7 @@ def _md_code(text: object) -> str:
 
 
 def _markdown(entries: list[dict[str, Any]], project_title: str) -> str:
-    title = _md_text(project_title)
+    title = md_text(project_title)
     lines = [f"# Data dictionary — {title}" if title else "# Data dictionary", ""]
     lines.append(
         "Every file of this export, and what each column of its tables means. Shares are fractions from 0 to 1; "
@@ -2104,14 +2114,14 @@ def _markdown(entries: list[dict[str, Any]], project_title: str) -> str:
         if entry["group"] != group:
             group = entry["group"]
             lines.extend(["", f"## {group}"])
-        lines.extend(["", f"### {_md_code(entry['name'])}", "", _md_text(entry["description"])])
+        lines.extend(["", f"### {md_code(entry['name'])}", "", md_text(entry["description"])])
         for sheet in entry["sheets"]:
             if sheet["sheet"]:
-                about = f": {_md_text(sheet['description'])}" if sheet["description"] else ""
-                lines.extend(["", f"Sheet {_md_code(sheet['sheet'])}{about}"])
+                about = f": {md_text(sheet['description'])}" if sheet["description"] else ""
+                lines.extend(["", f"Sheet {md_code(sheet['sheet'])}{about}"])
             lines.extend(["", "| Column | Meaning |", "|---|---|"])
             for header, meaning in sheet["columns"]:
-                lines.append(f"| {_md_code(header)} | {_md_text(meaning)} |")
+                lines.append(f"| {md_code(header)} | {md_text(meaning)} |")
     return "\n".join(lines) + "\n"
 
 

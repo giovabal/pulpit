@@ -103,6 +103,7 @@ One line per module; `[name]` is its note, `.claude/rules/<name>.md`.
 - `network/exporter.py` — builds `GraphData`; writes `data/*.json`, the CSVs (always through `network.utils.csv_writer`), GEXF/GraphML, `summary.json`. `[export-files]`
 - `network/tables.py`, `network/workbooks.py` — the HTML pages and the workbooks' tables; the workbooks' formatting and About sheet. `[export-files]`
 - `network/data_dictionary.py` — every file, sheet and column described (`DATA.md`, `data.html`); a new column needs an entry. `[export-files]`
+- `network/ai_guide.py` — `AGENTS.md`: the guide an AI assistant reads before answering from an export; no text other people wrote goes into it. `[export-site]`
 - `network/pages.py`, `network/site.py`, `network/publication.py` — the catalogue of pages (a new page = a new card), the final pass (`finalise`: landing page, menus, methods and data pages), private vs `--seo` publication. `[export-site]`
 - `network/parameters.py` — `PARAMETERS.md`: the options as resolved and each module's `FIXED_PARAMETERS`; a constant, threshold, seed or library default that changes a result must be declared. `[parameters]`
 

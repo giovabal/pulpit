@@ -157,7 +157,7 @@ class DescriptionTests(SimpleTestCase):
             ("Ties", "network_table.xlsx", "Label flows", "citing label"),
             ("citations", "network_label_flows.csv", "", "behind those ties"),
             ("Reciprocity", "community_table.xlsx", "Communities", "inside the community"),
-            ("Reciprocity", "channel_table.xlsx", "Channels", "citation partners"),
+            ("Reciprocity", "channel_table.xlsx", "Channels", "a mutual partner counts twice"),
             ("Role", "links.xlsx", "Categories", "category's role"),
             ("Role", "dominance.xlsx", "Channels", "dominant"),
             ("R", "robustness_table.xlsx", "Summary", "R-index"),

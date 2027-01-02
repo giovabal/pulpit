@@ -50,6 +50,7 @@ exports/
       README.md, actors.csv, edgelist.csv, events.csv, dyads.csv (with --mrqap), waves/
     PARAMETERS.md           ← every parameter behind the numbers (always)
     DATA.md                 ← the data dictionary as plain text (always)
+    AGENTS.md, CLAUDE.md    ← the guide for AI assistants, and the line that points Claude Code at it (always)
     summary.json            ← name, counts and CLI options, machine-readable (always)
     robots.txt              ← crawler rules (always; see Publishing an export)
     .htaccess, _headers     ← no-index HTTP headers for Apache / Netlify / Cloudflare Pages (without --seo)
@@ -595,6 +596,42 @@ the label flows, and surviving ties inside over between communities in the modul
 table does not single out takes its general meaning, keyed by its snake_case form, so a spreadsheet header
 (`In-strength`) and its CSV counterpart (`in_strength`) share one entry. The workbooks' About sheets read the same
 meanings. A file that cannot be read is listed with a note instead of its columns.
+
+## AGENTS.md — asking an AI assistant about an export
+
+An assistant that can open the files of a folder (Claude Code, Codex, Cursor and others) can answer questions about an
+export in plain language: *who cites this channel most*, *which channels rose from one year to the next*, *is this
+sentence of my draft what the figures say*. `AGENTS.md` is the guide it reads first, in place of searching the folder.
+It is written from the files the export holds, and says:
+
+- **where each answer is**: the file, and the keys or columns to read, with a few lines of Python to start from;
+- **how to read the figures**: which way a tie points, that `in_deg` is a weight and not a count, that an empty value is
+  not a zero, that a community's number means nothing in the next period, that an unfinished last period is not a decline;
+- **what to say beside a figure**: how stable a community or a role is, what random networks give, which dependences
+  passed their test;
+- **what the export cannot answer**: it holds no post text, and nothing the run did not compute;
+- **what each measure means**, under the name it has in `data/channels.json`.
+
+**To use it**, open the export's folder in the assistant and ask. Most assistants look for a file of that name. Claude
+Code leaves it aside when a folder above has a `CLAUDE.md`, as Pulpit's own folder has: the one-line `CLAUDE.md` beside
+it brings it in.
+
+**Before you do, decide whether the data may leave your computer.** What an assistant reads is sent to the company that
+runs it, unless the model runs on your own machine. An export names channels, and `scope.csv` holds your own notes. The
+guide tells the assistant when the export is private (made without `--seo`), and not to publish it; that is a request,
+not a lock. Check what your project's ethics or data protection terms allow.
+
+**Check what it tells you.** An assistant can misread a figure, with the guide as without it: ask for the file and the
+figure behind an answer, and look at them before you quote it.
+
+The guide holds no channel name, no post and no scope note: an assistant takes the file for instructions, and a name
+somebody chose on Telegram must not become one.
+
+An export made before the guide existed can be given one. Nothing else in it changes:
+
+```sh
+python manage.py shell -c "from network import ai_guide; ai_guide.write('exports/NAME')"
+```
 
 ## methods.html — the methods record as a page
 

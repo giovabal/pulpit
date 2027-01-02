@@ -152,6 +152,7 @@ A first map is for looking. Before you quote a number from it, read [Before you 
 - **Colour the map by your own labels.** In step 4, open **Options** and move *Organization* to *Selected* under **Label groups**. The map's Options then offer a **Colour by** menu.
 - **Make the project bigger.** Add keywords or channels and go through the steps again: a new crawl fetches only what is new. [Workflow](workflow.md) describes every option of every step.
 - **Understand the scores.** [Network measures](network-measures.md) explains each figure of the channel table, and [Community detection](community-detection.md) how the groups are found.
+- **Ask about it.** Open the export's folder in an AI assistant that reads files, and ask in plain words: every export carries a guide that tells it where the answers are and how to read them. What it reads goes to the company that runs it: see [Export formats § Asking an AI assistant](export-formats.md#agentsmd--asking-an-ai-assistant-about-an-export).
 - **Share it.** An export is a folder of web pages, `exports/<name>/` inside your Pulpit folder. Copy it to a colleague or to a web server: see [Export formats § Publishing an export](export-formats.md#publishing-an-export).
 - **See what else there is**: how the network changed over time, who replaced a channel that closed, which channels move in step. The [documentation index](README.md) lists every page by what you want to do.
 

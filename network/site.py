@@ -4,6 +4,7 @@
 It reads what is actually on disk, so no link points at a page or a file the export does not hold:
 
 * ``methods.html``: ``PARAMETERS.md`` as a page;
+* ``AGENTS.md``: the guide for AI assistants, and the ``CLAUDE.md`` that points at it (``network.ai_guide``);
 * ``data.html`` and ``DATA.md``: the data dictionary (``network.data_dictionary``);
 * ``index.html``: the study header, the cards grouped by research question (``network.pages``), the
   timeline's periods, the *Data and methods* file list and *How to cite*;
@@ -29,7 +30,7 @@ from typing import Any
 from django.conf import settings
 from django.template.loader import render_to_string
 
-from network import data_dictionary, pages, publication, workbooks
+from network import ai_guide, data_dictionary, pages, publication, workbooks
 from network.parameters import PARAMETERS_FILENAME
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,10 @@ RECORD_DOWNLOADS: dict[str, tuple[tuple[str, str], ...]] = {
         (SCOPE_FILE, "Scope decisions"),
     ),
     COMPARED_METHODS_PAGE: ((COMPARED_PARAMETERS, "Methods record"),),
-    DATA_PAGE: ((data_dictionary.DATA_MD, "Data dictionary"),),
+    DATA_PAGE: (
+        (data_dictionary.DATA_MD, "Data dictionary"),
+        (data_dictionary.GUIDE_MD, "Guide for AI assistants"),
+    ),
 }
 
 SITENAV = ("<!-- pulpit:sitenav -->", "<!-- /pulpit:sitenav -->")
@@ -1088,6 +1092,7 @@ def finalise(root: str, *, project_title: str = "", seo: bool = False, public_ur
     write_methods_page(inventory(root), project_title=project_title, seo=seo)
     write_compared_methods_page(inventory(root), project_title=project_title, seo=seo)
     finish_workbooks(inventory(root), project_title)
+    ai_guide.write(root, project_title=project_title, seo=seo)
     data_dictionary.write(root, project_title=project_title, seo=seo)
     write_index(inventory(root), project_title=project_title, seo=seo, public_url=public_url)
     apply_navigation(inventory(root), project_title)
